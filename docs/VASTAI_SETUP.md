@@ -50,6 +50,8 @@ bash /workspace/LE-VAR/scripts/run_imba_1m.sh --all
 
 Outputs go to `/workspace/LE-VAR/results/imba_1m_r1prime/`. For a short batch at the same 1M schedule, use `bash /workspace/LE-VAR/scripts/run_imba_1m.sh --all --limit 5`.
 
+To run the ten records after case 38 with one model load, use `bash /workspace/LE-VAR/scripts/run_imba_1m.sh --all --start 39 --limit 10`. This exports records 39–48 as individual PNG comparisons in the same results directory.
+
 ## Script files
 
 | File | Purpose |

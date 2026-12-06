@@ -121,7 +121,7 @@ The runner uses the record's image, selected mask, `target_text`, `object` categ
 
 Each output PNG is a comparison image: the cropped original appears on the left, the edited result on the right, and the record's `target_text` is printed above both. IMBA does not provide an original text prompt, so none is displayed.
 
-To run the entire dataset with one model load, replace `--index 38` with `--all` and pass a directory to `--output`. `--limit 5` can restrict that run to the first five records.
+To run the entire dataset with one model load, replace `--index 38` with `--all` and pass a directory to `--output`. `--limit 5` runs the first five records; `--start 39 --limit 10` runs records 39–48 without reloading the model.
 
 For a direct first-scale ablation, rerun with `--first-scale source` and a different output filename. The 1M wrapper `scripts/run_imba_1m.sh` exposes the same switch and saves the modes separately as `r1prime` and `r1` outputs.
 

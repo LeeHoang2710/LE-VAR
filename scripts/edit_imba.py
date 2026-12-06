@@ -74,9 +74,10 @@ def main():
     parser.add_argument('--dataset', type=Path, default=Path('datasets/final_dataset_IMBA'))
     selection = parser.add_mutually_exclusive_group(required=True)
     selection.add_argument('--index', type=int, help='Zero-based data.json record index (0 through 103)')
-    selection.add_argument('--all', action='store_true', help='Run every record in data.json')
+    selection.add_argument('--all', action='store_true', help='Run a range of records from data.json')
     parser.add_argument('--output', type=Path, required=True, help='PNG path for one index; directory when using --all')
-    parser.add_argument('--limit', type=int, default=None, help='Optional record limit for --all')
+    parser.add_argument('--start', type=int, default=0, help='First zero-based record index for --all')
+    parser.add_argument('--limit', type=int, default=None, help='Number of records to run with --all')
     parser.add_argument('--model-path', type=Path, required=True)
     parser.add_argument('--vae-path', type=Path, required=True)
     parser.add_argument('--t5-path', type=Path, required=True)
@@ -100,9 +101,13 @@ def main():
 
     if args.limit is not None and (not args.all or args.limit <= 0):
         parser.error('--limit requires --all and a positive number')
+    if args.start and not args.all:
+        parser.error('--start requires --all')
     num_records = len(json.loads((args.dataset / 'data.json').read_text()))
     if args.index is not None and not 0 <= args.index < num_records:
         parser.error(f'--index must be between 0 and {num_records - 1}')
+    if not 0 <= args.start < num_records:
+        parser.error(f'--start must be between 0 and {num_records - 1}')
     schedule = dynamic_resolution_h_w[args.ratio][args.pn]['scales']
     schedule = [(1, height, width) for _, height, width in schedule]
     vae_args = argparse.Namespace(vae_type=args.vae_type, vae_path=str(args.vae_path), apply_spatial_patchify=int(args.patchify))
@@ -121,7 +126,7 @@ def main():
     final_w = schedule[-1][2] * patch * spatial_factor
     null_text = encode_prompt(tokenizer, text_encoder, '')
     from torchvision.transforms.functional import to_pil_image
-    indices = range(min(num_records, args.limit or num_records)) if args.all else [args.index]
+    indices = range(args.start, min(num_records, args.start + (args.limit or num_records))) if args.all else [args.index]
     for index in indices:
         record = load_imba_record(args.dataset, index)
         image, mask = load_image_and_mask(record, final_h, final_w, torch.device('cuda'))

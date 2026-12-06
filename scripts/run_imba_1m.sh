@@ -12,12 +12,16 @@ if [[ "${1:-}" == '--index' && "${2:-}" =~ ^[0-9]+$ ]]; then
 elif [[ "${1:-}" == '--all' ]]; then
   selection=(--all)
   shift
+  if [[ "${1:-}" == '--start' && "${2:-}" =~ ^[0-9]+$ ]]; then
+    selection+=(--start "$2")
+    shift 2
+  fi
   if [[ "${1:-}" == '--limit' && "${2:-}" =~ ^[1-9][0-9]*$ ]]; then
     selection+=(--limit "$2")
     shift 2
   fi
 else
-  echo 'Usage: bash scripts/run_imba_1m.sh (--index N | --all [--limit N]) [--first-scale edit|source]' >&2
+  echo 'Usage: bash scripts/run_imba_1m.sh (--index N | --all [--start N] [--limit N]) [--first-scale edit|source]' >&2
   exit 2
 fi
 
