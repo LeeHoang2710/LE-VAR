@@ -44,6 +44,8 @@ def main():
     parser.add_argument('--top-k', type=int, default=900)
     parser.add_argument('--temperature', type=float, default=1.0)
     parser.add_argument('--seed', type=int, default=0)
+    parser.add_argument('--first-scale', choices=['source', 'edit'], default='edit',
+                        help="Use prompt-driven R1' (edit) or source R1 at the global first scale")
     args = parser.parse_args()
     if not torch.cuda.is_available():
         parser.error('Infinity inference requires a CUDA GPU and FlashAttention')
@@ -83,6 +85,7 @@ def main():
                 model, vae, image, mask, schedule, null_text, edit_text,
                 retain_object=record.retain_object, expansion=args.expansion,
                 top_k=args.top_k, top_p=args.top_p, temperature=args.temperature, seed=args.seed + index,
+                first_scale=args.first_scale,
             )
         output = args.output / f'{index:03d}_{record.image.stem}.png' if args.all else args.output
         output.parent.mkdir(parents=True, exist_ok=True)

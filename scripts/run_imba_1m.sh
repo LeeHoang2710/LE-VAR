@@ -5,18 +5,39 @@ set -Eeuo pipefail
 repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_dir"
 
-if [[ "${1:-}" == '--index' && $# -eq 2 && "$2" =~ ^[0-9]+$ ]]; then
+if [[ "${1:-}" == '--index' && "${2:-}" =~ ^[0-9]+$ ]]; then
   selection=(--index "$2")
-  output="results/imba_1m_$(printf '%03d' "$((10#$2))").png"
-elif [[ "${1:-}" == '--all' && $# -eq 1 ]]; then
+  index="$(printf '%03d' "$((10#$2))")"
+  shift 2
+elif [[ "${1:-}" == '--all' ]]; then
   selection=(--all)
-  output='results/imba_1m'
-elif [[ "${1:-}" == '--all' && "${2:-}" == '--limit' && $# -eq 3 && "$3" =~ ^[1-9][0-9]*$ ]]; then
-  selection=(--all --limit "$3")
-  output='results/imba_1m'
+  shift
+  if [[ "${1:-}" == '--limit' && "${2:-}" =~ ^[1-9][0-9]*$ ]]; then
+    selection+=(--limit "$2")
+    shift 2
+  fi
 else
-  echo 'Usage: bash scripts/run_imba_1m.sh --index N | --all [--limit N]' >&2
+  echo 'Usage: bash scripts/run_imba_1m.sh (--index N | --all [--limit N]) [--first-scale edit|source]' >&2
   exit 2
+fi
+
+first_scale='edit'
+if [[ $# -gt 0 ]]; then
+  if [[ $# -ne 2 || "$1" != '--first-scale' || ( "$2" != 'edit' && "$2" != 'source' ) ]]; then
+    echo 'Expected --first-scale edit or --first-scale source' >&2
+    exit 2
+  fi
+  first_scale="$2"
+fi
+if [[ "$first_scale" == 'edit' ]]; then
+  suffix='r1prime'
+else
+  suffix='r1'
+fi
+if [[ ${selection[0]} == '--index' ]]; then
+  output="results/imba_1m_${suffix}_${index}.png"
+else
+  output="results/imba_1m_${suffix}"
 fi
 
 for path in weights/infinity_2b_reg.pth weights/infinity_vae_d32reg.pth \
@@ -34,4 +55,5 @@ python scripts/edit_imba.py \
   --vae-type 32 \
   --vae-path weights/infinity_vae_d32reg.pth \
   --t5-path weights/flan-t5-xl \
+  --first-scale "$first_scale" \
   --output "$output"

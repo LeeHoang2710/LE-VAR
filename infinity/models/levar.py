@@ -67,7 +67,7 @@ def load_image_and_mask(record: IMBARecord, height: int, width: int, device: tor
 
 
 def mask_at_scale(edit_mask: torch.Tensor, height: int, width: int, expansion: float = 0.0) -> torch.Tensor:
-    """Return B x (H*W) edit weights; source-owned first token stays fixed."""
+    """Return B x (H*W) edit weights; the global first token is handled separately."""
     if height * width == 1:
         return torch.zeros(edit_mask.shape[0], 1, device=edit_mask.device, dtype=edit_mask.dtype)
     mask = F.interpolate(edit_mask, size=(height, width), mode='nearest')
@@ -176,7 +176,8 @@ def _next_stage(model, vae, summed_codes, next_shape, patchify):
 @torch.no_grad()
 def edit_image(model, vae, image: torch.Tensor, edit_mask: torch.Tensor, scale_schedule,
                null_text_condition, edit_text_condition, *, retain_object=False,
-               expansion=0.05, top_k=900, top_p=0.97, temperature=1.0, seed=None):
+               expansion=0.05, top_k=900, top_p=0.97, temperature=1.0, seed=None,
+               first_scale='edit'):
     """Return edited image and merged bit indices for a single image (batch size 1).
 
     The image must be in [-1, 1] and edit_mask is 1 inside the desired edit zone.
@@ -186,6 +187,8 @@ def edit_image(model, vae, image: torch.Tensor, edit_mask: torch.Tensor, scale_s
         raise ValueError('LE-VAR currently supports one text-conditioned bitwise image at a time')
     if temperature <= 0 or expansion < 0:
         raise ValueError('temperature must be positive and expansion nonnegative')
+    if first_scale not in ('source', 'edit'):
+        raise ValueError("first_scale must be 'source' or 'edit'")
     if not model.add_lvl_embeding_only_first_block:
         raise ValueError('LE-VAR requires add_lvl_embeding_only_first_block=1')
     if any(t != 1 for t, _, _ in scale_schedule):
@@ -204,7 +207,7 @@ def edit_image(model, vae, image: torch.Tensor, edit_mask: torch.Tensor, scale_s
         null_ada = model.shared_ada_lin(null_cond.float()).float().contiguous()
         edit_ada = model.shared_ada_lin(edit_cond.float()).float().contiguous()
     source_stage = null_cond.unsqueeze(1) + model.pos_start
-    edited_stage = source_stage.clone()
+    edited_stage = (edit_cond.unsqueeze(1) + model.pos_start) if first_scale == 'edit' else source_stage.clone()
     source_sum = edited_sum = None
     mask_history = []
     merged_bits = []
@@ -219,7 +222,14 @@ def edit_image(model, vae, image: torch.Tensor, edit_mask: torch.Tensor, scale_s
                 raise ValueError('Expected source bit codes shaped [1, 1, H, W, D]')
             mask = mask_at_scale(edit_mask, height, width, expansion if scale_index else 0)
             if scale_index == 0:
-                code_mask = torch.zeros(1, vae_schedule[scale_index][1] * vae_schedule[scale_index][2], device=mask.device, dtype=mask.dtype)
+                # R1 has one global visual token; selecting R1' affects the whole
+                # coarse code, so its visual and code masks must both be edited.
+                if first_scale == 'edit':
+                    mask = torch.ones_like(mask)
+                code_mask = mask.new_full(
+                    (1, vae_schedule[scale_index][1] * vae_schedule[scale_index][2]),
+                    float(first_scale == 'edit'),
+                )
             elif model.apply_spatial_patchify:
                 code_mask = mask_at_scale(edit_mask, vae_schedule[scale_index][1], vae_schedule[scale_index][2], expansion if scale_index else 0)
             else:

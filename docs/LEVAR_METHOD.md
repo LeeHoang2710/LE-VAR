@@ -13,7 +13,7 @@ M^{\mathrm{file}}, & \text{otherwise}.
 \end{cases}
 ```
 
-The same cover-resize and center-crop operation is applied to the image and mask. At scale $s$, the spatial mask $m_s$ is nearest-neighbor resized to the transformer's $h_s\times w_s$ grid and may be dilated by a configurable fraction of the grid width. For spatial patchification, a second mask $m_s^{\mathrm{code}}$ is resized to the tokenizer's $2h_s\times2w_s$ bit grid. The single spatial token at the first scale is assigned $m_1=0$ so its structure comes from the source.
+The same cover-resize and center-crop operation is applied to the image and mask. At scale $s$, the spatial mask $m_s$ is nearest-neighbor resized to the transformer's $h_s\times w_s$ grid and may be dilated by a configurable fraction of the grid width. For spatial patchification, a second mask $m_s^{\mathrm{code}}$ is resized to the tokenizer's $2h_s\times2w_s$ bit grid. The first scale has only one **global** transformer token, so it cannot represent a local edit mask. The `--first-scale` switch selects whether that whole token and its bit codes come from the source (`source`) or target-prompt generation (`edit`, the default).
 
 ## Source code replay
 
@@ -77,7 +77,9 @@ Infinity already projects a pooled text condition into the six shared AdaLN para
 \Theta_{s,i}=(1-m_{s,i})\Theta_\varnothing+m_{s,i}\Theta_p.
 ```
 
-The output head likewise receives a per-token interpolated pooled condition. The initial SOS visual token uses the empty-prompt pooled condition and source code at the first scale. Otherwise Infinity's global text-conditioned SOS would expose the edit prompt to the background before spatial routing begins. Fresh queries at later scales arise naturally from the edited code prefix; no query tensor is copied between self-attention and cross-attention.
+The output head likewise receives a per-token interpolated pooled condition. In the default `edit` mode, the edited trajectory starts from the target-prompt pooled SOS, and the first-scale visual, text, AdaLN, output-head, and bit-code masks are all $1$. Thus the first sampled code $B_1^*$ is $\widehat B_1^E$, which we denote $R_1'$. The source trajectory still starts from empty-prompt SOS and replays the encoded source code $B_1^S$ (source $R_1$). In `source` mode, the edited trajectory starts from empty-prompt SOS, all first-scale masks are $0$, and $B_1^*=B_1^S$. Fresh queries at later scales arise naturally from the edited code prefix; no query tensor is copied between self-attention and cross-attention.
+
+Because $R_1'$ is global, choosing it can change coarse structure outside the specified mask. Later scales still merge source codes outside the mask, but this does not guarantee an unchanged background. Compare `edit` and `source` modes on both target-object change and background preservation.
 
 ## Bitwise update and reconstruction
 
@@ -87,6 +89,8 @@ After the edited forward pass, sample bit labels $\widehat B_s^E$ from the condi
 B_s^*=m_s^{\mathrm{code}}\odot\widehat B_s^E
  +(1-m_s^{\mathrm{code}})\odot B_s^S.
 ```
+
+At $s=1$, $m_1^{\mathrm{code}}=1$ in `edit` mode and $0$ in `source` mode. At later scales, the code mask follows the resized spatial edit region.
 
 Both source and edited prefixes are converted back to codes using the original Infinity BSQ quantizer. Their multiscale code sums produce the next-scale source and edited visual inputs. At the final scale,
 
@@ -109,12 +113,15 @@ python scripts/edit_imba.py \
   --model-path /path/to/infinity_2b_reg.pth \
   --vae-path /path/to/infinity_vae_d32reg.pth \
   --t5-path /path/to/flan-t5-xl \
+  --first-scale edit \
   --output results/imba_38.png
 ```
 
 The runner uses the record's image, selected mask, `target_text`, `object` category, and `retain_object` flag. `object_prompt` is present in IMBA metadata but is not needed by this full-prompt inference path.
 
 To run the entire dataset with one model load, replace `--index 38` with `--all` and pass a directory to `--output`. `--limit 5` can restrict that run to the first five records.
+
+For a direct first-scale ablation, rerun with `--first-scale source` and a different output filename. The 1M wrapper `scripts/run_imba_1m.sh` exposes the same switch and saves the modes separately as `r1prime` and `r1` outputs.
 
 ## Scope and evaluation
 

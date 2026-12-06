@@ -36,13 +36,19 @@ Run one included IMBA case first (record 38 changes apples to oranges):
 bash /workspace/LE-VAR/scripts/run_imba_1m.sh --index 38
 ```
 
-Output: `/workspace/LE-VAR/results/imba_1m_038.png`. To run all 104 cases, call:
+Output: `/workspace/LE-VAR/results/imba_1m_r1prime_038.png`. The default uses the target-prompt first scale $R_1'$. To compare against the original source-owned $R_1$, run:
+
+```bash
+bash /workspace/LE-VAR/scripts/run_imba_1m.sh --index 38 --first-scale source
+```
+
+That output is `/workspace/LE-VAR/results/imba_1m_r1_038.png`. To run all 104 cases with $R_1'$, call:
 
 ```bash
 bash /workspace/LE-VAR/scripts/run_imba_1m.sh --all
 ```
 
-Outputs go to `/workspace/LE-VAR/results/imba_1m/`. For a short batch at the same 1M schedule, use `bash /workspace/LE-VAR/scripts/run_imba_1m.sh --all --limit 5`.
+Outputs go to `/workspace/LE-VAR/results/imba_1m_r1prime/`. For a short batch at the same 1M schedule, use `bash /workspace/LE-VAR/scripts/run_imba_1m.sh --all --limit 5`.
 
 ## Script files
 
@@ -50,6 +56,6 @@ Outputs go to `/workspace/LE-VAR/results/imba_1m/`. For a short batch at the sam
 | --- | --- |
 | [`scripts/setup_vastai.sh`](../scripts/setup_vastai.sh) | Installs packages, checks CUDA, pulls `test-query`, downloads weights, and checks imports. |
 | [`scripts/download_weights.py`](../scripts/download_weights.py) | Selectively downloads and verifies the 2B model, VAE, and T5 files. Called by setup; can be rerun alone. |
-| [`scripts/run_imba_1m.sh`](../scripts/run_imba_1m.sh) | Calls the editor with the Infinity-2B model and fixed 1M schedule. |
+| [`scripts/run_imba_1m.sh`](../scripts/run_imba_1m.sh) | Calls the editor with Infinity-2B and the fixed 1M schedule; selects prompt-driven $R_1'$ by default. |
 
 The [methodology](LEVAR_METHOD.md) explains LE-VAR's attention routing. Preserve any outputs you need before destroying the instance: Vast states that [destroying an instance deletes its container storage](https://github.com/vast-ai/docs/blob/main/guides/instances/storage/types.mdx).
