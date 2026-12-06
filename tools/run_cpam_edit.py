@@ -1,5 +1,7 @@
 """
-Run CPAM-style masked editing with Infinity over the CPAM dataset (data.json).
+Run masked editing with Infinity over the CPAM dataset (data.json): coarse-to-fine editing by default,
+the original CPAM port with --route 1 --retain_mode hard --retain_start_scale 2 --retain_src_min_scale 0
+--keep_scales 0 --blend_bg 0 (scripts/edit_cpam.sh: METHOD=cpam).
 
 Design: docs/CPAM_VAR_EDITING.md
 Example: scripts/edit_cpam.sh
@@ -40,15 +42,22 @@ def parse_args():
     # sampling
     parser.add_argument('--top_k', type=int, default=900)
     parser.add_argument('--top_p', type=float, default=0.97)
-    # editing
+    # editing (defaults: coarse-to-fine; see EditConfig in infinity/models/cpam_editor.py)
     parser.add_argument('--mask_dilate', type=float, default=0.1, help='CPAM mask_scale: kernel = mask_dilate * sqrt(area)')
-    parser.add_argument('--retain_start_scale', type=int, default=2)
-    parser.add_argument('--retain_start_layer_frac', type=float, default=0.45)
+    parser.add_argument('--route', type=int, default=0, choices=[0, 1],
+                        help='0: target prompt on every token; 1 (CPAM): per-token prompt + background -> source attention')
+    parser.add_argument('--retain_mode', type=str, default='soft', choices=['soft', 'hard'],
+                        help='soft: own K/V + source object K/V; hard (CPAM): source object K/V only')
+    parser.add_argument('--retain_start_scale', type=int, default=8)
+    parser.add_argument('--retain_start_layer_frac', type=float, default=0.45, help='first retain block / depth')
+    parser.add_argument('--retain_src_min_scale', type=int, default=8,
+                        help='retain attends only to source object keys of scales >= this (0 = all)')
     parser.add_argument('--q_fg_thresh', type=float, default=0.0)
     parser.add_argument('--k_obj_thresh', type=float, default=0.5)
     parser.add_argument('--k_bg_thresh', type=float, default=0.0)
-    parser.add_argument('--keep_scales', type=int, default=0, help='VAR only: copy source bits for the first n scales')
-    parser.add_argument('--blend_bg', type=int, default=0, choices=[0, 1], help='VAR only: background bits from source')
+    parser.add_argument('--keep_scales', type=int, default=2, help='copy the source residual for the first n scales')
+    parser.add_argument('--blend_bg', type=int, default=1, choices=[0, 1],
+                        help='background from the source: blend each residual on the finest grid with the mask')
     parser.add_argument('--refine_start_scale', type=int, default=3)
     parser.add_argument('--refine_thresh', type=float, default=0.45)
     args = parser.parse_args()
@@ -143,8 +152,9 @@ def main():
                         continue
                     cfg = EditConfig(
                         cfg=args.cfg, tau=args.tau, top_k=args.top_k, top_p=args.top_p, seed=args.seed,
-                        retain_object=retain,
-                        retain_start_scale=args.retain_start_scale, retain_start_layer=retain_start_layer,
+                        route=bool(args.route),
+                        retain_object=retain, retain_mode=args.retain_mode, retain_start_scale=args.retain_start_scale,
+                        retain_start_layer=retain_start_layer, retain_src_min_scale=args.retain_src_min_scale,
                         q_fg_thresh=args.q_fg_thresh, k_obj_thresh=args.k_obj_thresh, k_bg_thresh=args.k_bg_thresh,
                         keep_scales=args.keep_scales, blend_bg=bool(args.blend_bg),
                         expand=(variant == 'expand'),
@@ -160,9 +170,10 @@ def main():
                             idx=idx, img_name=rec['img_name'], mask=mask_stem, kind=kind, retain_object=retain,
                             target_text=prompt, object_prompt=rec.get('object_prompt'), variant=variant,
                             obj_token_ids=obj_ids, h_div_w_template=float(h_div_w_template), pixel=[tgt_h, tgt_w],
-                            cfg=args.cfg, tau=args.tau, seed=args.seed, keep_scales=args.keep_scales,
-                            blend_bg=args.blend_bg, retain_start_scale=args.retain_start_scale,
-                            retain_start_layer=retain_start_layer, output=out_png,
+                            cfg=args.cfg, tau=args.tau, seed=args.seed, route=args.route,
+                            keep_scales=args.keep_scales, blend_bg=args.blend_bg, retain_mode=args.retain_mode,
+                            retain_start_scale=args.retain_start_scale, retain_start_layer=retain_start_layer,
+                            retain_src_min_scale=args.retain_src_min_scale, output=out_png,
                         )) + '\n')
                     print(f'  saved {out_png}')
         except Exception:

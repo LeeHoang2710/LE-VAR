@@ -1,13 +1,19 @@
 #!/usr/bin/env bash
-# CPAM-style masked editing with Infinity on the CPAM dataset.
-# Design: docs/CPAM_VAR_EDITING.md
+# Masked editing with Infinity on the CPAM dataset.
+# Design and findings: docs/CPAM_VAR_EDITING.md
+#
+#   METHOD=c2f   (default) coarse-to-fine editing: target prompt on every token, background blended from the source
+#                on the finest grid at every scale, soft identity retain from scale 8  -> outputs/c2f_edit_<model>
+#   METHOD=cpam  the original CPAM port (per-token prompt routing, background -> source attention, hard retain)
+#                                                                                  -> outputs/cpam_edit_<model>
 #
 # Usage (from the repo root):
 #   bash scripts/download_weights.sh 2b weights      # once
 #   bash scripts/edit_cpam.sh                        # all records, fixed + expand
-#   MODEL=8b LIMIT=5 bash scripts/edit_cpam.sh       # 8B, first 5 records
+#   LIMIT=5 VARIANTS=fixed bash scripts/edit_cpam.sh # quick check
+#   METHOD=cpam LIMIT=5 bash scripts/edit_cpam.sh    # original CPAM port, for comparison
 #
-# Every option below can be overridden from the environment, e.g. CFG=3 KEEP_SCALES=2 BLEND_BG=1.
+# Every option below can be overridden from the environment, e.g. CFG=3 KEEP_SCALES=0 RETAIN_START_SCALE=9.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PYTHONPATH="$(pwd):${PYTHONPATH:-}"
@@ -37,6 +43,15 @@ else
     echo "MODEL must be 2b or 8b" >&2; exit 1
 fi
 
+METHOD="${METHOD:-c2f}"
+if [ "${METHOD}" = "c2f" ]; then
+    D_ROUTE=0; D_RETAIN_MODE=soft; D_RETAIN_START_SCALE=8; D_RETAIN_SRC_MIN_SCALE=8; D_KEEP_SCALES=2; D_BLEND_BG=1
+elif [ "${METHOD}" = "cpam" ]; then
+    D_ROUTE=1; D_RETAIN_MODE=hard; D_RETAIN_START_SCALE=2; D_RETAIN_SRC_MIN_SCALE=0; D_KEEP_SCALES=0; D_BLEND_BG=0
+else
+    echo "METHOD must be c2f or cpam" >&2; exit 1
+fi
+
 if [ -z "${VAE_PATH}" ] || [ ! -e "${VAE_PATH}" ]; then echo "VAE not found (${VAE_PATH}); run scripts/download_weights.sh" >&2; exit 1; fi
 if [ ! -e "${MODEL_PATH}" ]; then echo "model not found (${MODEL_PATH}); run scripts/download_weights.sh" >&2; exit 1; fi
 
@@ -61,15 +76,18 @@ python3 tools/run_cpam_edit.py \
     --tau "${TAU}" \
     --seed "${SEED:-0}" \
     --data_root "${DATA_ROOT:-data/CPAM/datasets/final_dataset_IMBA}" \
-    --out_dir "${OUT_DIR:-outputs/cpam_edit_${MODEL}}" \
+    --out_dir "${OUT_DIR:-outputs/${METHOD}_edit_${MODEL}}" \
     --start "${START:-0}" \
     --limit "${LIMIT:--1}" \
     --variants "${VARIANTS:-fixed,expand}" \
     --mask_dilate "${MASK_DILATE:-0.1}" \
-    --retain_start_scale "${RETAIN_START_SCALE:-2}" \
+    --route "${ROUTE:-${D_ROUTE}}" \
+    --retain_mode "${RETAIN_MODE:-${D_RETAIN_MODE}}" \
+    --retain_start_scale "${RETAIN_START_SCALE:-${D_RETAIN_START_SCALE}}" \
     --retain_start_layer_frac "${RETAIN_START_LAYER_FRAC:-0.45}" \
+    --retain_src_min_scale "${RETAIN_SRC_MIN_SCALE:-${D_RETAIN_SRC_MIN_SCALE}}" \
     --k_obj_thresh "${K_OBJ_THRESH:-0.5}" \
-    --keep_scales "${KEEP_SCALES:-0}" \
-    --blend_bg "${BLEND_BG:-0}" \
+    --keep_scales "${KEEP_SCALES:-${D_KEEP_SCALES}}" \
+    --blend_bg "${BLEND_BG:-${D_BLEND_BG}}" \
     --refine_start_scale "${REFINE_START_SCALE:-3}" \
     --refine_thresh "${REFINE_THRESH:-0.45}"

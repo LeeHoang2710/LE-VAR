@@ -1,12 +1,20 @@
 """
-CPAM-style masked image editing for Infinity (scale-wise text-to-image VAR).
+Masked image editing for Infinity (scale-wise text-to-image VAR): coarse-to-fine editing, derived from CPAM.
 
-Design: docs/CPAM_VAR_EDITING.md
+Design and findings: docs/CPAM_VAR_EDITING.md
+
+Coarse-to-fine editing (default EditConfig):
+    coarse scales  target prompt on every token (the mask cannot be resolved on a 1x1 / 2x2 / 4x4 grid)
+    every scale    background from the source: each residual is upsampled to the finest VAE grid and blended there
+                   with the full-resolution mask, so the background of the running sum is exactly the source's
+    later scales   identity: object tokens also attend to the source object's K/V (soft retain), once the new
+                   pose is fixed (retain_start_scale) and only in blocks >= retain_start_layer
+Original CPAM port: route=True, retain_mode='hard', retain_start_scale=2, blend_bg=False, keep_scales=0.
 
 Batch rows (B = 1 image):
-    row 0  E   edit stream, target prompt on foreground tokens, null prompt on background tokens
+    row 0  E   edit stream, target prompt (route=True: target on foreground tokens, null on background tokens)
     row 1  U   edit stream, null prompt (unconditional half of CFG)
-    row 2  S   source stream, null prompt, teacher-forced with the source bits; never sampled
+    row 2  S   source stream, null prompt, teacher-forced with the source bits; never sampled, provides K/V
 
 Rows E and U always receive the same image tokens (the shared edited running sum F').
 Row S always receives the source running sum F_src.
@@ -40,19 +48,27 @@ class EditConfig:
     top_p: float = 0.97
     seed: Optional[int] = 0
 
-    # self-attention control
-    retain_object: bool = False                     # foreground queries attend to the source object (identity)
-    retain_start_scale: int = 2                     # s_q
-    retain_start_layer: int = 14                    # l_q (block index)
+    # Prompt routing. False (coarse-to-fine): target prompt on every token of row E, through all paths (SOS, AdaLN,
+    # cross-attention, head); the mask acts only through the background blend and retain. True (original CPAM):
+    # target prompt on foreground tokens, null on background tokens, background queries attend to the source
+    # background K/V. Routing uses each scale's own grid, where coarse scales cannot resolve the mask.
+    route: bool = False
 
-    # mask -> token thresholds
-    q_fg_thresh: float = 0.0                        # query is foreground if frac > q_fg_thresh
-    k_obj_thresh: float = 0.5                       # key is object if frac > k_obj_thresh
-    k_bg_thresh: float = 0.0                        # key is background if frac <= k_bg_thresh
+    # Identity (self-attention to the source object), for records with retain_object.
+    retain_object: bool = False
+    retain_mode: str = 'soft'           # 'soft': own K/V + source object K/V; 'hard' (CPAM): source object K/V only
+    retain_start_scale: int = 8         # s_q: first scale (8 = 24x24 at 1M px, after the new pose is fixed)
+    retain_start_layer: int = 14        # l_q: first block (blocks 24+ alone have almost no effect)
+    retain_src_min_scale: int = 8       # attend only to source object keys of scales >= this (0 = all scales)
 
-    # VAR-only options (not in CPAM)
-    keep_scales: int = 0                            # copy source bits for scales < keep_scales
-    blend_bg: bool = False                          # replace background bits by source bits
+    # mask -> token thresholds (on each scale's own grid)
+    q_fg_thresh: float = 0.0            # query is foreground if frac > q_fg_thresh
+    k_obj_thresh: float = 0.5           # key is object if frac > k_obj_thresh
+    k_bg_thresh: float = 0.0            # key is background if frac <= k_bg_thresh (route=True only)
+
+    # Background preservation (VAR only, not in CPAM)
+    keep_scales: int = 2                # copy the source residual for scales < keep_scales (global colour / layout)
+    blend_bg: bool = True               # blend each upsampled residual with the source on the finest grid
 
     # Expand variant (CPAM mask refinement from cross-attention maps)
     expand: bool = False
@@ -118,7 +134,7 @@ class MaskPyramid:
     """
     Holds the pixel mask M (H x W, float {0,1}) and derives, for each scale, the query masks (current scale) and the
     key masks (concatenated over every cached scale). Masks of past scales are frozen once computed, so a refined M
-    (Expand variant) only affects later scales.
+    (Expand variant) only affects later scales. The background blend reads M on the finest grid (soft_on_grid).
     """
 
     def __init__(self, mask_hw: torch.Tensor, scale_schedule, cfg: EditConfig):
@@ -127,7 +143,6 @@ class MaskPyramid:
         self.cfg = cfg
         self.k_obj: List[torch.Tensor] = []
         self.k_bg: List[torch.Tensor] = []
-        self.q_fg_masks: List[torch.Tensor] = []
         # filled by prepare()
         self.si = -1
         self.q_fg_idx = self.q_bg_idx = None
@@ -142,7 +157,6 @@ class MaskPyramid:
         _, h, w = self.scale_schedule[si]
         frac = self.frac(h, w).flatten()
         q_fg = frac > self.cfg.q_fg_thresh
-        self.q_fg_masks.append(q_fg)
         self.k_obj.append(frac > self.cfg.k_obj_thresh)
         self.k_bg.append(frac <= self.cfg.k_bg_thresh)
 
@@ -150,15 +164,16 @@ class MaskPyramid:
         self.q_fg_idx = q_fg.nonzero(as_tuple=True)[0]
         self.q_bg_idx = (~q_fg).nonzero(as_tuple=True)[0]
         self.q_fg_bool = q_fg.view(1, -1, 1)                  # [1, L, 1], broadcast over channels
-        key_obj = torch.cat(self.k_obj).clone()
+        key_obj = torch.cat([ko if i >= self.cfg.retain_src_min_scale else torch.zeros_like(ko)
+                             for i, ko in enumerate(self.k_obj)]).clone()
         key_bg = torch.cat(self.k_bg).clone()
         key_obj[0] = True                                     # SOS key always visible
         key_bg[0] = True
         self.key_obj, self.key_bg = key_obj, key_bg
 
-    def fg_on_grid(self, h: int, w: int) -> torch.Tensor:
-        """Foreground mask on an arbitrary grid (used for bit blending on the VAE grid)."""
-        return self.frac(h, w) > self.cfg.q_fg_thresh
+    def soft_on_grid(self, h: int, w: int) -> torch.Tensor:
+        """Fraction of each cell covered by the (current) mask, in [0, 1] (used for the background blend)."""
+        return self.frac(h, w)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -182,6 +197,11 @@ class EditContext:
         self.ref_hw = ref_hw
         self.ca_map_sum = None
         self.ca_map_cnt = 0
+
+    def prompt_fg(self) -> torch.Tensor:
+        """[1, L, 1] tokens of row E that get the target prompt: every token, or the foreground (route=True)."""
+        fg = self.masks.q_fg_bool
+        return fg if self.cfg.route else torch.ones_like(fg)
 
     def retain_active(self, layer_idx: int) -> bool:
         c = self.cfg
@@ -221,8 +241,17 @@ def _masked_source_attn(q, k, v, q_idx, key_mask, scale):
     return slow_attn(query=qs, key=ks, value=vs, scale=scale, attn_mask=None, dropout_p=0)
 
 
+def _soft_source_attn(q, k, v, q_idx, key_mask, scale):
+    """Rows E and U: queries q_idx attend to their OWN K/V (every cached scale) plus the source row's K/V in key_mask."""
+    qs = q[EDIT_ROWS][:, :, q_idx]                         # [2, H, n, c]
+    n_e = qs.shape[0]
+    ks = torch.cat((k[EDIT_ROWS], k[ROW_S:ROW_S + 1][:, :, key_mask].expand(n_e, -1, -1, -1)), dim=2)
+    vs = torch.cat((v[EDIT_ROWS], v[ROW_S:ROW_S + 1][:, :, key_mask].expand(n_e, -1, -1, -1)), dim=2)
+    return slow_attn(query=qs, key=ks, value=vs, scale=scale, attn_mask=None, dropout_p=0)
+
+
 def edited_self_attention(sa, x: torch.Tensor, ctx: EditContext, layer_idx: int) -> torch.Tensor:
-    """SelfAttention.forward (inference, KV cache) + CPAM control for rows E and U."""
+    """SelfAttention.forward (inference, KV cache) + source-attention control for rows E and U."""
     assert not sa.using_flash, 'editor expects the non-flash self-attention layout (customized_flash_attn=False)'
     B, L, C = x.shape
     qkv = F.linear(input=x, weight=sa.mat_qkv.weight, bias=torch.cat((sa.q_bias, sa.zero_k_bias, sa.v_bias))).view(B, L, 3, sa.num_heads, sa.head_dim)
@@ -246,10 +275,11 @@ def edited_self_attention(sa, x: torch.Tensor, ctx: EditContext, layer_idx: int)
     oup = slow_attn(query=q, key=k, value=v, scale=sa.scale, attn_mask=None, dropout_p=0)   # own K/V, all rows
 
     m = ctx.masks
-    if m.q_bg_idx.numel():          # background queries -> source background K/V
+    if ctx.cfg.route and m.q_bg_idx.numel():                # CPAM: background queries -> source background K/V
         oup[EDIT_ROWS, :, m.q_bg_idx] = _masked_source_attn(q, k, v, m.q_bg_idx, m.key_bg, sa.scale).to(oup.dtype)
-    if m.q_fg_idx.numel() and ctx.retain_active(layer_idx):   # retain: foreground queries -> source object K/V
-        oup[EDIT_ROWS, :, m.q_fg_idx] = _masked_source_attn(q, k, v, m.q_fg_idx, m.key_obj, sa.scale).to(oup.dtype)
+    if m.q_fg_idx.numel() and ctx.retain_active(layer_idx):  # retain: foreground queries -> source object K/V
+        attn = _soft_source_attn if ctx.cfg.retain_mode == 'soft' else _masked_source_attn
+        oup[EDIT_ROWS, :, m.q_fg_idx] = attn(q, k, v, m.q_fg_idx, m.key_obj, sa.scale).to(oup.dtype)
 
     oup = oup.transpose(1, 2).reshape(B, L, C)
     return sa.proj_drop(sa.proj(oup))
@@ -273,9 +303,9 @@ def _accumulate_ca_map(blk, xn_e: torch.Tensor, ctx: EditContext):
 
 
 def edited_block(blk, x: torch.Tensor, ctx: EditContext, layer_idx: int) -> torch.Tensor:
-    """CrossAttnBlock.forward (inference) with per-token AdaLN / cross-attention for row E and CPAM self-attention."""
+    """CrossAttnBlock.forward (inference) with per-token prompt for row E (route) and source-attention control."""
     assert blk.shared_aln, 'editor expects shared_aln=True (Infinity default)'
-    fg = ctx.masks.q_fg_bool
+    fg = ctx.prompt_fg()
     with torch.autocast('cuda', enabled=False):
         g = (blk.ada_gss + ctx.gss3).float()                                 # [3, 1, 6, C]
         gamma1, gamma2, scale1, scale2, shift1, shift2 = g.unbind(2)        # each [3, 1, C]
@@ -291,11 +321,11 @@ def edited_block(blk, x: torch.Tensor, ctx: EditContext, layer_idx: int) -> torc
     x_sa = edited_self_attention(blk.sa, x_sa, ctx, layer_idx)
     x = x + blk.drop_path(_rowmul(x_sa.float(), gamma1_e, gamma1_r))
 
-    # cross-attention: rows (tgt, null, null); row E's background tokens use the null prompt
+    # cross-attention: rows (tgt, null, null); with route, row E's background tokens use the null prompt
     xn = blk.ca_norm(x)
     ca_out = blk.ca(xn, ctx.ca_kv_rows).float()
     bg_idx = ctx.masks.q_bg_idx
-    if bg_idx.numel():
+    if ctx.cfg.route and bg_idx.numel():
         ca_out[ROW_E, bg_idx] = blk.ca(xn[ROW_E:ROW_E + 1, bg_idx], ctx.ca_kv_null1).float()[0]
     x = x + ca_out.mul_(blk.ca_gamma)
     if ctx.collect_ca():
@@ -308,10 +338,10 @@ def edited_block(blk, x: torch.Tensor, ctx: EditContext, layer_idx: int) -> torc
 
 
 def edited_logits(model, h_edit: torch.Tensor, ctx: EditContext) -> torch.Tensor:
-    """get_logits for rows E and U; row E's head AdaLN uses cond_tgt on foreground, cond_null on background."""
+    """get_logits for rows E and U; row E's head AdaLN uses cond_tgt (route: cond_null on background tokens)."""
     head_nm = model.head_nm
     assert isinstance(head_nm, AdaLNBeforeHead), 'editor expects head_aln=True (Infinity default)'
-    fg = ctx.masks.q_fg_bool
+    fg = ctx.prompt_fg()
     with torch.autocast('cuda', enabled=False):
         ss = head_nm.ada_lin(ctx.cond3.float()).view(-1, 1, 2, head_nm.C)   # [3, 1, 2, C]
         scale, shift = ss.unbind(2)
@@ -447,30 +477,27 @@ def cpam_edit(
             bits_src = src_bits[si].to(device=device).reshape(bits_edit.shape).to(bits_edit.dtype)
 
             # ---- edited residual of this scale
-            if si < cfg.keep_scales:
-                bits = bits_src
-            elif cfg.blend_bg:
-                _, vh, vw = vae_scale_schedule[si]
-                fg_v = masks.fg_on_grid(vh, vw).view(1, 1, vh, vw, 1)
-                bits = torch.where(fg_v, bits_edit, bits_src)
-            else:
-                bits = bits_edit
+            bits = bits_src if si < cfg.keep_scales else bits_edit
 
             codes_e = vae.quantizer.lfq.indices_to_codes(bits, label_type='bit_label')      # [1, d, 1, h', w']
             codes_s = vae.quantizer.lfq.indices_to_codes(bits_src, label_type='bit_label')
 
-            # ---- running sums
+            # ---- running sums (on the finest VAE grid)
             if si != n - 1:
                 up_e = F.interpolate(codes_e, size=vae_scale_schedule[-1], mode=up_mode)
                 up_s = F.interpolate(codes_s, size=vae_scale_schedule[-1], mode=up_mode)
-                summed_e = up_e if summed_e is None else summed_e + up_e
-                summed_s = up_s if summed_s is None else summed_s + up_s
+            else:
+                up_e, up_s = codes_e, codes_s
+            if cfg.blend_bg and si >= cfg.keep_scales:   # background from the source, mask at full VAE resolution
+                _, fh, fw = vae_scale_schedule[-1]
+                m_fine = masks.soft_on_grid(fh, fw).to(up_e.dtype).view(1, 1, 1, fh, fw)
+                up_e = m_fine * up_e + (1 - m_fine) * up_s
+            summed_e = up_e if summed_e is None else summed_e + up_e
+            summed_s = up_s if summed_s is None else summed_s + up_s
+            if si != n - 1:
                 tok_e = _bits_to_tokens(model, summed_e, vae_scale_schedule[si + 1], up_mode)
                 tok_s = _bits_to_tokens(model, summed_s, vae_scale_schedule[si + 1], up_mode)
                 last_stage = torch.cat((tok_e, tok_e, tok_s), dim=0)                    # E and U share tokens
-            else:
-                summed_e = codes_e if summed_e is None else summed_e + codes_e
-                summed_s = codes_s if summed_s is None else summed_s + codes_s
 
             # ---- Expand: refine the mask for the remaining scales
             if ctx.collect_ca() and ctx.ca_map_cnt > 0 and si != n - 1:

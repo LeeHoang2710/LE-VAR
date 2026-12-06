@@ -1,18 +1,25 @@
-# CPAM-style masked image editing on Infinity (VAR)
+# Coarse-to-fine masked editing on Infinity (VAR), derived from CPAM
 
-Port of **CPAM (Content-Preserving Adaptive Manipulation)** from Stable Diffusion to Infinity's
-scale-wise autoregressive text-to-image model.
-Goal: given a **source image**, an **object mask**, and an **edited prompt** (`target_text`), change the
-masked region according to the prompt and keep everything else (identity, layout, background).
+Started as a port of **CPAM (Content-Preserving Adaptive Manipulation)** from Stable Diffusion to Infinity's
+scale-wise autoregressive text-to-image model. The faithful port did not work on Infinity (§4), so the editor now
+uses **coarse-to-fine editing**: a design that keeps CPAM's goal and some of its parts but follows how a
+scale-wise model builds an image.
+
+Goal: given a **source image**, an **object mask** and an **edited prompt** (`target_text`), change the masked
+region according to the prompt and keep everything else (identity, layout, background).
 
 Code:
 
 | File | What it holds |
 |---|---|
-| [`infinity/models/cpam_editor.py`](../infinity/models/cpam_editor.py) | the editor: rows, masks, edited block / self-attention / head, per-scale loop |
+| [`infinity/models/cpam_editor.py`](../infinity/models/cpam_editor.py) | the editor: `EditConfig`, masks, re-implemented block / self-attention / head, per-scale loop |
 | [`tools/run_cpam_edit.py`](../tools/run_cpam_edit.py) | driver over the CPAM dataset (`data.json`) |
 | [`scripts/download_weights.sh`](../scripts/download_weights.sh) | downloads Infinity, its VAE and flan-t5-xl |
-| [`scripts/edit_cpam.sh`](../scripts/edit_cpam.sh) | runs the driver with the 2B (or 8B) config |
+| [`scripts/edit_cpam.sh`](../scripts/edit_cpam.sh) | runs the driver: `METHOD=c2f` (default) or `METHOD=cpam` (original port) |
+
+Contents: §1–2 how Infinity works and the inputs · §3 the coarse-to-fine method · §4 what changed from CPAM and
+why · §5 experiment log · §6–8 settings, hyper-parameters, running · §9 open issues ·
+Appendix A the original CPAM port in detail.
 
 ---
 
@@ -66,7 +73,243 @@ There is **no source prompt**: like CPAM (which inverts with `""`), the source b
 
 ---
 
-## 3. Three rows in one batch
+## 3. Coarse-to-fine editing (the method)
+
+Infinity builds an image in 13 scales (at 1M pixels), on token grids
+
+```
+1x1, 2x2, 4x4, 6x6, 8x8, 12x12, 16x16, 20x20, 24x24, 32x32, 40x40, 48x48, 64x64
+```
+
+Coarse scales decide the global layout, pose and colours; fine scales add detail. The mask cannot be expressed on a
+1×1, 2×2 or 4×4 grid: one token covers the whole image or a quarter of it. So the edit is split by scale, and the
+mask is applied where it can be resolved: on the finest grid.
+
+| Part | Scales | What it does | Where in the code |
+|---|---|---|---|
+| **Semantics from the prompt** | all (decisive at coarse scales) | Row E gets the **target prompt on every token**, through every text path: SOS, AdaLN in every block, cross-attention, head AdaLN. CFG against row E∅ (null prompt) amplifies it. No per-token routing. | `route=False`; `edited_block`, `edited_logits` |
+| **Background from the source** | every scale | Each sampled residual is upsampled to the finest VAE grid (64×64) and blended there with the full-resolution mask before it joins the running sum. The background of the running sum is **exactly** the source's at every scale. | `blend_bg=True`; main loop in `cpam_edit` |
+| **Coarse layout from the source** | 0, 1 | The 1×1 and 2×2 residuals are copied from the source (global colour / light). | `keep_scales=2` |
+| **Identity from the source** | ≥ 8 (24×24), blocks ≥ 14 | Object tokens attend to their **own** K/V **plus** the source object's K/V (soft retain), only from fine-scale source tokens. Starts after the new pose is fixed. Only for records with `retain_object`. | `retain_mode='soft'`, `retain_start_scale=8`, `retain_start_layer=14`, `retain_src_min_scale=8` |
+
+### Background blend
+
+At every scale `i ≥ keep_scales`, with `m` = the dilated mask area-averaged to the finest VAE grid (1 inside the
+object, 0 outside, fractional on border cells):
+
+```
+r_edit  = sample(CFG(logits_E, logits_E∅))              # whole h_i × w_i grid, background included
+u_edit  = up(r_edit)            u_src = up(r^orig_i)     # both upsampled to the finest grid
+u'      = m · u_edit + (1 − m) · u_src                   # the blend, at full resolution
+F'     += u'                    F_src += u_src
+input of scale i+1 for E and E∅ = word_embed( down(F' → h_{i+1} × w_{i+1}) )
+```
+
+Because every residual is blended with the same `m`:
+
+```
+F' = m · Σ up(r_edit) + (1 − m) · Σ up(r^orig)     →  F' = F_src wherever m = 0
+```
+
+The edit is **inpainting, not pasting**: the next scale reads a running image whose background is the real source,
+so the generated object is conditioned on the actual scene (ground line, light, scale). The background bits the
+model samples are discarded.
+
+### Prompt paths (row E, every token)
+
+| Path | What the target prompt provides |
+|---|---|
+| SOS (scale 0) | pooled prompt + `pos_start`: seed of the global layout |
+| AdaLN, every block | `gss_tgt = shared_ada_lin(cond_tgt)`: scale / shift / gate around SA and FFN (global signal) |
+| Cross-attention, every block | per-token attention over the T5 tokens (word-level signal) |
+| Head AdaLN | pooled prompt modulates the final logits |
+| CFG | `w · ℓ_E + (1 − w) · ℓ_E∅`, w = 4 for 2B |
+
+Self-attention carries no text; it keeps the object coherent with the scene, and it is where retain acts.
+
+### Identity (soft retain)
+
+For object query tokens `p` (scale `i ≥ s_q`, block `≥ l_q`), rows E and E∅:
+
+```
+SA(q_p) = softmax( q_p · [K_own ; K_S[κ_obj]]ᵀ ) · [V_own ; V_S[κ_obj]]
+κ_obj   = source tokens with mask fraction > 0.5, from scales ≥ retain_src_min_scale
+```
+
+The source object is an **extra reference** next to the row's own K/V, not a replacement (CPAM's hard retain).
+Keys keep their 2D RoPE.
+
+---
+
+## 4. What changed from the original CPAM port, and why
+
+| | Original CPAM port (`METHOD=cpam`) | Coarse-to-fine (`METHOD=c2f`) | Why |
+|---|---|---|---|
+| Target prompt | foreground tokens only; null on background (AdaLN, CA, head) | **every token** | The foreground/background split is made on each scale's own grid. At 1×1 / 2×2 / 4×4 every token touches the mask, so the split is meaningless where layout is decided, and on finer grids it only affects tokens the blend discards. |
+| Background preservation | background queries attend to the source background K/V | **running-sum blend on the finest grid, every scale** | Source attention cannot keep the background in a scale-wise model (drift, below). The blend keeps it exactly. |
+| Coarse scales | sampled | **copied from the source** (`keep_scales=2`) | Keeps global colour; lowers background error further. |
+| Identity | **hard** retain from scale 2: object queries attend **only** to the source object | **soft** retain from scale 8, source keys from scale 8 | Hard retain copies the source layout (pose never changes, ghost limbs). Soft retain started after the pose is fixed changes appearance, not pose. |
+| Batch rows, CFG, sampling, SOS, Expand | E / E∅ / S, CFG on logits | unchanged | |
+
+### Why source attention cannot keep the background (drift)
+
+In CPAM (diffusion), every step sees the whole noisy image; attending to the source K/V pulls the edit back towards
+the source. In Infinity each scale predicts a **residual** on top of the running sum. With background queries
+attending only to the source K/V:
+
+- At scale 0 the source row holds only its SOS token: attention says nothing about the source image, so the edit's
+  first bits are random.
+- From then on the edit's running sum differs from the source's, but attention describes the source's. The model
+  predicts the residual for the source's sum and adds it to the edit's, so errors accumulate and are never fixed.
+
+Measured on `dog2_standing` with an empty mask (pure background): agreement between the edit's sampled bits and the
+source bits, per scale:
+
+```
+scale:     0    1    2    3    4    5    6    7    8    9    10   11   12
+agreement: 0.50 0.45 0.58 0.58 0.65 0.61 0.63 0.64 0.65 0.63 0.65 0.69 0.66      (0.5 = chance)
+```
+
+The decoded result is a blocky, streaked image even though nothing was supposed to change.
+
+### Why the blend is done after upsampling
+
+The old optional `blend_bg` picked bits per token on each scale's own grid, so at 1×1 / 2×2 the "background" was
+empty and coarse-scale background drifted anyway. Every residual is upsampled to the finest grid before it joins
+the running sum, so blending there uses the full-resolution mask at every scale, including 1×1.
+
+### Why soft retain, late
+
+- **Hard retain** replaces an object token's self-attention output with attention over the source object only. With
+  RoPE, a token mostly reads the source at the **same position**: where a sitting dog's bent leg should be, the
+  source has a straight leg. Result: the source pose comes back, with ghost limbs.
+- **Soft retain** lets the model also use its own K/V for structure: cleaner, identity kept, but started at scales
+  2–6 it still pulls the pose back.
+- **Starting at scale 8** (24×24), once the new pose is fixed, in blocks 14+, retain mostly changes appearance.
+- Blocks **24–31** alone have almost no effect; blocks **14–23** carry both identity and the pull to the old pose.
+
+---
+
+## 5. Experiment log
+
+Infinity-2B, `cfg=4`, `tau=0.5`, seed 0, record `dog2_standing` (German shepherd, standing) with five prompts:
+sitting, jumping, breakdancing, laying down, yawning. All judged visually; numbers are mean absolute pixel
+differences (0–255). One image only: treat the conclusions as hypotheses to confirm on the full dataset.
+
+**Sanity checks**
+
+| Check | Result |
+|---|---|
+| Plain Infinity generation with the same weights and settings | clean image: model, weights, flags are fine |
+| Editor, full mask, no retain (should equal plain generation) | visually identical: re-implemented blocks / CFG / sampling are correct |
+| Editor, empty mask, CPAM routing | blocky, streaked image: the background path is the problem |
+| Editor, empty mask, **finest-grid blend** | identical to the source reconstruction (max diff **0**) |
+| `METHOD=cpam` after the cleanup vs the original outputs | identical (max diff 0) |
+| `METHOD=c2f` after the cleanup vs the best experiment below | identical (max diff 0) |
+
+**Background and prompt routing** (no retain unless stated)
+
+| Setting | Background error | Object |
+|---|---|---|
+| Original CPAM port (routing, hard retain from scale 2) | whole image broken | dog still standing, smeared |
+| + old per-grid `blend_bg`, `keep_scales=2` | recognisable, blurry | still standing |
+| Routing + finest-grid blend + hard retain | ≈ 4 | standing, smeared, colour shifts |
+| **Target prompt everywhere** + finest-grid blend | 2.4–3.2 | **pose changes** (sits, jumps, lays down, yawns), but a different dog |
+| … + `keep_scales=2` | 1.5–2.2 | pose changes, closer colours, still a different dog |
+
+**Identity** (target prompt everywhere, finest-grid blend, `keep_scales=2`)
+
+| Retain | Pose change | Identity | Notes |
+|---|---|---|---|
+| off | strong | lost (generic tan dog) | clean |
+| hard, from scale 4 / 6 | none | yes | ghost legs, green patches |
+| hard, from scale 8 | slight | mostly | ghosting |
+| soft, from scale 2 / 4 / 6 | small (paw lift, open mouth) | **yes** | clean; start scale barely matters |
+| soft, **position-free** source keys (no RoPE), from 2 / 4 | small | colours only | patchwork "camouflage" fur: without positions each token mixes the whole source dog. **Rejected**, removed from the code |
+| soft, from scale 6, source keys from scale 6, blocks 14+ | none | yes | excluding coarse source keys alone does not help |
+| soft, from scale 6 or 8, blocks **24+** | strong | lost | late blocks have almost no effect |
+| **soft, from scale 8, source keys from scale 8, blocks 14+** (default) | **mostly kept** (sitting, laying; faint ghost leg on the jump) | **partly** (darker muzzle, shepherd head; body fur lighter than the source) | best trade-off so far |
+
+---
+
+## 6. Settings per edit kind (CPAM dataset, 104 records)
+
+| Kind | Count | Mask | Retain | Expand |
+|---|---|---|---|---|
+| Pose / attribute, same identity (`foreground`, `retain_object`) | 42 | object mask, dilated | soft, scale ≥ 8, block ≥ 14 | yes |
+| Replace an object (`foreground`, not retain; + 1 `object`) | 42 | object mask, dilated | off | yes |
+| Add something (`alter_mask`) | 14 | alter mask, dilated | off | yes |
+| Replace the background (`background`) | 6 | `1 − object mask` | off | optional |
+
+The driver runs both **fixed** and **expand** variants, like CPAM. Only pose edits of one record have been tuned so
+far (§9).
+
+## 7. Hyper-parameters
+
+Defaults are the coarse-to-fine method; the CPAM column is what `METHOD=cpam` sets.
+
+| Flag (`edit_cpam.sh` variable) | c2f | cpam | Meaning |
+|---|---|---|---|
+| `--route` (`ROUTE`) | 0 | 1 | 1: per-token prompt (target on foreground, null on background) + background queries → source K/V |
+| `--blend_bg` (`BLEND_BG`) | 1 | 0 | background from the source, blended on the finest grid at every scale |
+| `--keep_scales` (`KEEP_SCALES`) | 2 | 0 | copy the source residual for the first `n` scales |
+| `--retain_mode` (`RETAIN_MODE`) | soft | hard | soft: own + source object K/V; hard: source object K/V only |
+| `--retain_start_scale` (`RETAIN_START_SCALE`) | 8 | 2 | first scale of retain (`s_q`) |
+| `--retain_start_layer_frac` (`RETAIN_START_LAYER_FRAC`) | 0.45 | 0.45 | first retain block as a fraction of depth (`l_q`; 14 of 32 for 2B) |
+| `--retain_src_min_scale` (`RETAIN_SRC_MIN_SCALE`) | 8 | 0 | retain uses source object keys from scales ≥ this |
+| `--cfg` (`CFG`) | 4 (2B) / 3 (8B) | same | CFG scale `w`; comma list for one value per scale |
+| `--tau` (`TAU`) | 0.5 (2B) / 1.0 (8B) | same | sampling temperature |
+| `--mask_dilate` (`MASK_DILATE`) | 0.1 | same | dilation kernel = `mask_dilate · √area` |
+| `--k_obj_thresh` (`K_OBJ_THRESH`) | 0.5 | same | source key is "object" if mask fraction > this |
+| `--refine_start_scale`, `--refine_thresh` | 3, 0.45 | same | Expand: CA maps collected from this scale, threshold on the normalised map |
+
+Tuning levers for c2f: `RETAIN_START_SCALE` (earlier = more identity, less pose change), `RETAIN_START_LAYER_FRAC`
+(between blocks 14 and 24 the identity effect fades), `KEEP_SCALES` (more = closer layout, less freedom), `CFG`.
+
+## 8. Running it
+
+```bash
+bash scripts/download_weights.sh 2b weights          # Infinity-2B + VAE d32 + flan-t5-xl
+LIMIT=5 VARIANTS=fixed bash scripts/edit_cpam.sh     # quick check, coarse-to-fine
+bash scripts/edit_cpam.sh                            # all 104 records, fixed + expand
+METHOD=cpam LIMIT=5 bash scripts/edit_cpam.sh        # original CPAM port, for comparison
+```
+
+Outputs in `outputs/c2f_edit_2b/` (or `outputs/cpam_edit_2b/`, `_8b`): `{idx}_{stem}_{variant}.png` (edited image),
+`{idx}_{stem}_{variant}_grid.png` (source | source reconstruction | final mask | edited), and `results.jsonl` with
+the settings of each record. Existing outputs are skipped: use a new `OUT_DIR` to re-run.
+
+Requirements are the same as Infinity inference: CUDA, `flash_attn` (cross-attention uses
+`flash_attn_varlen_kvpacked_func`; install it after torch with `pip install flash-attn --no-build-isolation`),
+`transformers`, `huggingface_hub` for the download.
+
+**First check:** the source reconstruction (2nd panel of each grid) must match the source image. If it does not, the
+source bits or the row-S path are wrong and nothing else will work.
+
+## 9. Open issues and next steps
+
+- **Identity is partial.** The best setting keeps a shepherd-like head but lighter body fur than the source.
+  Next: sweep `retain_start_scale` 8–10 and the start block 14–20, and try a block window (e.g. 14–23 only).
+- **Principled fix for identity under pose change:** match each edited token to the most similar source token
+  (correspondence) and give that source key the edited token's position, so retain reads the matching body part
+  wherever it moved. Not implemented.
+- **Expand changes the background with c2f.** Expand replaces the mask with one grown from cross-attention maps,
+  and the blend then regenerates whatever that mask covers; on `dog2_standing` the bushes and lawn changed.
+  Needs a bound (e.g. intersect with a dilation of the original mask) before Expand is usable with c2f.
+- **The mask limits large pose changes.** Outside the dilated silhouette everything is source, so a jumping or
+  lying dog must fit inside the standing dog's outline.
+- **Evaluated on one record.** Add metrics (identity: DINO similarity of masked crops, source vs edit; prompt:
+  CLIP score of the edited region) and run on representative records of every edit kind before trusting defaults.
+- **Wasted compute.** Row S is only needed when retain is active; for non-retain records it could be dropped.
+
+---
+
+## Appendix A. The original CPAM port (`METHOD=cpam`)
+
+The first design, kept for reference and comparison. Everything here still runs with `METHOD=cpam`; the
+coarse-to-fine method changes the parts listed in §4.
+
+### A.1 Three rows in one batch
 
 | Row | Name | Image-token input at scale `i` | Text | Sampled? |
 |---|---|---|---|---|
@@ -79,9 +322,8 @@ DDIM inversion in CPAM, but is exact and needs no extra pass.
 
 **SOS.** S and E∅ start from `SOS_null = cond_null + pos_start`; E starts from `SOS_target = cond_tgt + pos_start`.
 
----
 
-## 4. Inside every block (rows E and E∅)
+### A.2 Inside every block (rows E and E∅), with routing
 
 Order: **AdaLN → self-attention → cross-attention → AdaLN → FFN**. AdaLN modulates the input of self-attention
 and of the FFN (not cross-attention).
@@ -100,7 +342,7 @@ source object would just reconstruct the ball.
 
 Row S runs the unmodified block with the null prompt.
 
-### Formulas
+#### Formulas
 
 Let `x_r` be row `r`'s hidden states, `fg`, `bg` the query masks of the current scale, `K_S, V_S` the
 **source row's** KV cache over scales `0..i`, and `κ_obj`, `κ_bg` the key masks over that cache.
@@ -128,9 +370,8 @@ CA(x)_p = CA(LN(x)_p ; ca_kv_tgt)    p ∈ fg
 CA(x)_p = CA(LN(x)_p ; ca_kv_null)   p ∈ bg
 ```
 
----
 
-## 5. Computing the edited scale
+### A.3 Computing the edited scale
 
 At the end of every scale (after all blocks):
 
@@ -140,7 +381,6 @@ At the end of every scale (after all blocks):
 r_edit   = sample(ℓ)                                        # one sample (top-k / top-p as Infinity)
 
 r'_i = r^orig_i                                 if i < keep_scales                 (optional, VAR only)
-     = fg ⊙ r_edit + bg ⊙ r^orig_i              if blend_bg                        (optional, VAR only)
      = r_edit                                   otherwise                          (faithful CPAM)
 
 F'    += up(r'_i)          → input of scale i+1 for BOTH E and E∅ (they always share the same tokens)
@@ -152,7 +392,7 @@ After the last scale `F'` is the edited latent and `vae.decode(F')` is the edite
 
 Never sum the running sums: every scale outputs a residual, the final latent is one sum `Σ up(r'_i)`.
 
-### Why two edit rows (CFG)
+#### Why two edit rows (CFG)
 
 E∅ is not for preserving the image; it is the unconditional half of classifier-free guidance. Without it
 (`w = 1`) Infinity follows the prompt weakly. Because E∅ also gets the self-attention control, background tokens
@@ -164,9 +404,8 @@ Faithfulness to Infinity: `w·ℓ_C + (1−w)·ℓ_U` on logits after `τ` is ex
 path; Infinity also samples once and copies the result to both rows (`last_stage.repeat(bs//B, 1, 1)`). The only
 deliberate change is that E∅ receives CPAM's self-attention control, as in CPAM.
 
----
 
-## 6. Masks at each scale (where is the object?)
+### A.4 Masks at each scale (where is the object?)
 
 Scale `i` is a `h_i × w_i` grid over the same image, `scale_schedule[i] = (1, h_i, w_i)`.
 Token `(y, x)` covers `[y·H/h_i, (y+1)·H/h_i) × [x·W/w_i, (x+1)·W/w_i)`. The VAE builds each scale by
@@ -182,68 +421,11 @@ q_fg   = frac_i > 0        q_bg = ¬q_fg  # queries: any overlap is foreground (
 - Tokens are flattened row-major: index `y·w_i + x`.
 - The KV cache appends scales in order, so the key mask at scale `i` is `concat(κ_0, …, κ_i)`.
 - The SOS key (position 0, the single scale-0 token) is always visible, so no query ends with an empty key set.
-- With `apply_spatial_patchify` the token grid is `scale_schedule`; bits live on the 2× VAE grid, the
-  `blend_bg` mask is resized to that grid.
+- With `apply_spatial_patchify` the token grid is `scale_schedule`; bits live on the 2× VAE grid.
 
-### Expand variant (CPAM's mask refinement)
+#### Expand variant (CPAM's mask refinement)
 
 From scale `refine_start_scale` on, row E's cross-attention probabilities for the `object_prompt` tokens are
 averaged over blocks and scales, min-max normalised and thresholded (`0.45`, CPAM's default). The result
 replaces `M` for the remaining scales. Masks of earlier scales are kept (their keys are already cached).
 This lets a sitting dog occupy a region different from the standing one.
-
----
-
-## 7. Settings per edit kind (CPAM dataset, 104 records)
-
-| Kind | Count | Mask | Foreground SA → source (`retain`) | Expand |
-|---|---|---|---|---|
-| Pose / attribute, same identity (`foreground`, `retain_object`) | 42 | object mask, dilated | on, scale ≥ `s_q`, block ≥ `l_q` | yes |
-| Replace an object (`foreground`, not retain; + 1 `object`) | 42 | object mask, dilated | off | yes |
-| Add something (`alter_mask`) | 14 | alter mask, dilated | off | yes |
-| Replace the background (`background`) | 6 | `1 − object mask` | off | optional |
-
-The driver runs both **fixed** and **expand** variants, like CPAM.
-
-## 8. Hyper-parameters
-
-| Name | Default | Meaning |
-|---|---|---|
-| `--cfg` | 4 (2B) / 3 (8B) | CFG scale `w`; comma list for one value per scale |
-| `--tau` | 0.5 (2B) / 1.0 (8B) | sampling temperature |
-| `--retain_start_scale` (`s_q`) | 2 | first scale of retain-mode foreground injection (CPAM: step 3 of 50) |
-| `--retain_start_layer_frac` (`l_q`) | 0.45 | first block, as a fraction of depth (CPAM: layer 7 of 16) |
-| `--mask_dilate` | 0.1 | dilation kernel = `mask_dilate · √area` |
-| `--k_obj_thresh` | 0.5 | `κ_obj = frac > k_obj_thresh` |
-| `--keep_scales` | 0 | VAR only: copy the first `n` scales from the source |
-| `--blend_bg` | 0 | VAR only: replace background bits with the source bits |
-| `--refine_start_scale` | 3 | Expand: first scale whose CA maps are collected |
-| `--refine_thresh` | 0.45 | Expand: threshold on the normalised CA map |
-
-Order of impact when tuning: `keep_scales`, `cfg`, `retain_start_scale / layer`, mask thresholds.
-
-## 9. Running it
-
-```bash
-bash scripts/download_weights.sh 2b weights      # Infinity-2B + VAE d32 + flan-t5-xl
-bash scripts/edit_cpam.sh                        # all 104 records, fixed + expand
-LIMIT=5 bash scripts/edit_cpam.sh                # quick check
-```
-
-Outputs in `outputs/cpam_edit_2b/` (or `_8b`): `{idx}_{stem}_{variant}.png` (edited image) and
-`{idx}_{stem}_{variant}_grid.png` (source | source reconstruction | final mask | edited), plus `results.jsonl`
-with the settings of each record.
-
-Every option of `scripts/edit_cpam.sh` can be overridden from the environment, e.g.
-`MODEL=8b CFG=3 KEEP_SCALES=2 BLEND_BG=1 LIMIT=10 bash scripts/edit_cpam.sh`.
-
-Requirements are the same as Infinity inference: CUDA, `flash_attn` (cross-attention uses
-`flash_attn_varlen_kvpacked_func`), `transformers`, `huggingface_hub` for the download.
-
-### First things to check on the server
-
-1. **Source reconstruction** (2nd panel of each grid) must match the source image. If not, the source bits or the
-   row-S path are wrong, and nothing else will work.
-2. Run with `VARIANTS=fixed LIMIT=5` first; then the full set.
-3. If the background drifts, try `KEEP_SCALES=2` and/or `BLEND_BG=1`; if the edit is too weak, raise `CFG`
-   or lower `KEEP_SCALES`.
