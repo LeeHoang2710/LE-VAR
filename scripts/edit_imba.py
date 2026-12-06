@@ -24,6 +24,19 @@ MODEL_CONFIGS = {
 }
 
 
+def object_token_indices(tokenizer, prompt: str, object_prompt: str):
+    """Locate the IMBA target-object phrase in the exact T5 prompt tokens."""
+    offsets = tokenizer(prompt, max_length=512, truncation=True,
+                        return_offsets_mapping=True)['offset_mapping']
+    start = prompt.lower().find(object_prompt.strip().lower())
+    if start < 0:
+        # Some IMBA phrases paraphrase the prompt; fall back to its text tokens.
+        return [i for i, (left, right) in enumerate(offsets) if right > left]
+    end = start + len(object_prompt.strip())
+    return [i for i, (left, right) in enumerate(offsets)
+            if right > left and left < end and right > start]
+
+
 def _wrap_text(draw, text, font, max_width):
     lines = []
     line = ''
@@ -86,7 +99,17 @@ def main():
     parser.add_argument('--ratio', type=float, default=1.0, help='Infinity h/w schedule key')
     parser.add_argument('--vae-type', type=int, default=32)
     parser.add_argument('--patchify', action='store_true')
-    parser.add_argument('--expansion', type=float, default=0.05, help='Fraction of token grid width to expand the edit zone')
+    parser.add_argument('--target-mask-scale', '--expansion', type=float, default=0.1,
+                        help='Initial target-mask dilation as a fraction of source-object width')
+    parser.add_argument('--target-mask-envelope', type=float, default=0.25,
+                        help='Maximum region that cross-attention can add to the target mask')
+    parser.add_argument('--no-mask-refinement', action='store_true',
+                        help='Use the expanded static target mask without cross-attention updates')
+    parser.add_argument('--mask-threshold', type=float, default=0.45)
+    parser.add_argument('--mask-refine-start-scale', type=int, default=3)
+    parser.add_argument('--retain-start-scale', type=int, default=3)
+    parser.add_argument('--retain-start-layer', type=int, default=None)
+    parser.add_argument('--retain-weight', type=float, default=0.35)
     parser.add_argument('--top-p', type=float, default=0.97)
     parser.add_argument('--top-k', type=int, default=900)
     parser.add_argument('--temperature', type=float, default=1.0)
@@ -96,8 +119,14 @@ def main():
     args = parser.parse_args()
     if not torch.cuda.is_available():
         parser.error('Infinity inference requires a CUDA GPU and FlashAttention')
-    if args.temperature <= 0 or args.expansion < 0:
-        parser.error('temperature must be positive and expansion nonnegative')
+    if args.temperature <= 0 or args.target_mask_scale < 0 or args.target_mask_envelope < args.target_mask_scale:
+        parser.error('temperature must be positive and target mask envelope must cover its seed')
+    if not 0 < args.mask_threshold < 1 or not 0 <= args.retain_weight <= 1:
+        parser.error('mask threshold must be in (0,1) and retain weight in [0,1]')
+    if min(args.mask_refine_start_scale, args.retain_start_scale) < 0:
+        parser.error('start scales must be nonnegative')
+    if args.retain_start_layer is not None and args.retain_start_layer < 0:
+        parser.error('retain start layer must be nonnegative')
 
     if args.limit is not None and (not args.all or args.limit <= 0):
         parser.error('--limit requires --all and a positive number')
@@ -129,12 +158,20 @@ def main():
     indices = range(args.start, min(num_records, args.start + (args.limit or num_records))) if args.all else [args.index]
     for index in indices:
         record = load_imba_record(args.dataset, index)
-        image, mask = load_image_and_mask(record, final_h, final_w, torch.device('cuda'))
+        image, source_object_mask = load_image_and_mask(record, final_h, final_w, torch.device('cuda'))
         edit_text = encode_prompt(tokenizer, text_encoder, record.prompt)
+        target_tokens = object_token_indices(tokenizer, record.prompt, record.object_prompt)
         with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16):
             result, _ = edit_image(
-                model, vae, image, mask, schedule, null_text, edit_text,
-                retain_object=record.retain_object, expansion=args.expansion,
+                model, vae, image, source_object_mask, schedule, null_text, edit_text,
+                retain_object=record.retain_object, object_type=record.object_type,
+                object_token_indices=target_tokens, target_mask_scale=args.target_mask_scale,
+                target_mask_envelope=args.target_mask_envelope,
+                mask_refinement=not args.no_mask_refinement,
+                mask_threshold=args.mask_threshold,
+                mask_refine_start_scale=args.mask_refine_start_scale,
+                retain_start_scale=args.retain_start_scale,
+                retain_start_layer=args.retain_start_layer, retain_weight=args.retain_weight,
                 top_k=args.top_k, top_p=args.top_p, temperature=args.temperature, seed=args.seed + index,
                 first_scale=args.first_scale,
             )

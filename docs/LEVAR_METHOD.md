@@ -4,16 +4,26 @@ This document specifies the inference-time method implemented in `infinity/model
 
 ## Inputs and mask convention
 
-For an IMBA record, let $I^S$ be the source image, $p$ its `target_text`, and $M^{\mathrm{file}}\in\{0,1\}^{H\times W}$ the stored binary mask. `alter_mask`, when present, selects an alternate mask filename. White pixels are $1$. The editing zone is
+For an IMBA record, let $I^S$ be the source image, $p$ its `target_text`, and $M^S\in\{0,1\}^{H\times W}$ the stored source-object mask. `alter_mask`, when present, selects an alternate mask filename. White pixels are $1$. The annotated `object` field selects the source editing region:
 
 ```math
-M=\begin{cases}
-1-M^{\mathrm{file}}, & \text{if object is background},\\
-M^{\mathrm{file}}, & \text{otherwise}.
+E^S=\begin{cases}
+1-M^S, & \text{if object is background},\\
+M^S, & \text{if object is foreground or object}.
 \end{cases}
 ```
 
-The same cover-resize and center-crop operation is applied to the image and mask. At scale $s$, the spatial mask $m_s$ is nearest-neighbor resized to the transformer's $h_s\times w_s$ grid and may be dilated by a configurable fraction of the grid width. For spatial patchification, a second mask $m_s^{\mathrm{code}}$ is resized to the tokenizer's $2h_s\times2w_s$ bit grid. The first scale has only one **global** transformer token, so it cannot represent a local edit mask. The `--first-scale` switch selects whether that whole token and its bit codes come from the source (`source`) or target-prompt generation (`edit`, the default).
+The same cover-resize and center-crop operation is applied to image and mask. For foreground/object edits, form an initial target mask $M_0^T=\operatorname{Dilate}(M^S,\alpha)$ and a larger allowable envelope $U=\operatorname{Dilate}(M^S,\beta)$, where $\alpha=0.1$ and $\beta=0.25$ by default. The radius is the fraction of the source-object equivalent square width. For background edits, $M_0^T=U=1-M^S$. At scale $s$, the effective edit region is $E_s=E^S\cup M_s^T$. Foreground regions use max pooling to include any touched token. Background regions require more than 99% cell coverage so a cell overlapping the protected object remains source-owned. A separate code mask uses the same rule at the tokenizer grid size. The first scale has only one **global** transformer token; `--first-scale` selects source $R_1$ or target-prompt $R_1'$ (default). A prompt-driven global token can still affect the protected region.
+
+## Target mask adaptation across scales
+
+The IMBA `object_prompt` identifies words for the desired object within `target_text`. At the final four cross-attention layers of each edited pass, LE-VAR measures how much attention each visual query gives to those target-object tokens. It averages heads and selected layers, upsamples the resulting map to image resolution, and normalizes it inside $U$. Starting at scale index 3, the *next* scale's target mask is
+
+```math
+M_{s+1}^{T}=M_s^T\cup\left[U\cap\left\{x:\frac{A_s(x)-\min_U A_s}{\max_U A_s-\min_U A_s}\ge\tau\right\}\right],\qquad\tau=0.45.
+```
+
+If the map is flat, the previous target mask is kept. The mask only grows because earlier bit labels cannot be revisited; the update changes only later scales. The initial mask keeps the old object editable, while the attention map can add a new silhouette inside the envelope. This is an inference heuristic, not a ground-truth target mask. `--no-mask-refinement` fixes the initial target mask, and `--target-mask-envelope` controls how far new shape may extend.
 
 ## Source code replay
 
@@ -36,7 +46,7 @@ Q^{\mathrm{SA}}_{s,\ell}=W^{\mathrm{SA}}_{Q,\ell}\,H^E_{s,\ell},
 Q^{\mathrm{CA}}_{s,\ell}=W^{\mathrm{CA}}_{Q,\ell}\,\widetilde H^E_{s,\ell}.
 ```
 
-For self-attention, let $K^E,V^E$ be the edited cache and $m^{\mathrm{hist}}$ the concatenation of masks over all scales visible to the query. The target context uses edited KV for masked key positions and source KV elsewhere:
+For self-attention, let $K^E,V^E$ be the edited cache and $m^{\mathrm{hist}}$ the concatenation of effective edit masks over all scales visible to the query. The target context uses edited KV for masked key positions and source KV elsewhere:
 
 ```math
 K^*=m^{\mathrm{hist}}\odot K^E+(1-m^{\mathrm{hist}})\odot K^S,
@@ -50,12 +60,12 @@ For query position $i$, source-background attention permits source keys $j$ with
 \begin{aligned}
 Y^{\mathrm{SA}}_{s,i}
 &=(1-m_{s,i})A(Q^{\mathrm{SA}}_{s,i},K^S_{\mathrm{bg}},V^S_{\mathrm{bg}}) \\
-&\quad +m_{s,i}\bigl[(1-\rho_s)A(Q^{\mathrm{SA}}_{s,i},K^*,V^*) \\
-&\qquad\qquad +\rho_s A(Q^{\mathrm{SA}}_{s,i},K^S,V^S)\bigr].
+&\quad +m_{s,i}\bigl[(1-\rho_{s,\ell})A(Q^{\mathrm{SA}}_{s,i},K^*,V^*) \\
+&\qquad\qquad +\rho_{s,\ell} A(Q^{\mathrm{SA}}_{s,i},K^S_{\mathrm{obj}},V^S_{\mathrm{obj}})\bigr].
 \end{aligned}
 ```
 
-For records with `retain_object=true`, the current implementation sets $\rho_s=\tfrac12(1-\frac{s-1}{S-1})$; otherwise $\rho_s=0$. This retains more source structure early and releases it at fine scales. It is a fixed inference schedule, not a learned gate.
+Here $K^S_{\mathrm{obj}},V^S_{\mathrm{obj}}$ are source keys and values restricted to the *original object mask*, tracked separately across scales. $\rho_{s,\ell}=0.35$ only when `retain_object=true`, scale index $s\ge3$, and layer index $\ell$ is in the latter half of the transformer; it is $0$ otherwise. If no source-object keys exist yet, retention is skipped. Thus `retain_object=false` never copies source-object attention into the edited region. The schedule and strength are CLI controls, not learned parameters.
 
 Let $T_\varnothing$ and $T_p$ be T5 features of the empty and editing prompts, respectively. Cross-attention uses the edited visual query with two different text KV sets:
 
@@ -117,7 +127,7 @@ python scripts/edit_imba.py \
   --output results/imba_38.png
 ```
 
-The runner uses the record's image, selected mask, `target_text`, `object` category, and `retain_object` flag. `object_prompt` is present in IMBA metadata but is not needed by this full-prompt inference path.
+The runner uses the record's image, selected mask, `target_text`, `object` category, `retain_object` flag, and `object_prompt`. The latter selects target-text tokens for the attention-derived mask; if the phrase is absent, the code falls back to all non-special prompt tokens.
 
 Each output PNG is a comparison image: the cropped original appears on the left, the edited result on the right, and the record's `target_text` is printed above both. IMBA does not provide an original text prompt, so none is displayed.
 
@@ -127,7 +137,7 @@ For a direct first-scale ablation, rerun with `--first-scale source` and a diffe
 
 ## Scope and evaluation
 
-This implementation uses fixed masks and optional dilation, two T5 attention calls per edited block, and no classifier-free guidance or attention-derived mask refinement. These are explicit experimental choices. Evaluate source tokenizer reconstruction first, then compare code preservation alone, cross-attention routing, AdaLN routing, and the complete method. IMBA provides source images, masks, and edit requests, but no reference target image per record; report edit alignment and preservation outside the region separately.
+This implementation uses geometric target-mask seeding and bounded attention-derived refinement, two T5 attention calls per edited block, and no classifier-free guidance. Evaluate source tokenizer reconstruction first, then compare static versus adaptive masks, code preservation alone, cross-attention routing, AdaLN routing, and source-object retention. IMBA provides source images, masks, and edit requests, but no reference target image per record; report edit alignment and preservation outside the region separately. Shape changes outside the envelope remain impossible with the default controls. The source bit prefix and decoder can also change pixels outside the edit region, particularly when selecting $R_1'$.
 
 ## References
 

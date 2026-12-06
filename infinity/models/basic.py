@@ -501,6 +501,7 @@ class CrossAttnBlock(nn.Module):
         if controller is None or controller.mode != 'edit':
             return self.ca(self.ca_norm(x), ca_kv)
         query = self.ca_norm(x)
+        controller.observe_text_attention(self, query)
         null_out = self.ca(query, controller.null_ca_kv)
         edit_out = self.ca(query, controller.edit_ca_kv)
         return null_out.lerp(edit_out, controller.query_mask.to(null_out.dtype).unsqueeze(-1))
