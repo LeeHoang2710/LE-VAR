@@ -21,7 +21,7 @@
 
 ## LE-VAR localized editing (test-query branch)
 
-The inference-time editor for the included CPAM IMBA records is documented in [LE-VAR methodology](docs/LEVAR_METHOD.md). Follow the [Vast.ai setup guide](docs/VASTAI_SETUP.md) for the CUDA environment and checkpoints, then run a record with `python scripts/edit_imba.py --help`.
+The inference-time editor for the included CPAM IMBA records is documented in [LE-VAR methodology](docs/LEVAR_METHOD.md). The [Vast.ai setup guide](docs/VASTAI_SETUP.md) provides scripts that install dependencies, download the Infinity-2B and T5 weights, and run edits at `--pn 1M`.
 
 ## 🔥 Updates!!
 * April 16, 2026: 🔥 We Release [GRN](https://github.com/MGenAI/GRN), a next-generation visual synthesis framework. Neither diffusion nor autoregressive — GRN is a third way. 🧠 Refines globally like an artist. ⚡ Generates adaptively by complexity. 🏆 New SOTA across image & video. The visual generation paradigm just got rewritten.
