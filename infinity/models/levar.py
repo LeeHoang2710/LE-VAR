@@ -230,7 +230,7 @@ def edit_image(model, vae, image: torch.Tensor, source_object_mask: torch.Tensor
                target_mask_envelope=0.25, mask_refinement=True, mask_threshold=0.45,
                mask_refine_start_scale=3, retain_start_scale=3, retain_start_layer=None,
                retain_weight=0.35, top_k=900, top_p=0.97, temperature=1.0,
-               seed=None, first_scale='edit'):
+               seed=None):
     """Return edited image and merged bit indices for a single image (batch size 1).
 
     The image must be in [-1, 1]; source_object_mask marks the original object.
@@ -244,12 +244,12 @@ def edit_image(model, vae, image: torch.Tensor, source_object_mask: torch.Tensor
         raise ValueError('mask_threshold must be in (0,1), retain_weight in [0,1]')
     if object_type not in ('foreground', 'background', 'object'):
         raise ValueError('object_type must be foreground, background, or object')
-    if first_scale not in ('source', 'edit'):
-        raise ValueError("first_scale must be 'source' or 'edit'")
     if not model.add_lvl_embeding_only_first_block:
         raise ValueError('LE-VAR requires add_lvl_embeding_only_first_block=1')
     if any(t != 1 for t, _, _ in scale_schedule):
         raise ValueError('LE-VAR currently supports image (T=1) scale schedules')
+    if scale_schedule[0][1:] != (1, 1):
+        raise ValueError('LE-VAR requires a single global token at the first scale')
     if model.training or vae.training:
         raise ValueError('Set Infinity and the VAE to eval() before editing')
     source_object_mask = (source_object_mask > 0.5).float()
@@ -273,7 +273,7 @@ def edit_image(model, vae, image: torch.Tensor, source_object_mask: torch.Tensor
         null_ada = model.shared_ada_lin(null_cond.float()).float().contiguous()
         edit_ada = model.shared_ada_lin(edit_cond.float()).float().contiguous()
     source_stage = null_cond.unsqueeze(1) + model.pos_start
-    edited_stage = (edit_cond.unsqueeze(1) + model.pos_start) if first_scale == 'edit' else source_stage.clone()
+    edited_stage = source_stage.clone()
     source_sum = edited_sum = None
     mask_history = []
     source_object_history = []
@@ -296,14 +296,9 @@ def edit_image(model, vae, image: torch.Tensor, source_object_mask: torch.Tensor
                                  fully_inside=object_type == 'background')
             source_object_at_scale = mask_at_scale(source_object_mask, height, width)
             if scale_index == 0:
-                # R1 has one global visual token; selecting R1' affects the whole
-                # coarse code, so its visual and code masks must both be edited.
-                if first_scale == 'edit':
-                    mask = torch.ones_like(mask)
-                code_mask = mask.new_full(
-                    (1, vae_schedule[scale_index][1] * vae_schedule[scale_index][2]),
-                    float(first_scale == 'edit'),
-                )
+                # The global first token has no local edit region. Both passes
+                # read the source SOS and the source's encoded R1 is kept.
+                code_mask = None
             elif model.apply_spatial_patchify:
                 code_mask = mask_at_scale(edit_region, vae_schedule[scale_index][1],
                                           vae_schedule[scale_index][2],
@@ -350,19 +345,22 @@ def edit_image(model, vae, image: torch.Tensor, source_object_mask: torch.Tensor
                         # withdraw a region that a previous scale edited.
                         target_mask = torch.maximum(target_mask, proposal)
 
-            spatial_cond = null_cond.float().unsqueeze(1).lerp(
-                edit_cond.float().unsqueeze(1), mask.unsqueeze(-1).float()
-            )
-            logits = model.get_logits(edited_hidden, spatial_cond).div(temperature).reshape(1, height * width, -1, 2)
-            sampled = sample_with_top_k_top_p_also_inplace_modifying_logits_(
-                logits.reshape(1, -1, 2), top_k=min(top_k, 2), top_p=top_p, rng=rng, num_samples=1
-            )[:, :, 0].reshape(1, height, width, -1)
-            if model.apply_spatial_patchify:
-                sampled = F.pixel_shuffle(sampled.permute(0, 3, 1, 2), 2).permute(0, 2, 3, 1)
-            sampled = sampled.unsqueeze(1)
-            if sampled.shape != source_code.shape:
-                raise ValueError(f'Sampled bits {sampled.shape} do not match source bits {source_code.shape}')
-            merged = torch.where(code_mask.reshape(1, 1, *source_code.shape[2:4], 1).bool(), sampled, source_code)
+            if scale_index == 0:
+                merged = source_code
+            else:
+                spatial_cond = null_cond.float().unsqueeze(1).lerp(
+                    edit_cond.float().unsqueeze(1), mask.unsqueeze(-1).float()
+                )
+                logits = model.get_logits(edited_hidden, spatial_cond).div(temperature).reshape(1, height * width, -1, 2)
+                sampled = sample_with_top_k_top_p_also_inplace_modifying_logits_(
+                    logits.reshape(1, -1, 2), top_k=min(top_k, 2), top_p=top_p, rng=rng, num_samples=1
+                )[:, :, 0].reshape(1, height, width, -1)
+                if model.apply_spatial_patchify:
+                    sampled = F.pixel_shuffle(sampled.permute(0, 3, 1, 2), 2).permute(0, 2, 3, 1)
+                sampled = sampled.unsqueeze(1)
+                if sampled.shape != source_code.shape:
+                    raise ValueError(f'Sampled bits {sampled.shape} do not match source bits {source_code.shape}')
+                merged = torch.where(code_mask.reshape(1, 1, *source_code.shape[2:4], 1).bool(), sampled, source_code)
             merged_bits.append(merged)
 
             source_codes = vae.quantizer.lfq.indices_to_codes(source_code, label_type='bit_label')

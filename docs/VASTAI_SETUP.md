@@ -75,10 +75,10 @@ This downloads Infinity-2B, its d32reg VAE, and FLAN-T5-XL to `weights/`. The IM
 
 ```bash
 bash scripts/run_imba_1m.sh --index 38
-ls -lh results/imba_1m_r1prime_038.png
+ls -lh results/imba_1m_r1_038.png
 ```
 
-Case 38 asks to replace apples with oranges. The PNG contains the original image, target prompt, and edited image. The default uses prompt-driven $R_1'$ and an **adaptive target edit region** for foreground/object cases. The stored IMBA mask identifies the original object; the new region starts expanded and may grow after each eligible VAR scale from attention to `object_prompt`. It is bounded by `--target-mask-envelope` (default `0.25`), so it is not a ground-truth target shape and cannot grow without limit. Background cases use a fixed background region while protecting the annotated object. The global first scale can still influence pixels outside a local mask.
+Case 38 asks to replace apples with oranges. The PNG contains the original image, target prompt, and edited image. The editor always keeps the encoded source $R_1$ at the global first scale. For foreground/object cases, the target edit region starts expanded and may grow after each eligible VAR scale from attention to `object_prompt`. It is bounded by `--target-mask-envelope` (default `0.25`), so it is not a ground-truth target shape and cannot grow without limit. Background cases use a fixed background region while protecting the annotated object.
 
 ## Step 7 — Compare masks and run more cases
 
@@ -89,7 +89,7 @@ bash scripts/run_imba_1m.sh --all --start 39 --limit 10
 bash scripts/run_imba_1m.sh --all
 ```
 
-Batch outputs go to `results/imba_1m_r1prime/`. For a source-owned first-scale comparison, run `bash scripts/run_imba_1m.sh --index 38 --first-scale source --output results/imba_038_r1.png`. For `retain_object=true` cases, `--retain-start-scale`, `--retain-start-layer`, and `--retain-weight` adjust source-object attention reuse.
+Batch outputs go to `results/imba_1m_r1/`. For `retain_object=true` cases, `--retain-start-scale`, `--retain-start-layer`, and `--retain-weight` adjust source-object attention reuse.
 
 ## One-command alternative
 

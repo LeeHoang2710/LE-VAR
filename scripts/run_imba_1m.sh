@@ -25,7 +25,6 @@ else
   exit 2
 fi
 
-first_scale='edit'
 editing_options=()
 output_override=''
 while [[ $# -gt 0 ]]; do
@@ -33,10 +32,6 @@ while [[ $# -gt 0 ]]; do
     --output)
       [[ $# -ge 2 ]] || { echo 'Missing value for --output' >&2; exit 2; }
       output_override="$2"
-      shift 2 ;;
-    --first-scale)
-      [[ $# -ge 2 && ( "$2" == 'edit' || "$2" == 'source' ) ]] || { echo 'Expected --first-scale edit or source' >&2; exit 2; }
-      first_scale="$2"
       shift 2 ;;
     --no-mask-refinement)
       editing_options+=("$1")
@@ -48,15 +43,10 @@ while [[ $# -gt 0 ]]; do
     *) echo "Unknown editing option: $1" >&2; exit 2 ;;
   esac
 done
-if [[ "$first_scale" == 'edit' ]]; then
-  suffix='r1prime'
-else
-  suffix='r1'
-fi
 if [[ ${selection[0]} == '--index' ]]; then
-  output="results/imba_1m_${suffix}_${index}.png"
+  output="results/imba_1m_r1_${index}.png"
 else
-  output="results/imba_1m_${suffix}"
+  output="results/imba_1m_r1"
 fi
 if [[ -n "$output_override" ]]; then
   output="$output_override"
@@ -77,6 +67,5 @@ python scripts/edit_imba.py \
   --vae-type 32 \
   --vae-path weights/infinity_vae_d32reg.pth \
   --t5-path weights/flan-t5-xl \
-  --first-scale "$first_scale" \
   "${editing_options[@]}" \
   --output "$output"

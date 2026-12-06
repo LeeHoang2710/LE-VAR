@@ -13,7 +13,7 @@ M^S, & \text{if object is foreground or object}.
 \end{cases}
 ```
 
-The same cover-resize and center-crop operation is applied to image and mask. For foreground/object edits, form an initial target mask $M_0^T=\operatorname{Dilate}(M^S,\alpha)$ and a larger allowable envelope $U=\operatorname{Dilate}(M^S,\beta)$, where $\alpha=0.1$ and $\beta=0.25$ by default. The radius is the fraction of the source-object equivalent square width. For background edits, $M_0^T=U=1-M^S$. At scale $s$, the effective edit region is $E_s=E^S\cup M_s^T$. Foreground regions use max pooling to include any touched token. Background regions require more than 99% cell coverage so a cell overlapping the protected object remains source-owned. A separate code mask uses the same rule at the tokenizer grid size. The first scale has only one **global** transformer token; `--first-scale` selects source $R_1$ or target-prompt $R_1'$ (default). A prompt-driven global token can still affect the protected region.
+The same cover-resize and center-crop operation is applied to image and mask. For foreground/object edits, form an initial target mask $M_0^T=\operatorname{Dilate}(M^S,\alpha)$ and a larger allowable envelope $U=\operatorname{Dilate}(M^S,\beta)$, where $\alpha=0.1$ and $\beta=0.25$ by default. The radius is the fraction of the source-object equivalent square width. For background edits, $M_0^T=U=1-M^S$. At scale $s$, the effective edit region is $E_s=E^S\cup M_s^T$. Foreground regions use max pooling to include any touched token. Background regions require more than 99% cell coverage so a cell overlapping the protected object remains source-owned. A separate code mask uses the same rule at the tokenizer grid size. The first scale has only one **global** transformer token and always keeps the encoded source $R_1$.
 
 ## Target mask adaptation across scales
 
@@ -87,9 +87,9 @@ Infinity already projects a pooled text condition into the six shared AdaLN para
 \Theta_{s,i}=(1-m_{s,i})\Theta_\varnothing+m_{s,i}\Theta_p.
 ```
 
-The output head likewise receives a per-token interpolated pooled condition. In the default `edit` mode, the edited trajectory starts from the target-prompt pooled SOS, and the first-scale visual, text, AdaLN, output-head, and bit-code masks are all $1$. Thus the first sampled code $B_1^*$ is $\widehat B_1^E$, which we denote $R_1'$. The source trajectory still starts from empty-prompt SOS and replays the encoded source code $B_1^S$ (source $R_1$). In `source` mode, the edited trajectory starts from empty-prompt SOS, all first-scale masks are $0$, and $B_1^*=B_1^S$. Fresh queries at later scales arise naturally from the edited code prefix; no query tensor is copied between self-attention and cross-attention.
+The output head likewise receives a per-token interpolated pooled condition. Both trajectories start from the empty-prompt pooled SOS. At the global first scale, the edit mask is $0$ and no target bit labels are sampled: $B_1^*=B_1^S=R_1$. The target prompt first acts on the spatial tokens of later scales. Fresh queries at later scales arise naturally from the edited code prefix; no query tensor is copied between self-attention and cross-attention.
 
-Because $R_1'$ is global, choosing it can change coarse structure outside the specified mask. Later scales still merge source codes outside the mask, but this does not guarantee an unchanged background. Compare `edit` and `source` modes on both target-object change and background preservation.
+Keeping $R_1$ preserves the source's coarsest code. Later scales still merge source codes outside the mask, but the decoder's receptive field means this does not guarantee an unchanged background.
 
 ## Bitwise update and reconstruction
 
@@ -100,7 +100,7 @@ B_s^*=m_s^{\mathrm{code}}\odot\widehat B_s^E
  +(1-m_s^{\mathrm{code}})\odot B_s^S.
 ```
 
-At $s=1$, $m_1^{\mathrm{code}}=1$ in `edit` mode and $0$ in `source` mode. At later scales, the code mask follows the resized spatial edit region.
+At $s=1$, the code mask is $0$ and $B_1^*=B_1^S$. At later scales, the code mask follows the resized spatial edit region.
 
 Both source and edited prefixes are converted back to codes using the original Infinity BSQ quantizer. Their multiscale code sums produce the next-scale source and edited visual inputs. At the final scale,
 
@@ -123,7 +123,6 @@ python scripts/edit_imba.py \
   --model-path /path/to/infinity_2b_reg.pth \
   --vae-path /path/to/infinity_vae_d32reg.pth \
   --t5-path /path/to/flan-t5-xl \
-  --first-scale edit \
   --output results/imba_38.png
 ```
 
@@ -133,11 +132,11 @@ Each output PNG is a comparison image: the cropped original appears on the left,
 
 To run the entire dataset with one model load, replace `--index 38` with `--all` and pass a directory to `--output`. `--limit 5` runs the first five records; `--start 39 --limit 10` runs records 39–48 without reloading the model.
 
-For a direct first-scale ablation, rerun with `--first-scale source` and a different output filename. The 1M wrapper `scripts/run_imba_1m.sh` exposes the same switch and saves the modes separately as `r1prime` and `r1` outputs.
+The 1M wrapper `scripts/run_imba_1m.sh` always keeps source $R_1$ and writes to `results/imba_1m_r1_*.png` for individual records or `results/imba_1m_r1/` for batches.
 
 ## Scope and evaluation
 
-This implementation uses geometric target-mask seeding and bounded attention-derived refinement, two T5 attention calls per edited block, and no classifier-free guidance. Evaluate source tokenizer reconstruction first, then compare static versus adaptive masks, code preservation alone, cross-attention routing, AdaLN routing, and source-object retention. IMBA provides source images, masks, and edit requests, but no reference target image per record; report edit alignment and preservation outside the region separately. Shape changes outside the envelope remain impossible with the default controls. The source bit prefix and decoder can also change pixels outside the edit region, particularly when selecting $R_1'$.
+This implementation uses geometric target-mask seeding and bounded attention-derived refinement, two T5 attention calls per edited block, and no classifier-free guidance. Evaluate source tokenizer reconstruction first, then compare static versus adaptive masks, code preservation alone, cross-attention routing, AdaLN routing, and source-object retention. IMBA provides source images, masks, and edit requests, but no reference target image per record; report edit alignment and preservation outside the region separately. Shape changes outside the envelope remain impossible with the default controls. The decoder can also change pixels outside the edit region despite source-code preservation.
 
 ## References
 
