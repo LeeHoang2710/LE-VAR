@@ -8,6 +8,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
+from PIL import Image, ImageDraw, ImageFont
 
 from infinity.models.levar import edit_image, load_image_and_mask, load_imba_record
 from infinity.utils.dynamic_resolution import dynamic_resolution_h_w
@@ -21,6 +22,51 @@ MODEL_CONFIGS = {
     'infinity_layer24': dict(depth=24, embed_dim=1536, num_heads=16, drop_path_rate=0.1, mlp_ratio=4, block_chunks=4),
     'infinity_layer32': dict(depth=32, embed_dim=2080, num_heads=20, drop_path_rate=0.1, mlp_ratio=4, block_chunks=4),
 }
+
+
+def _wrap_text(draw, text, font, max_width):
+    lines = []
+    line = ''
+    for word in text.split():
+        candidate = f'{line} {word}'.strip()
+        if line and draw.textbbox((0, 0), candidate, font=font)[2] > max_width:
+            lines.append(line)
+            line = word
+        else:
+            line = candidate
+    return lines + [line] if line else ['']
+
+
+def save_comparison(source: Image.Image, edited: Image.Image, target_prompt: str, output: Path):
+    """Export the original image, target prompt, and edited image in one PNG."""
+    if source.size != edited.size:
+        raise ValueError('Source and edited images must have the same size')
+    width, height = edited.size
+    margin = max(16, width // 40)
+    gap = margin
+    font_size = max(18, min(32, width // 28))
+    try:
+        font = ImageFont.truetype('DejaVuSans.ttf', font_size)
+    except OSError:
+        try:
+            font = ImageFont.load_default(size=font_size)
+        except TypeError:
+            font = ImageFont.load_default()
+    canvas_width = width * 2 + gap + margin * 2
+    measure = ImageDraw.Draw(Image.new('RGB', (1, 1)))
+    lines = _wrap_text(measure, f'Target prompt: {target_prompt}', font, canvas_width - margin * 2)
+    line_height = measure.textbbox((0, 0), 'Ag', font=font)[3] + max(6, font_size // 5)
+    header_height = margin * 3 + line_height * (len(lines) + 1)
+    canvas = Image.new('RGB', (canvas_width, header_height + height + margin), '#f5f5f5')
+    draw = ImageDraw.Draw(canvas)
+    for line_number, line in enumerate(lines):
+        draw.text((margin, margin + line_number * line_height), line, font=font, fill='#161616')
+    heading_y = margin * 2 + len(lines) * line_height
+    draw.text((margin, heading_y), 'Original', font=font, fill='#454545')
+    draw.text((margin + width + gap, heading_y), 'Edited', font=font, fill='#454545')
+    canvas.paste(source.convert('RGB'), (margin, header_height))
+    canvas.paste(edited.convert('RGB'), (margin + width + gap, header_height))
+    canvas.save(output)
 
 
 def main():
@@ -90,8 +136,11 @@ def main():
         output = args.output / f'{index:03d}_{record.image.stem}.png' if args.all else args.output
         output.parent.mkdir(parents=True, exist_ok=True)
         pixels = result[0].float().add(1).div(2).clamp(0, 1)
-        to_pil_image(pixels.cpu()).save(output)
-        print(f'Saved {output} for IMBA record {index}: {record.prompt}')
+        edited_image = to_pil_image(pixels.cpu())
+        source_pixels = image[0].float().add(1).div(2).clamp(0, 1)
+        source_image = to_pil_image(source_pixels.cpu())
+        save_comparison(source_image, edited_image, record.prompt, output)
+        print(f'Saved {output} | Target prompt: {record.prompt}')
 
 
 if __name__ == '__main__':

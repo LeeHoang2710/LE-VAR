@@ -36,7 +36,7 @@ Run one included IMBA case first (record 38 changes apples to oranges):
 bash /workspace/LE-VAR/scripts/run_imba_1m.sh --index 38
 ```
 
-Output: `/workspace/LE-VAR/results/imba_1m_r1prime_038.png`. The default uses the target-prompt first scale $R_1'$. To compare against the original source-owned $R_1$, run:
+Output: `/workspace/LE-VAR/results/imba_1m_r1prime_038.png`. Each exported PNG places the original image on the left, the new image on the right, and the target text prompt above them. The default uses the target-prompt first scale $R_1'$. To compare against the original source-owned $R_1$, run:
 
 ```bash
 bash /workspace/LE-VAR/scripts/run_imba_1m.sh --index 38 --first-scale source
