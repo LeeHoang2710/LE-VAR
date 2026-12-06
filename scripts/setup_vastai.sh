@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bootstrap LE-VAR on a Vast.ai PyTorch 2.5.1 / CUDA 12.4 development instance.
+# Bootstrap LE-VAR on a Vast.ai Linux instance with an NVIDIA GPU.
 set -Eeuo pipefail
 
 repo_url='https://github.com/LeeHoang2710/LE-VAR.git'
@@ -20,9 +20,11 @@ fi
   git build-essential libgl1 libglib2.0-0 libsm6 libxext6
 
 command -v nvidia-smi >/dev/null || { echo 'NVIDIA GPU is not available.' >&2; exit 1; }
-command -v nvcc >/dev/null || { echo 'CUDA development toolkit (nvcc) is required.' >&2; exit 1; }
 nvidia-smi
-nvcc --version
+
+python -m pip install --upgrade pip setuptools wheel
+python -m pip install torch==2.5.1 torchvision==0.20.1 \
+  --index-url https://download.pytorch.org/whl/cu124
 
 python - <<'PY'
 import torch
@@ -44,14 +46,29 @@ else
 fi
 cd "$repo_dir"
 
-python -m pip install --upgrade pip setuptools wheel
 python -m pip install packaging psutil ninja
-MAX_JOBS="${MAX_JOBS:-4}" python -m pip install flash-attn --no-build-isolation
 python -m pip install \
-  'numpy<2' 'torchvision==0.20.1' 'timm==0.9.6' \
+  'numpy<2' 'timm==0.9.6' \
   'transformers==4.44.2' 'huggingface_hub>=0.25,<1' \
   safetensors sentencepiece pillow einops pandas \
   opencv-python-headless pyyaml tqdm pytz imageio ftfy beautifulsoup4
+
+# The official release has wheels for CUDA 12, PyTorch 2.5, and CPython 3.9-3.13.
+# Match both the active interpreter and PyTorch's C++ ABI; no local CUDA build.
+python - <<'PY'
+import subprocess
+import sys
+import torch
+
+py = f'cp{sys.version_info.major}{sys.version_info.minor}'
+if py not in {'cp39', 'cp310', 'cp311', 'cp312', 'cp313'}:
+    raise RuntimeError(f'No FlashAttention 2.8.3.post2 wheel for {py}; use Python 3.10-3.12')
+abi = str(torch._C._GLIBCXX_USE_CXX11_ABI).upper()
+name = f'flash_attn-2.8.3.post2+cu12torch2.5cxx11abi{abi}-{py}-{py}-linux_x86_64.whl'
+url = f'https://github.com/Dao-AILab/flash-attention/releases/download/v2.8.3.post2/{name}'
+print('Installing', url, flush=True)
+subprocess.run([sys.executable, '-m', 'pip', 'install', '--no-deps', url], check=True)
+PY
 python -m pip check
 
 python scripts/download_weights.py

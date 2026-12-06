@@ -1,106 +1,106 @@
 # Run LE-VAR with Infinity-2B at 1M on Vast.ai
 
-Run the commands below **in order** in the terminal of a new Vast.ai instance. The setup script installs packages, checks CUDA, checks out `test-query`, and downloads Infinity-2B, the d32reg VAE, FLAN-T5-XL, and the included IMBA dataset. You do not need to run separate `pip` or weight-download commands.
+Run these commands **in order** in the Vast terminal. Use a Linux x86-64 instance with an NVIDIA GPU, Python 3.10–3.12, and at least 100 GB of disk. An 80 GB GPU is the safer choice for full 1M inference; the 40 GB CMP 170HX has not been measured with this editor. The commands use the [PyTorch 2.5.1 CUDA 12.4 wheel](https://pytorch.org/get-started/previous-versions/) and an [official FlashAttention 2.8.3.post2 prebuilt wheel](https://github.com/Dao-AILab/flash-attention/releases/expanded_assets/v2.8.3.post2). A CUDA 13.3 compiler on the instance is not used to build FlashAttention.
 
-## Step 1 — Create and connect to the instance
+## Step 1 — Check the instance
 
-Select a Docker instance with an **A100 80 GB or H100 80 GB**, at least **100 GB of instance disk**, and this image:
-
-```text
-pytorch/pytorch:2.5.1-cuda12.4-cudnn9-devel
+```bash
+python -V
+mkdir -p /workspace
+df -h /workspace
+nvidia-smi
 ```
 
-Open the instance terminal, or SSH into it using the connection command shown by Vast.ai. The image must include PyTorch 2.5.1 and a CUDA development toolkit; the setup script checks both before installing the remaining packages. Disk size [cannot be increased after instance creation](https://github.com/vast-ai/docs/blob/main/guides/get-started/quickstart.mdx).
+On a fresh root-owned image, install the system libraries used by image loading:
 
-## Step 2 — Download the setup script
+```bash
+apt-get update
+apt-get install -y --no-install-recommends git libgl1 libglib2.0-0 libsm6 libxext6
+```
+
+## Step 2 — Install PyTorch and verify CUDA
+
+```bash
+python -m pip install --upgrade pip setuptools wheel
+python -m pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu124
+python -c 'import torch; print(torch.__version__, torch.version.cuda, torch.cuda.is_available(), torch.cuda.get_device_name(0))'
+```
+
+The last command must print `True` for CUDA availability. If `python` points to a different environment than the one you intend to run, activate the intended environment first and use that same `python` in every step.
+
+## Step 3 — Pull `test-query` and install the remaining packages
+
+```bash
+cd /workspace
+git clone --branch test-query --single-branch https://github.com/LeeHoang2710/LE-VAR.git
+cd LE-VAR
+
+python -m pip install packaging psutil ninja
+python -m pip install \
+  'numpy<2' 'timm==0.9.6' 'transformers==4.44.2' \
+  'huggingface_hub>=0.25,<1' safetensors sentencepiece pillow \
+  einops pandas opencv-python-headless pyyaml tqdm pytz \
+  imageio ftfy beautifulsoup4
+```
+
+If `/workspace/LE-VAR` already exists, use `cd /workspace/LE-VAR && git pull --ff-only origin test-query` instead of cloning again.
+
+## Step 4 — Install the matching FlashAttention wheel
+
+This selects the wheel for the active Python and PyTorch C++ ABI. The [release assets](https://github.com/Dao-AILab/flash-attention/releases/expanded_assets/v2.8.3.post2) include the CUDA 12 / PyTorch 2.5 variants.
+
+```bash
+python - <<'PY'
+import subprocess, sys, torch
+py = f'cp{sys.version_info.major}{sys.version_info.minor}'
+abi = str(torch._C._GLIBCXX_USE_CXX11_ABI).upper()
+name = f'flash_attn-2.8.3.post2+cu12torch2.5cxx11abi{abi}-{py}-{py}-linux_x86_64.whl'
+url = f'https://github.com/Dao-AILab/flash-attention/releases/download/v2.8.3.post2/{name}'
+print('Installing', url)
+subprocess.run([sys.executable, '-m', 'pip', 'install', '--no-deps', url], check=True)
+PY
+
+python -c 'import torch, flash_attn; from infinity.models.levar import edit_image; print("Imports OK; CUDA:", torch.cuda.is_available())'
+```
+
+## Step 5 — Download the model weights
+
+```bash
+python scripts/download_weights.py
+```
+
+This downloads Infinity-2B, its d32reg VAE, and FLAN-T5-XL to `weights/`. The IMBA dataset is included in the repository at `datasets/final_dataset_IMBA/`.
+
+## Step 6 — Run one 1M edit
+
+```bash
+bash scripts/run_imba_1m.sh --index 38
+ls -lh results/imba_1m_r1prime_038.png
+```
+
+Case 38 asks to replace apples with oranges. The PNG contains the original image, target prompt, and edited image. The default uses prompt-driven $R_1'$ and an **adaptive target edit region** for foreground/object cases. The stored IMBA mask identifies the original object; the new region starts expanded and may grow after each eligible VAR scale from attention to `object_prompt`. It is bounded by `--target-mask-envelope` (default `0.25`), so it is not a ground-truth target shape and cannot grow without limit. Background cases use a fixed background region while protecting the annotated object. The global first scale can still influence pixels outside a local mask.
+
+## Step 7 — Compare masks and run more cases
+
+```bash
+bash scripts/run_imba_1m.sh --index 38 --no-mask-refinement --output results/imba_038_fixed.png
+bash scripts/run_imba_1m.sh --index 38 --target-mask-envelope 0.40 --output results/imba_038_wide.png
+bash scripts/run_imba_1m.sh --all --start 39 --limit 10
+bash scripts/run_imba_1m.sh --all
+```
+
+Batch outputs go to `results/imba_1m_r1prime/`. For a source-owned first-scale comparison, run `bash scripts/run_imba_1m.sh --index 38 --first-scale source --output results/imba_038_r1.png`. For `retain_object=true` cases, `--retain-start-scale`, `--retain-start-layer`, and `--retain-weight` adjust source-object attention reuse.
+
+## One-command alternative
+
+After checking the GPU and disk in Step 1, the setup script performs Steps 2–5 with the same package versions and prebuilt FlashAttention wheel:
 
 ```bash
 cd /workspace
 curl -fsSL https://raw.githubusercontent.com/LeeHoang2710/LE-VAR/test-query/scripts/setup_vastai.sh -o setup_vastai.sh
-```
-
-## Step 3 — Install code, packages, and weights
-
-```bash
 bash /workspace/setup_vastai.sh
-```
-
-Wait for `Setup complete in /workspace/LE-VAR`. The script can be rerun after an interrupted download:
-
-```bash
-bash /workspace/setup_vastai.sh
-```
-
-It clones or updates only `test-query`, installs system and Python dependencies including FlashAttention, and downloads only the required [Infinity](https://huggingface.co/FoundationVision/Infinity/tree/main) and [FLAN-T5-XL](https://huggingface.co/google/flan-t5-xl/tree/main) weights. It verifies Python imports and CUDA at the end. Run it as root, or with an account that has `sudo`.
-
-## Step 4 — Enter the repository and confirm the branch
-
-```bash
 cd /workspace/LE-VAR
-git branch --show-current
-```
-
-The branch should print `test-query`.
-
-## Step 5 — Run one 1M edit
-
-Record 38 asks to replace apples with oranges. The default selects target-prompt $R_1'$ and **adaptive target-mask refinement** for foreground/object edits:
-
-```bash
 bash scripts/run_imba_1m.sh --index 38
 ```
 
-Check that the result exists:
-
-```bash
-ls -lh results/imba_1m_r1prime_038.png
-```
-
-The PNG shows the original image, the target prompt, and the edited image.
-
-## Step 6 — Compare adaptive and fixed target masks
-
-Save a fixed-mask run to a separate filename:
-
-```bash
-bash scripts/run_imba_1m.sh --index 38 --no-mask-refinement --output results/imba_038_fixed.png
-```
-
-To give a new object more room, increase the target envelope from the default `0.25` to `0.40`:
-
-```bash
-bash scripts/run_imba_1m.sh --index 38 --target-mask-envelope 0.40 --output results/imba_038_wide.png
-```
-
-The stored IMBA mask marks the **source object**. For foreground/object edits, LE-VAR starts with an expanded target mask, then uses attention to `object_prompt` to add regions inside the envelope for later VAR scales. It does **not** force the new object to fit the old silhouette. This is a bounded estimate of a target mask, not a ground-truth target shape; a change outside the envelope cannot be created by this mask controller. For background edits, the source object is protected and target-mask refinement is disabled.
-
-## Step 7 — Run more cases
-
-Run the next ten records after case 38, loading the model once:
-
-```bash
-bash scripts/run_imba_1m.sh --all --start 39 --limit 10
-```
-
-Find their outputs in `results/imba_1m_r1prime/`. To run all 104 records:
-
-```bash
-bash scripts/run_imba_1m.sh --all
-```
-
-For a source-owned first-scale comparison, use a separate output path:
-
-```bash
-bash scripts/run_imba_1m.sh --index 38 --first-scale source --output results/imba_038_r1.png
-```
-
-For cases with `retain_object=true`, you can adjust object-only source-attention reuse with `--retain-start-scale`, `--retain-start-layer`, and `--retain-weight`. All these flags are accepted by `scripts/run_imba_1m.sh` and passed to the editor.
-
-## Files and limits
-
-- [`scripts/setup_vastai.sh`](../scripts/setup_vastai.sh): code checkout, package installation, weight download, and checks.
-- [`scripts/download_weights.py`](../scripts/download_weights.py): selective model downloads called by setup.
-- [`scripts/run_imba_1m.sh`](../scripts/run_imba_1m.sh): Infinity-2B and the 1M schedule.
-- [Methodology](LEVAR_METHOD.md): mask, attention, AdaLN, and code-merge equations.
-
-Full 2B CUDA inference has not yet been verified for this refactor. Run Step 5 before the full dataset. Preserve results before destroying the instance because [container storage is deleted](https://github.com/vast-ai/docs/blob/main/guides/instances/storage/types.mdx).
+The script requires root or `sudo` to install system image libraries. Full Infinity-2B CUDA inference for this refactor remains unverified; run one case before the whole dataset. Save results outside the instance before deleting it.
