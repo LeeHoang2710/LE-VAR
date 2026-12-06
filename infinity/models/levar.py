@@ -198,8 +198,11 @@ def edit_image(model, vae, image: torch.Tensor, edit_mask: torch.Tensor, scale_s
         raise ValueError('Tokenizer returned an unexpected number of scales')
     null_cond, null_kv = _project_text(model, null_text_condition)
     edit_cond, edit_kv = _project_text(model, edit_text_condition)
-    null_ada = model.shared_ada_lin(null_cond.float())
-    edit_ada = model.shared_ada_lin(edit_cond.float())
+    # Match Infinity's inference path: shared AdaLN parameters stay in fp32
+    # even when the outer editing loop runs under bf16 autocast.
+    with torch.amp.autocast('cuda', enabled=False):
+        null_ada = model.shared_ada_lin(null_cond.float()).float().contiguous()
+        edit_ada = model.shared_ada_lin(edit_cond.float()).float().contiguous()
     source_stage = null_cond.unsqueeze(1) + model.pos_start
     edited_stage = source_stage.clone()
     source_sum = edited_sum = None
@@ -233,13 +236,15 @@ def edit_image(model, vae, image: torch.Tensor, edit_mask: torch.Tensor, scale_s
 
             controller.edit_step(mask, key_mask, scale_index, len(scale_schedule))
             edited_hidden = model.add_lvl_embeding(edited_stage.clone(), scale_index, scale_schedule)
-            spatial_ada = null_ada.lerp(edit_ada, mask[:, :, None, None])
+            spatial_ada = null_ada.lerp(edit_ada, mask[:, :, None, None].to(null_ada.dtype))
             for block in model.unregistered_blocks:
                 edited_hidden = block(edited_hidden, spatial_ada, edit_kv, None, scale_schedule=scale_schedule,
                                       rope2d_freqs_grid=model.rope2d_freqs_grid, scale_ind=scale_index)
             controller.finish_edit()
 
-            spatial_cond = null_cond.unsqueeze(1).lerp(edit_cond.unsqueeze(1), mask.unsqueeze(-1))
+            spatial_cond = null_cond.float().unsqueeze(1).lerp(
+                edit_cond.float().unsqueeze(1), mask.unsqueeze(-1).float()
+            )
             logits = model.get_logits(edited_hidden, spatial_cond).div(temperature).reshape(1, height * width, -1, 2)
             sampled = sample_with_top_k_top_p_also_inplace_modifying_logits_(
                 logits.reshape(1, -1, 2), top_k=min(top_k, 2), top_p=top_p, rng=rng, num_samples=1
