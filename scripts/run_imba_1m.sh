@@ -12,14 +12,6 @@ if [[ "${1:-}" == '--index' && "${2:-}" =~ ^[0-9]+$ ]]; then
 elif [[ "${1:-}" == '--all' ]]; then
   selection=(--all)
   shift
-  if [[ "${1:-}" == '--start' && "${2:-}" =~ ^[0-9]+$ ]]; then
-    selection+=(--start "$2")
-    shift 2
-  fi
-  if [[ "${1:-}" == '--limit' && "${2:-}" =~ ^[1-9][0-9]*$ ]]; then
-    selection+=(--limit "$2")
-    shift 2
-  fi
 else
   echo 'Usage: bash scripts/run_imba_1m.sh (--index N | --all [--start N] [--limit N]) [--retain-filter true|false] [editing options] [--output PATH]' >&2
   exit 2
@@ -29,6 +21,18 @@ editing_options=()
 output_override=''
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --start)
+      [[ ${selection[0]} == '--all' && $# -ge 2 && "$2" =~ ^[0-9]+$ ]] || {
+        echo '--start requires --all and a nonnegative index' >&2; exit 2;
+      }
+      selection+=(--start "$2")
+      shift 2 ;;
+    --limit)
+      [[ ${selection[0]} == '--all' && $# -ge 2 && "$2" =~ ^[1-9][0-9]*$ ]] || {
+        echo '--limit requires --all and a positive count' >&2; exit 2;
+      }
+      selection+=(--limit "$2")
+      shift 2 ;;
     --output)
       [[ $# -ge 2 ]] || { echo 'Missing value for --output' >&2; exit 2; }
       output_override="$2"
