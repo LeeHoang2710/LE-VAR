@@ -109,17 +109,19 @@ def main():
                         help='Use the expanded static target mask without cross-attention updates')
     parser.add_argument('--mask-threshold', type=float, default=0.45)
     parser.add_argument('--mask-refine-start-scale', type=int, default=3)
-    parser.add_argument('--target-mask-update', choices=['replace', 'union'], default='replace',
+    parser.add_argument('--target-mask-update', choices=['replace', 'union'], default='union',
                         help='Replace the target silhouette across scales, or only grow it')
-    parser.add_argument('--identity-scales', type=int, default=1,
+    parser.add_argument('--identity-scales', type=int, default=2,
                         help='For retain_object cases, copy this many initial source code and KV scales; R1 is always copied')
-    parser.add_argument('--retain-start-scale', type=int, default=4)
+    parser.add_argument('--retain-start-scale', type=int, default=2)
     parser.add_argument('--retain-start-layer', type=int, default=None)
-    parser.add_argument('--retain-weight', type=float, default=1.0)
-    parser.add_argument('--retain-mode', choices=['matched', 'hard'], default='matched')
+    parser.add_argument('--retain-weight', type=float, default=0.6)
+    parser.add_argument('--retain-mode', choices=['matched', 'hard'], default='hard')
     parser.add_argument('--match-threshold', type=float, default=0.35)
     parser.add_argument('--match-temperature', type=float, default=0.07)
-    parser.add_argument('--composition', choices=['residual', 'discrete'], default='residual')
+    parser.add_argument('--composition', choices=['residual', 'discrete'], default='discrete')
+    parser.add_argument('--pixel-composite', action='store_true',
+                        help='Copy exact original pixels outside the final edit region (may show seams)')
     parser.add_argument('--composite-margin-pixels', type=int, default=8)
     parser.add_argument('--pixel-feather-pixels', type=int, default=8)
     parser.add_argument('--top-p', type=float, default=0.97)
@@ -197,6 +199,7 @@ def main():
                 retain_start_layer=args.retain_start_layer, retain_weight=args.retain_weight,
                 retain_mode=args.retain_mode, match_threshold=args.match_threshold,
                 match_temperature=args.match_temperature, composition=args.composition,
+                pixel_composite=args.pixel_composite,
                 composite_margin_pixels=args.composite_margin_pixels,
                 pixel_feather_pixels=args.pixel_feather_pixels,
                 top_k=args.top_k, top_p=args.top_p, temperature=args.temperature, seed=args.seed + index,
