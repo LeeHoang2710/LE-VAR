@@ -231,6 +231,7 @@ class SelfAttention(nn.Module):
         self.caching = False    # kv caching: only used during inference
         self.cached_k = None    # kv caching: only used during inference
         self.cached_v = None    # kv caching: only used during inference
+        self.levar_controller = None
 
         self.batch_size = batch_size
         self.use_flex_attn = use_flex_attn
@@ -292,6 +293,10 @@ class SelfAttention(nn.Module):
         if self.caching:    # kv caching: only used during inference
             if self.cached_k is None: self.cached_k = k; self.cached_v = v
             else: k = self.cached_k = torch.cat((self.cached_k, k), dim=L_dim); v = self.cached_v = torch.cat((self.cached_v, v), dim=L_dim)
+
+        if self.levar_controller is not None and self.levar_controller.mode == 'edit':
+            oup = self.levar_controller.visual_attention(self, q, k, v).reshape(B, L, C)
+            return self.proj_drop(self.proj(oup))
         
         if self.using_flash:
             if attn_bias_or_two_vector is not None: # training
@@ -489,6 +494,16 @@ class CrossAttnBlock(nn.Module):
             self.ca_gamma = 1
         
         self.checkpointing_sa_only = checkpointing_sa_only
+        self.levar_controller = None
+
+    def _cross_attention(self, x, ca_kv):
+        controller = self.levar_controller
+        if controller is None or controller.mode != 'edit':
+            return self.ca(self.ca_norm(x), ca_kv)
+        query = self.ca_norm(x)
+        null_out = self.ca(query, controller.null_ca_kv)
+        edit_out = self.ca(query, controller.edit_ca_kv)
+        return null_out.lerp(edit_out, controller.query_mask.to(null_out.dtype).unsqueeze(-1))
     
     # NOTE: attn_bias_or_two_vector is None during inference
     def forward(self, x, cond_BD, ca_kv, attn_bias_or_two_vector, attn_fn=None, scale_schedule=None, rope2d_freqs_grid=None, scale_ind=0):    # todo: minGPT and vqgan also uses pre-norm, just like this, while MaskGiT uses post-norm
@@ -505,7 +520,7 @@ class CrossAttnBlock(nn.Module):
             else:
                 x_sa = self.sa(x_sa, attn_bias_or_two_vector, attn_fn, scale_schedule, rope2d_freqs_grid)
             x = x + self.drop_path(x_sa.mul_(gamma1))
-            x = x + self.ca(self.ca_norm(x), ca_kv).float().mul_(self.ca_gamma)
+            x = x + self._cross_attention(x, ca_kv).float().mul_(self.ca_gamma)
             x = x + self.drop_path(self.ffn( self.ln_wo_grad(x.float()).mul(scale2.add(1)).add_(shift2) ).mul(gamma2)) # this mul(gamma2) cannot be in-placed cuz we possibly use FusedMLP
         else:
             x_sa = self.fused_norm_func(C=self.C, eps=self.norm_eps, x=x, scale=scale1, shift=shift1)
@@ -514,7 +529,7 @@ class CrossAttnBlock(nn.Module):
             else:
                 x_sa = self.sa(x_sa, attn_bias_or_two_vector, attn_fn, scale_schedule, rope2d_freqs_grid, scale_ind=scale_ind)
             x = x + self.drop_path(x_sa.mul_(gamma1))
-            x = x + self.ca(self.ca_norm(x), ca_kv).float().mul_(self.ca_gamma)
+            x = x + self._cross_attention(x, ca_kv).float().mul_(self.ca_gamma)
             x = x + self.drop_path(self.ffn(self.fused_norm_func(C=self.C, eps=self.norm_eps, x=x, scale=scale2, shift=shift2)).mul(gamma2)) # this mul(gamma2) cannot be in-placed cuz we possibly use FusedMLP
         return x
     
@@ -533,7 +548,8 @@ class AdaLNBeforeHead(nn.Module):
         self.ada_lin = nn.Sequential(nn.SiLU(inplace=False), lin) if act else nn.Sequential(lin)
     
     def forward(self, x_BLC: torch.Tensor, cond_BD: Optional[torch.Tensor]):
-        scale, shift = self.ada_lin(cond_BD).view(-1, 1, 2, self.C).unbind(2)
+        cond_BLD = cond_BD.unsqueeze(1) if cond_BD.ndim == 2 else cond_BD
+        scale, shift = self.ada_lin(cond_BLD).view(cond_BLD.shape[0], cond_BLD.shape[1], 2, self.C).unbind(2)
         if self.fused_norm_func is None:
             return self.ln_wo_grad(x_BLC).mul(scale.add(1)).add_(shift)
         else:

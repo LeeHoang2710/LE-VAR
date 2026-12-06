@@ -19,6 +19,10 @@
 <img src="assets/show_images.jpg" width=95%>
 <p>
 
+## LE-VAR localized editing (test-query branch)
+
+The inference-time editor for the included CPAM IMBA records is documented in [LE-VAR methodology](docs/LEVAR_METHOD.md). Run a record with `python scripts/edit_imba.py --help` after installing Infinity's CUDA dependencies and checkpoints.
+
 ## 🔥 Updates!!
 * April 16, 2026: 🔥 We Release [GRN](https://github.com/MGenAI/GRN), a next-generation visual synthesis framework. Neither diffusion nor autoregressive — GRN is a third way. 🧠 Refines globally like an artist. ⚡ Generates adaptively by complexity. 🏆 New SOTA across image & video. The visual generation paradigm just got rewritten.
 * Nov 7, 2025: 🔥 We Release our Text-to-Video generation based on VAR & Infinity, please check [Infinity⭐️](https://github.com/FoundationVision/InfinityStar).
