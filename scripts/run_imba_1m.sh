@@ -36,7 +36,7 @@ while [[ $# -gt 0 ]]; do
     --no-mask-refinement)
       editing_options+=("$1")
       shift ;;
-    --target-mask-scale|--target-mask-envelope|--mask-threshold|--mask-refine-start-scale|--retain-start-scale|--retain-start-layer|--retain-weight|--seed|--temperature)
+    --target-mask-scale|--target-mask-envelope|--mask-threshold|--mask-refine-start-scale|--identity-scales|--retain-start-scale|--retain-start-layer|--retain-weight|--seed|--temperature)
       [[ $# -ge 2 ]] || { echo "Missing value for $1" >&2; exit 2; }
       editing_options+=("$1" "$2")
       shift 2 ;;

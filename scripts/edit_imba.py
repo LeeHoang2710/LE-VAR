@@ -107,9 +107,11 @@ def main():
                         help='Use the expanded static target mask without cross-attention updates')
     parser.add_argument('--mask-threshold', type=float, default=0.45)
     parser.add_argument('--mask-refine-start-scale', type=int, default=3)
-    parser.add_argument('--retain-start-scale', type=int, default=3)
+    parser.add_argument('--identity-scales', type=int, default=2,
+                        help='For retain_object cases, copy this many initial source code and KV scales')
+    parser.add_argument('--retain-start-scale', type=int, default=2)
     parser.add_argument('--retain-start-layer', type=int, default=None)
-    parser.add_argument('--retain-weight', type=float, default=0.35)
+    parser.add_argument('--retain-weight', type=float, default=0.6)
     parser.add_argument('--top-p', type=float, default=0.97)
     parser.add_argument('--top-k', type=int, default=900)
     parser.add_argument('--temperature', type=float, default=1.0)
@@ -137,6 +139,8 @@ def main():
         parser.error(f'--start must be between 0 and {num_records - 1}')
     schedule = dynamic_resolution_h_w[args.ratio][args.pn]['scales']
     schedule = [(1, height, width) for _, height, width in schedule]
+    if not 1 <= args.identity_scales <= len(schedule):
+        parser.error(f'--identity-scales must be between 1 and {len(schedule)}')
     vae_args = argparse.Namespace(vae_type=args.vae_type, vae_path=str(args.vae_path), apply_spatial_patchify=int(args.patchify))
     tokenizer, text_encoder = load_tokenizer(t5_path=str(args.t5_path))
     vae = load_visual_tokenizer(vae_args).eval()
@@ -168,6 +172,7 @@ def main():
                 mask_refinement=not args.no_mask_refinement,
                 mask_threshold=args.mask_threshold,
                 mask_refine_start_scale=args.mask_refine_start_scale,
+                identity_scales=args.identity_scales,
                 retain_start_scale=args.retain_start_scale,
                 retain_start_layer=args.retain_start_layer, retain_weight=args.retain_weight,
                 top_k=args.top_k, top_p=args.top_p, temperature=args.temperature, seed=args.seed + index,

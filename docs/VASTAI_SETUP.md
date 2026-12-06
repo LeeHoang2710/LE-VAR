@@ -89,7 +89,14 @@ bash scripts/run_imba_1m.sh --all --start 39 --limit 10
 bash scripts/run_imba_1m.sh --all
 ```
 
-Batch outputs go to `results/imba_1m_r1/`. For `retain_object=true` cases, `--retain-start-scale`, `--retain-start-layer`, and `--retain-weight` adjust source-object attention reuse.
+Batch outputs go to `results/imba_1m_r1/`. For `retain_object=true` cases, the first two scales now use exact source codes and KV caches by default. `--identity-scales`, `--retain-start-scale`, `--retain-start-layer`, and `--retain-weight` control identity retention. For the cat case, compare the prior one-scale anchor with the new two-scale anchor using separate files:
+
+```bash
+bash scripts/run_imba_1m.sh --index 40 --identity-scales 1 --retain-weight 0.35 --output results/cat_old_retention.png
+bash scripts/run_imba_1m.sh --index 40 --identity-scales 2 --retain-weight 0.60 --output results/cat_identity_anchor.png
+```
+
+The first command approximates the previous retention strength but uses the new scale schedule; it is an ablation, not an exact reproduction of old code. Compare both the cat's coat/face and whether the requested pose appears.
 
 ## One-command alternative
 

@@ -91,8 +91,8 @@ class LEVARController:
     """Keeps source and edited KV histories separate during scale-wise replay."""
 
     def __init__(self, model, null_ca_kv, edit_ca_kv, retain_object: bool,
-                 object_token_indices=(), retain_start_scale=3, retain_start_layer=None,
-                 retain_weight=0.35, mask_refinement=True, saliency_layers=4):
+                 object_token_indices=(), retain_start_scale=2, retain_start_layer=None,
+                 retain_weight=0.6, mask_refinement=True, saliency_layers=4):
         self.modules = [b.sa for b in model.unregistered_blocks if isinstance(b, CrossAttnBlock)]
         self.blocks = [b for b in model.unregistered_blocks if isinstance(b, CrossAttnBlock)]
         if len(self.modules) != len(model.unregistered_blocks):
@@ -228,8 +228,9 @@ def edit_image(model, vae, image: torch.Tensor, source_object_mask: torch.Tensor
                null_text_condition, edit_text_condition, *, retain_object=False,
                object_type='foreground', object_token_indices=(), target_mask_scale=0.1,
                target_mask_envelope=0.25, mask_refinement=True, mask_threshold=0.45,
-               mask_refine_start_scale=3, retain_start_scale=3, retain_start_layer=None,
-               retain_weight=0.35, top_k=900, top_p=0.97, temperature=1.0,
+               mask_refine_start_scale=3, identity_scales=2,
+               retain_start_scale=2, retain_start_layer=None,
+               retain_weight=0.6, top_k=900, top_p=0.97, temperature=1.0,
                seed=None):
     """Return edited image and merged bit indices for a single image (batch size 1).
 
@@ -242,6 +243,8 @@ def edit_image(model, vae, image: torch.Tensor, source_object_mask: torch.Tensor
         raise ValueError('temperature must be positive and target mask envelope must cover its seed')
     if not 0 < mask_threshold < 1 or not 0 <= retain_weight <= 1:
         raise ValueError('mask_threshold must be in (0,1), retain_weight in [0,1]')
+    if not isinstance(identity_scales, int) or not 1 <= identity_scales <= len(scale_schedule):
+        raise ValueError('identity_scales must be between 1 and the number of scales')
     if object_type not in ('foreground', 'background', 'object'):
         raise ValueError('object_type must be foreground, background, or object')
     if not model.add_lvl_embeding_only_first_block:
@@ -317,8 +320,10 @@ def edit_image(model, vae, image: torch.Tensor, source_object_mask: torch.Tensor
                                       rope2d_freqs_grid=model.rope2d_freqs_grid, scale_ind=scale_index)
             controller.finish_source()
 
+            keep_source_scale = scale_index == 0 or (retain_object and scale_index < identity_scales)
             controller.edit_step(mask, key_mask, source_object_key_mask, scale_index)
             controller.collect_saliency = (controller.mask_refinement
+                                           and not keep_source_scale
                                            and mask_refine_start_scale <= scale_index < len(scale_schedule) - 1)
             edited_hidden = model.add_lvl_embeding(edited_stage.clone(), scale_index, scale_schedule)
             spatial_ada = null_ada.lerp(edit_ada, mask[:, :, None, None].to(null_ada.dtype))
@@ -326,6 +331,12 @@ def edit_image(model, vae, image: torch.Tensor, source_object_mask: torch.Tensor
                 edited_hidden = block(edited_hidden, spatial_ada, edit_kv, None, scale_schedule=scale_schedule,
                                       rope2d_freqs_grid=model.rope2d_freqs_grid, scale_ind=scale_index)
             controller.finish_edit()
+
+            # A retained object needs its coarse visual identity to survive the
+            # prompt-driven pass. Keep the exact source KV prefix whenever that
+            # scale's source bit code is retained, including global R1.
+            if keep_source_scale:
+                controller.edited_cache = controller.source_cache.copy()
 
             # VAR cannot revisit earlier codes. Refine the spatial allowance only
             # for the following scales, using object-word attention from this pass.
@@ -345,7 +356,7 @@ def edit_image(model, vae, image: torch.Tensor, source_object_mask: torch.Tensor
                         # withdraw a region that a previous scale edited.
                         target_mask = torch.maximum(target_mask, proposal)
 
-            if scale_index == 0:
+            if keep_source_scale:
                 merged = source_code
             else:
                 spatial_cond = null_cond.float().unsqueeze(1).lerp(
