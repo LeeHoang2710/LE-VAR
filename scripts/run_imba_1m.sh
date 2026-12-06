@@ -21,7 +21,7 @@ elif [[ "${1:-}" == '--all' ]]; then
     shift 2
   fi
 else
-  echo 'Usage: bash scripts/run_imba_1m.sh (--index N | --all [--start N] [--limit N]) [editing options] [--output PATH]' >&2
+  echo 'Usage: bash scripts/run_imba_1m.sh (--index N | --all [--start N] [--limit N]) [--retain-filter true|false] [editing options] [--output PATH]' >&2
   exit 2
 fi
 
@@ -36,7 +36,7 @@ while [[ $# -gt 0 ]]; do
     --no-mask-refinement|--pixel-composite)
       editing_options+=("$1")
       shift ;;
-    --edit-canvas|--target-mask-scale|--target-mask-envelope|--mask-threshold|--mask-refine-start-scale|--target-mask-update|--identity-scales|--retain-start-scale|--retain-start-layer|--retain-weight|--retain-mode|--match-threshold|--match-temperature|--composition|--composite-margin-pixels|--pixel-feather-pixels|--seed|--temperature)
+    --retain-filter|--edit-canvas|--target-mask-scale|--target-mask-envelope|--mask-threshold|--mask-refine-start-scale|--target-mask-update|--identity-scales|--retain-start-scale|--retain-start-layer|--retain-weight|--retain-mode|--match-threshold|--match-temperature|--composition|--composite-margin-pixels|--pixel-feather-pixels|--seed|--temperature)
       [[ $# -ge 2 ]] || { echo "Missing value for $1" >&2; exit 2; }
       editing_options+=("$1" "$2")
       shift 2 ;;

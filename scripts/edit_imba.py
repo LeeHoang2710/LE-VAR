@@ -90,7 +90,9 @@ def main():
     selection.add_argument('--all', action='store_true', help='Run a range of records from data.json')
     parser.add_argument('--output', type=Path, required=True, help='PNG path for one index; directory when using --all')
     parser.add_argument('--start', type=int, default=0, help='First zero-based record index for --all')
-    parser.add_argument('--limit', type=int, default=None, help='Number of records to run with --all')
+    parser.add_argument('--limit', type=int, default=None, help='Number of selected records to run with --all')
+    parser.add_argument('--retain-filter', choices=['true', 'false'], default=None,
+                        help='With --all, select records by their retain_object field before applying --limit')
     parser.add_argument('--model-path', type=Path, required=True)
     parser.add_argument('--vae-path', type=Path, required=True)
     parser.add_argument('--t5-path', type=Path, required=True)
@@ -146,11 +148,14 @@ def main():
         parser.error('--limit requires --all and a positive number')
     if args.start and not args.all:
         parser.error('--start requires --all')
+    if args.retain_filter is not None and not args.all:
+        parser.error('--retain-filter requires --all')
     if args.edit_canvas is not None and args.all:
         parser.error('--edit-canvas currently applies to one --index only')
     if args.edit_canvas is not None and not args.edit_canvas.is_file():
         parser.error(f'--edit-canvas does not exist: {args.edit_canvas}')
-    num_records = len(json.loads((args.dataset / 'data.json').read_text()))
+    records = json.loads((args.dataset / 'data.json').read_text())
+    num_records = len(records)
     if args.index is not None and not 0 <= args.index < num_records:
         parser.error(f'--index must be between 0 and {num_records - 1}')
     if not 0 <= args.start < num_records:
@@ -175,7 +180,15 @@ def main():
     final_w = schedule[-1][2] * patch * spatial_factor
     null_text = encode_prompt(tokenizer, text_encoder, '')
     from torchvision.transforms.functional import to_pil_image
-    indices = range(args.start, min(num_records, args.start + (args.limit or num_records))) if args.all else [args.index]
+    if args.all:
+        indices = [i for i in range(args.start, num_records)
+                   if args.retain_filter is None
+                   or bool(records[i]['retain_object']) == (args.retain_filter == 'true')]
+        if args.limit is not None:
+            indices = indices[:args.limit]
+        print(f'Selected {len(indices)} records: {indices}', flush=True)
+    else:
+        indices = [args.index]
     for index in indices:
         record = load_imba_record(args.dataset, index)
         image, source_object_mask = load_image_and_mask(record, final_h, final_w, torch.device('cuda'))
@@ -211,7 +224,7 @@ def main():
         source_pixels = image[0].float().add(1).div(2).clamp(0, 1)
         source_image = to_pil_image(source_pixels.cpu())
         save_comparison(source_image, edited_image, record.prompt, output)
-        print(f'Saved {output} | Target prompt: {record.prompt}')
+        print(f'Saved {output} | retain_object={record.retain_object} | object={record.object_type} | Target prompt: {record.prompt}')
 
 
 if __name__ == '__main__':

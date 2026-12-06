@@ -89,6 +89,15 @@ bash scripts/run_imba_1m.sh --all --start 39 --limit 10
 bash scripts/run_imba_1m.sh --all
 ```
 
+To inspect only IMBA records marked `retain_object=false`, filter before limiting. This loads Infinity once per command:
+
+```bash
+bash scripts/run_imba_1m.sh --all --retain-filter false --limit 10 --output results/retain_false_first10
+bash scripts/run_imba_1m.sh --all --start 38 --retain-filter false --limit 10 --output results/retain_false_from38
+```
+
+The first command selects indices `5, 6, 7, 13, 14, 15, 16, 18, 21, 22`. The second selects `38, 39, 45, 46, 48, 49, 50, 51, 52, 53`. Each PNG contains the original image, target prompt, and edited image. `--retain-filter true` selects the other branch for comparison.
+
 Batch outputs go to `results/imba_1m_r1/`. For a large jump, increase `--target-mask-envelope` or provide a white-on-black `--edit-canvas PATH` for one `--index`. It must cover the intended new pose and is cropped like the input. The canvas alone does not determine the target silhouette.
 
 If you have drawn a larger canvas aligned to the source image, run:

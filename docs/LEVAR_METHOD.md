@@ -64,6 +64,8 @@ When enabled, the original image tensor is copied exactly outside $B$. The compo
 
 The current examples show that combining moving-mask replacement, fractional residual composition, correspondence gating, and pixel feathering worsened results. The stable default now recovers the earlier behavior; each new mechanism can be tested separately. The editor cannot know the true floor behind the source cat or unseen sides of that cat. Those pixels must be inferred. The attention-derived target silhouette can be wrong, and the source-object attention score is not an identity embedding.
 
+The two IMBA branches expose a different limitation. For `retain_object=false`, only the global source scale is fixed and no source-object attention is applied; object replacement can follow the target prompt freely. For `retain_object=true`, the first two source scales are fixed and later target queries receive 0.6 source-object attention. This can oppose a large pose change and produce duplicated or distorted anatomy. It also cannot guarantee the same individual, because most foreground codes are still newly sampled from the target prompt. Compare `--identity-scales 1` and `--retain-weight 0` separately to locate the conflict before designing stronger source conditioning.
+
 Evaluate separately: action adherence, coat and face similarity, plausibility of newly exposed background and unseen object parts, exact outside-canvas pixel difference, and seams at the composite boundary. Compare `matched` with `hard`, residual with discrete composition, and target-mask replacement with union on the same seeds. Full 1M Infinity-2B inference has not been validated locally in this workspace.
 
 ## Run
