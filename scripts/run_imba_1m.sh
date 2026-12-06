@@ -21,14 +21,19 @@ elif [[ "${1:-}" == '--all' ]]; then
     shift 2
   fi
 else
-  echo 'Usage: bash scripts/run_imba_1m.sh (--index N | --all [--start N] [--limit N]) [editing options]' >&2
+  echo 'Usage: bash scripts/run_imba_1m.sh (--index N | --all [--start N] [--limit N]) [editing options] [--output PATH]' >&2
   exit 2
 fi
 
 first_scale='edit'
 editing_options=()
+output_override=''
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --output)
+      [[ $# -ge 2 ]] || { echo 'Missing value for --output' >&2; exit 2; }
+      output_override="$2"
+      shift 2 ;;
     --first-scale)
       [[ $# -ge 2 && ( "$2" == 'edit' || "$2" == 'source' ) ]] || { echo 'Expected --first-scale edit or source' >&2; exit 2; }
       first_scale="$2"
@@ -52,6 +57,9 @@ if [[ ${selection[0]} == '--index' ]]; then
   output="results/imba_1m_${suffix}_${index}.png"
 else
   output="results/imba_1m_${suffix}"
+fi
+if [[ -n "$output_override" ]]; then
+  output="$output_override"
 fi
 
 for path in weights/infinity_2b_reg.pth weights/infinity_vae_d32reg.pth \
