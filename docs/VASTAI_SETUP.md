@@ -78,7 +78,7 @@ bash scripts/run_imba_1m.sh --index 38
 ls -lh results/imba_1m_r1_038.png
 ```
 
-Case 38 asks to replace apples with oranges. The PNG contains the original image, target prompt, and edited image. The editor always keeps the encoded source $R_1$ at the global first scale. For foreground/object cases, the target edit region starts expanded and may grow after each eligible VAR scale from attention to `object_prompt`. It is bounded by `--target-mask-envelope` (default `0.25`), so it is not a ground-truth target shape and cannot grow without limit. Background cases use a fixed background region while protecting the annotated object.
+Case 38 asks to replace apples with oranges. The PNG contains the original image, target prompt, and edited image. The editor always keeps the encoded source $R_1$ at the global first scale. For foreground/object cases, an attention-derived estimate of the new object can move within `--target-mask-envelope` (default `0.25`). The original object area remains writable so newly exposed background can be synthesized. The target mask is an inference heuristic, not a ground-truth shape. Background cases use a fixed background region while protecting the annotated object.
 
 ## Step 7 — Compare masks and run more cases
 
@@ -89,14 +89,24 @@ bash scripts/run_imba_1m.sh --all --start 39 --limit 10
 bash scripts/run_imba_1m.sh --all
 ```
 
-Batch outputs go to `results/imba_1m_r1/`. For `retain_object=true` cases, the first two scales now use exact source codes and KV caches by default. `--identity-scales`, `--retain-start-scale`, `--retain-start-layer`, and `--retain-weight` control identity retention. For the cat case, compare the prior one-scale anchor with the new two-scale anchor using separate files:
+Batch outputs go to `results/imba_1m_r1/`. The default keeps only source $R_1$, then applies correspondence-gated source-object attention for `retain_object=true` from scale index 4 and the latter half of layers. Continuous source-anchored residual codes protect the latent outside the write region; a final pixel composite copies the input exactly outside the allowed canvas. For a large jump, increase `--target-mask-envelope` or provide a white-on-black `--edit-canvas PATH` for one `--index`. It must cover the intended new pose and is cropped like the input. Newly exposed background is generated inside this canvas.
+
+If you have drawn a larger canvas aligned to the source image, run:
 
 ```bash
-bash scripts/run_imba_1m.sh --index 40 --identity-scales 1 --retain-weight 0.35 --output results/cat_old_retention.png
-bash scripts/run_imba_1m.sh --index 40 --identity-scales 2 --retain-weight 0.60 --output results/cat_identity_anchor.png
+bash scripts/run_imba_1m.sh --index 40 --edit-canvas /workspace/cat_edit_canvas.png --output results/cat_wide_canvas.png
 ```
 
-The first command approximates the previous retention strength but uses the new scale schedule; it is an ablation, not an exact reproduction of old code. Compare both the cat's coat/face and whether the requested pose appears.
+The canvas is an **allowed edit area**, not a ground-truth target silhouette. It is combined with the default envelope and applies only to foreground or object edits.
+
+Compare the identity gate and composition on the same cat case and seed:
+
+```bash
+bash scripts/run_imba_1m.sh --index 40 --target-mask-envelope 0.60 --retain-mode matched --composition residual --output results/cat_matched.png
+bash scripts/run_imba_1m.sh --index 40 --target-mask-envelope 0.60 --retain-mode hard --composition discrete --output results/cat_hard_discrete.png
+```
+
+`--target-mask-update union` restores grow-only mask updates for comparison. `--identity-scales 2` freezes a second source scale if the changed pose can tolerate it. `--match-threshold`, `--match-temperature`, `--retain-weight`, `--composite-margin-pixels`, and `--pixel-feather-pixels` expose the new controls. Compare the cat's coat and face, whether the requested pose appears, the vacated area, and any boundary seam. These commands have not been validated on a full 1M GPU run in this workspace.
 
 ## One-command alternative
 

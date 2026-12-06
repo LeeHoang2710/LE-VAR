@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 from PIL import Image, ImageDraw, ImageFont
 
-from infinity.models.levar import edit_image, load_image_and_mask, load_imba_record
+from infinity.models.levar import edit_image, load_binary_mask, load_image_and_mask, load_imba_record
 from infinity.utils.dynamic_resolution import dynamic_resolution_h_w
 from tools.run_infinity import encode_prompt, load_infinity, load_tokenizer, load_visual_tokenizer
 
@@ -103,15 +103,25 @@ def main():
                         help='Initial target-mask dilation as a fraction of source-object width')
     parser.add_argument('--target-mask-envelope', type=float, default=0.25,
                         help='Maximum region that cross-attention can add to the target mask')
+    parser.add_argument('--edit-canvas', type=Path, default=None,
+                        help='Optional white-on-black allowed edit region, aligned and cropped like the image')
     parser.add_argument('--no-mask-refinement', action='store_true',
                         help='Use the expanded static target mask without cross-attention updates')
     parser.add_argument('--mask-threshold', type=float, default=0.45)
     parser.add_argument('--mask-refine-start-scale', type=int, default=3)
-    parser.add_argument('--identity-scales', type=int, default=2,
-                        help='For retain_object cases, copy this many initial source code and KV scales')
-    parser.add_argument('--retain-start-scale', type=int, default=2)
+    parser.add_argument('--target-mask-update', choices=['replace', 'union'], default='replace',
+                        help='Replace the target silhouette across scales, or only grow it')
+    parser.add_argument('--identity-scales', type=int, default=1,
+                        help='For retain_object cases, copy this many initial source code and KV scales; R1 is always copied')
+    parser.add_argument('--retain-start-scale', type=int, default=4)
     parser.add_argument('--retain-start-layer', type=int, default=None)
-    parser.add_argument('--retain-weight', type=float, default=0.6)
+    parser.add_argument('--retain-weight', type=float, default=1.0)
+    parser.add_argument('--retain-mode', choices=['matched', 'hard'], default='matched')
+    parser.add_argument('--match-threshold', type=float, default=0.35)
+    parser.add_argument('--match-temperature', type=float, default=0.07)
+    parser.add_argument('--composition', choices=['residual', 'discrete'], default='residual')
+    parser.add_argument('--composite-margin-pixels', type=int, default=8)
+    parser.add_argument('--pixel-feather-pixels', type=int, default=8)
     parser.add_argument('--top-p', type=float, default=0.97)
     parser.add_argument('--top-k', type=int, default=900)
     parser.add_argument('--temperature', type=float, default=1.0)
@@ -123,6 +133,8 @@ def main():
         parser.error('temperature must be positive and target mask envelope must cover its seed')
     if not 0 < args.mask_threshold < 1 or not 0 <= args.retain_weight <= 1:
         parser.error('mask threshold must be in (0,1) and retain weight in [0,1]')
+    if args.match_temperature <= 0 or min(args.composite_margin_pixels, args.pixel_feather_pixels) < 0:
+        parser.error('match temperature must be positive and composite distances nonnegative')
     if min(args.mask_refine_start_scale, args.retain_start_scale) < 0:
         parser.error('start scales must be nonnegative')
     if args.retain_start_layer is not None and args.retain_start_layer < 0:
@@ -132,6 +144,10 @@ def main():
         parser.error('--limit requires --all and a positive number')
     if args.start and not args.all:
         parser.error('--start requires --all')
+    if args.edit_canvas is not None and args.all:
+        parser.error('--edit-canvas currently applies to one --index only')
+    if args.edit_canvas is not None and not args.edit_canvas.is_file():
+        parser.error(f'--edit-canvas does not exist: {args.edit_canvas}')
     num_records = len(json.loads((args.dataset / 'data.json').read_text()))
     if args.index is not None and not 0 <= args.index < num_records:
         parser.error(f'--index must be between 0 and {num_records - 1}')
@@ -161,20 +177,28 @@ def main():
     for index in indices:
         record = load_imba_record(args.dataset, index)
         image, source_object_mask = load_image_and_mask(record, final_h, final_w, torch.device('cuda'))
+        edit_canvas = (load_binary_mask(args.edit_canvas, final_h, final_w, torch.device('cuda'))
+                       if args.edit_canvas is not None else None)
         edit_text = encode_prompt(tokenizer, text_encoder, record.prompt)
         target_tokens = object_token_indices(tokenizer, record.prompt, record.object_prompt)
         with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16):
             result, _ = edit_image(
                 model, vae, image, source_object_mask, schedule, null_text, edit_text,
                 retain_object=record.retain_object, object_type=record.object_type,
-                object_token_indices=target_tokens, target_mask_scale=args.target_mask_scale,
+                object_token_indices=target_tokens, edit_canvas=edit_canvas,
+                target_mask_scale=args.target_mask_scale,
                 target_mask_envelope=args.target_mask_envelope,
                 mask_refinement=not args.no_mask_refinement,
                 mask_threshold=args.mask_threshold,
                 mask_refine_start_scale=args.mask_refine_start_scale,
+                target_mask_update=args.target_mask_update,
                 identity_scales=args.identity_scales,
                 retain_start_scale=args.retain_start_scale,
                 retain_start_layer=args.retain_start_layer, retain_weight=args.retain_weight,
+                retain_mode=args.retain_mode, match_threshold=args.match_threshold,
+                match_temperature=args.match_temperature, composition=args.composition,
+                composite_margin_pixels=args.composite_margin_pixels,
+                pixel_feather_pixels=args.pixel_feather_pixels,
                 top_k=args.top_k, top_p=args.top_p, temperature=args.temperature, seed=args.seed + index,
             )
         output = args.output / f'{index:03d}_{record.image.stem}.png' if args.all else args.output

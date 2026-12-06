@@ -69,6 +69,12 @@ def load_image_and_mask(record: IMBARecord, height: int, width: int, device: tor
     return image_tensor, stored_mask.float().unsqueeze(0).unsqueeze(0)
 
 
+def load_binary_mask(path: str | Path, height: int, width: int, device: torch.device):
+    """Load a user edit canvas with the same spatial crop as the source image."""
+    mask = _cover_crop(Image.open(path).convert('L'), height, width, is_mask=True)
+    return torch.from_numpy((np.asarray(mask) > 0).copy()).to(device).float()[None, None]
+
+
 def mask_at_scale(edit_mask: torch.Tensor, height: int, width: int,
                   *, fully_inside: bool = False) -> torch.Tensor:
     """Project a mask; background edits require nearly full cell coverage."""
@@ -91,8 +97,9 @@ class LEVARController:
     """Keeps source and edited KV histories separate during scale-wise replay."""
 
     def __init__(self, model, null_ca_kv, edit_ca_kv, retain_object: bool,
-                 object_token_indices=(), retain_start_scale=2, retain_start_layer=None,
-                 retain_weight=0.6, mask_refinement=True, saliency_layers=4):
+                 object_token_indices=(), retain_start_scale=4, retain_start_layer=None,
+                 retain_weight=1.0, retain_mode='matched', match_threshold=0.35,
+                 match_temperature=0.07, mask_refinement=True, saliency_layers=4):
         self.modules = [b.sa for b in model.unregistered_blocks if isinstance(b, CrossAttnBlock)]
         self.blocks = [b for b in model.unregistered_blocks if isinstance(b, CrossAttnBlock)]
         if len(self.modules) != len(model.unregistered_blocks):
@@ -104,6 +111,9 @@ class LEVARController:
         self.retain_start_scale = retain_start_scale
         self.retain_start_layer = len(self.blocks) // 2 if retain_start_layer is None else retain_start_layer
         self.configured_retain_weight = retain_weight
+        self.retain_mode = retain_mode
+        self.match_threshold = match_threshold
+        self.match_temperature = match_temperature
         self.mask_refinement = mask_refinement
         self.saliency_blocks = set(self.blocks[-saliency_layers:]) if saliency_layers else set()
         self.block_index = {block.sa: i for i, block in enumerate(self.blocks)}
@@ -113,6 +123,7 @@ class LEVARController:
         self.query_mask = None
         self.key_mask = None
         self.source_object_key_mask = None
+        self.source_preserve_key_mask = None
         self.retain_weight = 0.0
         self.saliency_maps = []
         self.collect_saliency = False
@@ -133,11 +144,13 @@ class LEVARController:
         self.source_cache = {sa: (sa.cached_k, sa.cached_v) for sa in self.modules}
 
     def edit_step(self, query_mask: torch.Tensor, key_mask: torch.Tensor,
-                  source_object_key_mask: torch.Tensor, scale_index: int):
+                  source_object_key_mask: torch.Tensor,
+                  source_preserve_key_mask: torch.Tensor, scale_index: int):
         self.mode = 'edit'
         self.query_mask = query_mask
         self.key_mask = key_mask
         self.source_object_key_mask = source_object_key_mask
+        self.source_preserve_key_mask = source_preserve_key_mask
         self.retain_weight = (self.configured_retain_weight if self.retain_object
                               and scale_index >= self.retain_start_scale else 0.0)
         self.saliency_maps = []
@@ -174,6 +187,17 @@ class LEVARController:
             return None
         return torch.stack(self.saliency_maps).mean(dim=0).reshape(1, 1, height, width)
 
+    def _source_match_weight(self, q, source_object_k):
+        """Confidence that each edited query matches some source-object key."""
+        q_unit = F.normalize(q.float(), dim=-1)
+        k_unit = F.normalize(source_object_k.float(), dim=-1)
+        best = []
+        # Avoid a full 1M-scale query-by-source attention matrix in fp32.
+        for part in q_unit.split(256, dim=-2):
+            best.append((part @ k_unit.transpose(-2, -1)).amax(dim=-1, keepdim=True))
+        similarity = torch.cat(best, dim=-2)
+        return torch.sigmoid((similarity - self.match_threshold) / self.match_temperature)
+
     def visual_attention(self, module, q, edited_k, edited_v):
         """Query-wise preserve/background attention and mixed-context target attention."""
         source_k, source_v = self.source_cache[module]
@@ -190,18 +214,25 @@ class LEVARController:
         key_mask = (self.key_mask > 0.5)[:, None, :, None]
         mixed_k = torch.where(key_mask, edited_k, source_k)
         mixed_v = torch.where(key_mask, edited_v, source_v)
-        background = (~key_mask.squeeze(-1)).unsqueeze(2)
+        background = (self.source_preserve_key_mask > 0.5)[:, None, None, :]
         has_background = background.any(dim=-1, keepdim=True)
         background = torch.where(has_background, background, torch.ones_like(background))
         out_bg = F.scaled_dot_product_attention(q, source_k, source_v, attn_mask=background, dropout_p=0, scale=module.scale)
         out_edit = F.scaled_dot_product_attention(q, mixed_k, mixed_v, dropout_p=0, scale=module.scale)
         if self.retain_weight and self.block_index[module] >= self.retain_start_layer:
-            object_keys = (self.source_object_key_mask > 0.5)[:, None, None, :]
-            if object_keys.any():
+            object_indices = torch.where(self.source_object_key_mask[0] > 0.5)[0]
+            if object_indices.numel():
+                object_k = source_k.index_select(-2, object_indices)
+                object_v = source_v.index_select(-2, object_indices)
                 out_object = F.scaled_dot_product_attention(
-                    q, source_k, source_v, attn_mask=object_keys, dropout_p=0, scale=module.scale
+                    q, object_k, object_v, dropout_p=0, scale=module.scale
                 )
-                out_edit = out_edit.lerp(out_object, self.retain_weight)
+                if self.retain_mode == 'matched':
+                    strength = self._source_match_weight(q, object_k).to(out_edit.dtype)
+                    strength = strength * self.retain_weight
+                else:
+                    strength = self.retain_weight
+                out_edit = out_edit.lerp(out_object, strength)
         weight = self.query_mask[:, None, :, None].to(out_bg.dtype)
         out = out_bg.lerp(out_edit, weight)
         return out.transpose(1, 2).reshape(batch, length, -1)
@@ -226,15 +257,19 @@ def _next_stage(model, vae, summed_codes, next_shape, patchify):
 @torch.no_grad()
 def edit_image(model, vae, image: torch.Tensor, source_object_mask: torch.Tensor, scale_schedule,
                null_text_condition, edit_text_condition, *, retain_object=False,
-               object_type='foreground', object_token_indices=(), target_mask_scale=0.1,
+               object_type='foreground', object_token_indices=(), edit_canvas=None,
+               target_mask_scale=0.1,
                target_mask_envelope=0.25, mask_refinement=True, mask_threshold=0.45,
-               mask_refine_start_scale=3, identity_scales=2,
-               retain_start_scale=2, retain_start_layer=None,
-               retain_weight=0.6, top_k=900, top_p=0.97, temperature=1.0,
-               seed=None):
-    """Return edited image and merged bit indices for a single image (batch size 1).
+               mask_refine_start_scale=3, target_mask_update='replace',
+               identity_scales=1, retain_start_scale=4, retain_start_layer=None,
+               retain_weight=1.0, retain_mode='matched', match_threshold=0.35,
+               match_temperature=0.07, composition='residual',
+               composite_margin_pixels=8, pixel_feather_pixels=8,
+               top_k=900, top_p=0.97, temperature=1.0, seed=None):
+    """Return an edited image and sampled bit labels for one source image.
 
     The image must be in [-1, 1]; source_object_mask marks the original object.
+    The residual composition path may have no equivalent discrete bit sequence.
     No CFG or learned parameters are introduced. Model and VAE must be in eval mode.
     """
     if not model.t2i or not model.use_bit_label or image.shape[0] != 1 or source_object_mask.shape[0] != 1:
@@ -243,6 +278,14 @@ def edit_image(model, vae, image: torch.Tensor, source_object_mask: torch.Tensor
         raise ValueError('temperature must be positive and target mask envelope must cover its seed')
     if not 0 < mask_threshold < 1 or not 0 <= retain_weight <= 1:
         raise ValueError('mask_threshold must be in (0,1), retain_weight in [0,1]')
+    if target_mask_update not in ('replace', 'union'):
+        raise ValueError('target_mask_update must be replace or union')
+    if retain_mode not in ('matched', 'hard') or match_temperature <= 0:
+        raise ValueError('retain_mode must be matched or hard, and match_temperature must be positive')
+    if composition not in ('residual', 'discrete'):
+        raise ValueError('composition must be residual or discrete')
+    if min(composite_margin_pixels, pixel_feather_pixels) < 0:
+        raise ValueError('composite margin and feather pixels must be nonnegative')
     if not isinstance(identity_scales, int) or not 1 <= identity_scales <= len(scale_schedule):
         raise ValueError('identity_scales must be between 1 and the number of scales')
     if object_type not in ('foreground', 'background', 'object'):
@@ -256,13 +299,21 @@ def edit_image(model, vae, image: torch.Tensor, source_object_mask: torch.Tensor
     if model.training or vae.training:
         raise ValueError('Set Infinity and the VAE to eval() before editing')
     source_object_mask = (source_object_mask > 0.5).float()
+    if edit_canvas is not None:
+        if edit_canvas.shape != source_object_mask.shape:
+            raise ValueError('edit_canvas must have the same shape as source_object_mask')
+        if object_type == 'background':
+            raise ValueError('edit_canvas is only used for foreground or object edits')
+        edit_canvas = (edit_canvas > 0.5).float()
     source_edit_mask = 1 - source_object_mask if object_type == 'background' else source_object_mask
-    # Foreground replacements may need a silhouette beyond the old object.
-    # Background edits preserve the annotated foreground object instead.
+    # The envelope is the edit canvas. Pixel values outside it are restored exactly.
+    # A moving object needs room for both its old and new silhouettes.
     target_seed = (source_edit_mask if object_type == 'background'
                    else expand_mask(source_object_mask, target_mask_scale))
     target_envelope = (source_edit_mask if object_type == 'background'
                        else expand_mask(source_object_mask, target_mask_envelope))
+    if edit_canvas is not None:
+        target_envelope = torch.maximum(target_envelope, edit_canvas)
     target_mask = target_seed
     vae_schedule = [(t, h * (2 if model.apply_spatial_patchify else 1), w * (2 if model.apply_spatial_patchify else 1)) for t, h, w in scale_schedule]
     _, _, _, source_bits, _, _ = vae.encode(image, scale_schedule=vae_schedule)
@@ -278,15 +329,17 @@ def edit_image(model, vae, image: torch.Tensor, source_object_mask: torch.Tensor
     source_stage = null_cond.unsqueeze(1) + model.pos_start
     edited_stage = source_stage.clone()
     source_sum = edited_sum = None
-    mask_history = []
+    write_mask_history = []
     source_object_history = []
-    merged_bits = []
+    preserve_key_history = []
+    sampled_bits = []
     rng = torch.Generator(device=image.device)
     if seed is not None:
         rng.manual_seed(seed)
     controller = LEVARController(
         model, null_kv, edit_kv, retain_object, object_token_indices,
-        retain_start_scale, retain_start_layer, retain_weight,
+        retain_start_scale, retain_start_layer, retain_weight, retain_mode,
+        match_threshold, match_temperature,
         mask_refinement and object_type != 'background',
     )
     try:
@@ -294,24 +347,21 @@ def edit_image(model, vae, image: torch.Tensor, source_object_mask: torch.Tensor
             source_code = source_bits[scale_index]
             if source_code.shape[0] != 1 or source_code.ndim != 5:
                 raise ValueError('Expected source bit codes shaped [1, 1, H, W, D]')
-            edit_region = torch.maximum(source_edit_mask, target_mask)
-            mask = mask_at_scale(edit_region, height, width,
-                                 fully_inside=object_type == 'background')
+            # Target queries describe the new object. The write region also includes
+            # the old object so its vacated location can become background.
+            target_queries = mask_at_scale(target_mask, height, width,
+                                           fully_inside=object_type == 'background')
+            write_region = torch.maximum(source_edit_mask, target_mask)
+            write_mask = mask_at_scale(write_region, height, width,
+                                       fully_inside=object_type == 'background')
             source_object_at_scale = mask_at_scale(source_object_mask, height, width)
-            if scale_index == 0:
-                # The global first token has no local edit region. Both passes
-                # read the source SOS and the source's encoded R1 is kept.
-                code_mask = None
-            elif model.apply_spatial_patchify:
-                code_mask = mask_at_scale(edit_region, vae_schedule[scale_index][1],
-                                          vae_schedule[scale_index][2],
-                                          fully_inside=object_type == 'background')
-            else:
-                code_mask = mask
-            mask_history.append(mask)
+            write_mask_history.append(write_mask)
             source_object_history.append(source_object_at_scale)
-            key_mask = torch.cat(mask_history, dim=1)
+            preserve_key_history.append(source_object_at_scale if object_type == 'background'
+                                        else 1 - source_object_at_scale)
+            key_mask = torch.cat(write_mask_history, dim=1)
             source_object_key_mask = torch.cat(source_object_history, dim=1)
+            source_preserve_key_mask = torch.cat(preserve_key_history, dim=1)
 
             controller.source_step()
             source_hidden = model.add_lvl_embeding(source_stage.clone(), scale_index, scale_schedule)
@@ -321,25 +371,24 @@ def edit_image(model, vae, image: torch.Tensor, source_object_mask: torch.Tensor
             controller.finish_source()
 
             keep_source_scale = scale_index == 0 or (retain_object and scale_index < identity_scales)
-            controller.edit_step(mask, key_mask, source_object_key_mask, scale_index)
+            controller.edit_step(target_queries, key_mask, source_object_key_mask,
+                                 source_preserve_key_mask, scale_index)
             controller.collect_saliency = (controller.mask_refinement
                                            and not keep_source_scale
                                            and mask_refine_start_scale <= scale_index < len(scale_schedule) - 1)
             edited_hidden = model.add_lvl_embeding(edited_stage.clone(), scale_index, scale_schedule)
-            spatial_ada = null_ada.lerp(edit_ada, mask[:, :, None, None].to(null_ada.dtype))
+            spatial_ada = null_ada.lerp(edit_ada, target_queries[:, :, None, None].to(null_ada.dtype))
             for block in model.unregistered_blocks:
                 edited_hidden = block(edited_hidden, spatial_ada, edit_kv, None, scale_schedule=scale_schedule,
                                       rope2d_freqs_grid=model.rope2d_freqs_grid, scale_ind=scale_index)
             controller.finish_edit()
 
-            # A retained object needs its coarse visual identity to survive the
-            # prompt-driven pass. Keep the exact source KV prefix whenever that
-            # scale's source bit code is retained, including global R1.
+            # A retained source scale must also have an identical KV prefix.
             if keep_source_scale:
                 controller.edited_cache = controller.source_cache.copy()
 
-            # VAR cannot revisit earlier codes. Refine the spatial allowance only
-            # for the following scales, using object-word attention from this pass.
+            # Refine only future scales. Replacement lets the object move and
+            # turns its former location into a null-text background query.
             if scale_index >= mask_refine_start_scale and scale_index + 1 < len(scale_schedule):
                 saliency = controller.target_saliency(height, width)
                 if saliency is not None:
@@ -352,15 +401,19 @@ def edit_image(model, vae, image: torch.Tensor, source_object_mask: torch.Tensor
                     if (peak - floor).item() > 1e-6:
                         normalized = (saliency - floor) / (peak - floor)
                         proposal = (normalized >= mask_threshold).float() * target_envelope
-                        # Earlier bit codes are already committed, so never
-                        # withdraw a region that a previous scale edited.
-                        target_mask = torch.maximum(target_mask, proposal)
+                        if proposal.any():
+                            target_mask = (torch.maximum(target_mask, proposal)
+                                           if target_mask_update == 'union' else proposal)
 
+            target_shape = vae_schedule[-1]
+            source_codes = vae.quantizer.lfq.indices_to_codes(source_code, label_type='bit_label')
+            source_up = F.interpolate(source_codes, size=target_shape, mode=vae.quantizer.z_interplote_up)
             if keep_source_scale:
-                merged = source_code
+                sampled = source_code
+                edited_up = source_up
             else:
                 spatial_cond = null_cond.float().unsqueeze(1).lerp(
-                    edit_cond.float().unsqueeze(1), mask.unsqueeze(-1).float()
+                    edit_cond.float().unsqueeze(1), target_queries.unsqueeze(-1).float()
                 )
                 logits = model.get_logits(edited_hidden, spatial_cond).div(temperature).reshape(1, height * width, -1, 2)
                 sampled = sample_with_top_k_top_p_also_inplace_modifying_logits_(
@@ -371,21 +424,49 @@ def edit_image(model, vae, image: torch.Tensor, source_object_mask: torch.Tensor
                 sampled = sampled.unsqueeze(1)
                 if sampled.shape != source_code.shape:
                     raise ValueError(f'Sampled bits {sampled.shape} do not match source bits {source_code.shape}')
-                merged = torch.where(code_mask.reshape(1, 1, *source_code.shape[2:4], 1).bool(), sampled, source_code)
-            merged_bits.append(merged)
-
-            source_codes = vae.quantizer.lfq.indices_to_codes(source_code, label_type='bit_label')
-            merged_codes = vae.quantizer.lfq.indices_to_codes(merged, label_type='bit_label')
-            target_shape = vae_schedule[-1]
-            source_up = F.interpolate(source_codes, size=target_shape, mode=vae.quantizer.z_interplote_up)
-            edited_up = F.interpolate(merged_codes, size=target_shape, mode=vae.quantizer.z_interplote_up)
+                if composition == 'residual':
+                    sampled_codes = vae.quantizer.lfq.indices_to_codes(sampled, label_type='bit_label')
+                    sampled_up = F.interpolate(sampled_codes, size=target_shape,
+                                               mode=vae.quantizer.z_interplote_up)
+                    gate = F.interpolate(write_region, size=target_shape[-2:], mode='area')
+                    gate = gate.unsqueeze(2).to(source_up.dtype)
+                    edited_up = source_up + gate * (sampled_up - source_up)
+                else:
+                    code_height, code_width = source_code.shape[2:4]
+                    code_mask = mask_at_scale(write_region, code_height, code_width,
+                                              fully_inside=object_type == 'background')
+                    merged = torch.where(code_mask.reshape(1, 1, code_height, code_width, 1).bool(),
+                                         sampled, source_code)
+                    merged_codes = vae.quantizer.lfq.indices_to_codes(merged, label_type='bit_label')
+                    edited_up = F.interpolate(merged_codes, size=target_shape,
+                                              mode=vae.quantizer.z_interplote_up)
+            sampled_bits.append(sampled)
             source_sum = source_up if source_sum is None else source_sum + source_up
             edited_sum = edited_up if edited_sum is None else edited_sum + edited_up
             if scale_index + 1 < len(scale_schedule):
                 next_shape = vae_schedule[scale_index + 1]
                 source_stage = _next_stage(model, vae, source_sum, next_shape, model.apply_spatial_patchify)
                 edited_stage = _next_stage(model, vae, edited_sum, next_shape, model.apply_spatial_patchify)
-        result = vae.decode(edited_sum.squeeze(-3))
-        return result, merged_bits
+        result = vae.decode(edited_sum.squeeze(-3)).float()
+        # A decoder can alter pixels even when its input latent is source-owned.
+        # Keep the visible source exactly outside a margin around the two object
+        # silhouettes. The feather band lies inside that margin only.
+        final_write_region = torch.maximum(source_edit_mask, target_mask)
+        if composite_margin_pixels:
+            radius = composite_margin_pixels
+            final_write_region = F.max_pool2d(final_write_region, 2 * radius + 1,
+                                              stride=1, padding=radius)
+        canvas = target_envelope if object_type != 'background' else source_edit_mask
+        final_write_region = final_write_region * canvas
+        if pixel_feather_pixels:
+            radius = pixel_feather_pixels
+            alpha = F.avg_pool2d(final_write_region, 2 * radius + 1,
+                                 stride=1, padding=radius) * final_write_region
+        else:
+            alpha = final_write_region
+        image_fp32 = image.float()
+        result = torch.where(final_write_region.bool(),
+                             image_fp32 + alpha * (result - image_fp32), image_fp32)
+        return result, sampled_bits
     finally:
         controller.close()
