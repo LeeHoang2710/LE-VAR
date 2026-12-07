@@ -32,13 +32,13 @@ python scripts/probe_imba_infinity_attention.py --list
    each selected layer. Recompute its attention probabilities against that
    pass's projected T5 keys. Average over all 16 heads and layers 3–26
    (zero-based; configurable). This leaves model output untouched.
-4. Remove special text tokens and align the source and target T5 token IDs.
-   Shared tokens align by ID; changed spans pair in local order, and extra
-   tokens compare against zero. This avoids shifting every following token
-   when the prompts have different lengths. The difference map is the mean
-   absolute difference of the aligned per-token attention maps, normalized
-   by its maximum. This is an Infinity adaptation of MLN's per-word map
-   difference, with explicit alignment in place of MLN's positional padding.
+4. Remove special text tokens, group T5 pieces into words, and discard
+   standalone `▁` whitespace-marker tokens. Filter the released Switti
+   stopwords, then align source and target words. Compare their summed
+   attention. This fixes the raw-position comparison's tendency to pair
+   unrelated T5 pieces after a replacement changes token count. The older
+   comparisons remain available with `--mask-method switti-position` and
+   `--mask-method aligned`.
 5. Mark grid cells above the **80th percentile** of the difference map as
    editable. There is no source-mask union, dilation, or target silhouette
    prediction. The resulting mask covers about 20% of the grid by design
@@ -48,9 +48,11 @@ The 80th percentile is the current Infinity-2B setting. The currently
 released SWITTI MLN preset uses `q=0.63` at 1024 px, so this is intentionally
 not a numerical reproduction of its default configuration.
 
-The source and target attention panels show the summed attention for the
-changed token spans. `attention_maps.npz` stores all per-token maps for later
-inspection; the difference and mask use all aligned non-special tokens.
+The source and target attention panels in `figure.png` show the summed
+attention for changed token spans. The mask now uses aligned T5 **words** by
+default. Open `figure_t5_word.png` to see those word pairs on one shared
+attention grayscale scale; its difference panel uses separate display
+contrast. `attention_maps.npz` stores the raw per-token maps.
 
 For the paper's Figure-5-style view, open `figure5_attention.png` or
 `target_prompt_attention_strip.png` in each case directory. They show **each
@@ -67,9 +69,8 @@ difference uses its own scale, and the red/blue signed panel shows which prompt
 attends more strongly at each location. `changed_phrase_metrics.json` reports
 the raw relative mean absolute difference and cosine similarity. This avoids
 mistaking separately contrast-adjusted maps for an exact comparison. The
-original `Difference D` still averages over all aligned tokens and is the
-quantity used for the 80th-percentile mask; these new diagnostics do not alter
-that mask.
+`Difference D` uses the selected mask method; the changed-phrase diagnostic
+is separate.
 
 ## Run on Vast
 
@@ -78,16 +79,32 @@ these files:
 
 ```bash
 cd /workspace/LE-VAR
-bash scripts/run_imba_mln_masks_1m.sh --case-index 40 --output results/imba_mln_masks_1m
-bash scripts/run_imba_mln_masks_1m.sh --output results/imba_mln_masks_1m
+bash scripts/run_imba_mln_masks_1m.sh --case-index 40 --mask-method t5-word \
+  --output results/imba_t5_word_masks_1m
+bash scripts/run_imba_mln_masks_1m.sh --mask-method t5-word \
+  --output results/imba_t5_word_masks_1m
 ```
 
 The first command runs the cat case as a smoke check. The second runs all ten
 cases, loading Infinity once. For each case the output directory contains
 `figure.png`, original image, source and target attention heatmaps,
 per-token attention panels,
-`difference.png`, binary `mask.png` at 1024 px, `mask_grid.png` at the native
+`figure_t5_word.png`, `difference.png`, binary `mask.png` at 1024 px,
+`mask_grid.png` at the native
 VAR grid, an overlay, raw `attention_maps.npz`, and `metadata.json`.
+
+If the older ten-case run already saved `attention_maps.npz`, you can
+recompute T5-word masks on those maps without CUDA or another model run:
+
+```bash
+python scripts/reprocess_infinity_word_masks.py --input results/imba_mln_masks_1m
+```
+
+This writes separate `figure_t5_word.png`, `mask_t5_word_grid.png`,
+`word_attention_maps.npz`, and `word_mask_metrics.json` files. The metrics
+name changed word pairs and quantify whether their attention maps differ.
+If the maps remain nearly identical after correct alignment, thresholding
+cannot recover the intended target shape.
 
 To render the Figure-5-style strips from an **existing** run, without reloading
 Infinity or using a GPU:
@@ -136,8 +153,8 @@ Figure-6-style 4-by-8 grayscale grids:
 
 - `source_changed_layers.png` and `target_changed_layers.png`: attention to
   the changed T5 token spans, averaged over heads, shown separately per layer.
-- `difference_all_layers.png`: per-layer absolute difference over all aligned
-  non-special tokens, the quantity used by the original aggregate mask.
+- `difference_all_layers.png`: per-layer raw difference with the selected
+  mask method, displayed on one shared grayscale scale.
 - `difference_changed_layers.png`: per-layer absolute difference using only
   changed token spans, to expose contamination from shared prompt words.
 
