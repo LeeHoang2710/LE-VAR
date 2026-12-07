@@ -367,6 +367,8 @@ def main():
             metadata['layer_ablation'] = True
             metadata['same_prompt_control'] = args.same_prompt_control
         (case_dir / 'metadata.json').write_text(json.dumps(metadata, indent=2) + '\n')
+        from scripts.render_attention_figure5 import render_case
+        render_case(case_dir)
         summary.append(metadata)
         print(f'  saved {case_dir / "figure.png"}', flush=True)
     (args.output / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')

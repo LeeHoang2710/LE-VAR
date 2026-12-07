@@ -52,6 +52,15 @@ The source and target attention panels show the summed attention for the
 changed token spans. `attention_maps.npz` stores all per-token maps for later
 inspection; the difference and mask use all aligned non-special tokens.
 
+For the paper's Figure-5-style view, open `figure5_attention.png` or
+`target_prompt_attention_strip.png` in each case directory. They show **each
+target T5 token separately**, with the changed tokens outlined in red. Both
+rows are evaluated on the same source image codes. Thus the target row for
+"sitting dog" shows where that text attends on the *standing dog input*; it
+does not depict a newly generated sitting dog. The per-token grayscale panels
+use spatial p10–p99 contrast for display only, while the `.npz` retains raw
+attention values.
+
 ## Run on Vast
 
 After following [Vast setup](VASTAI_SETUP.md) and pulling the branch with
@@ -69,6 +78,13 @@ cases, loading Infinity once. For each case the output directory contains
 per-token attention panels,
 `difference.png`, binary `mask.png` at 1024 px, `mask_grid.png` at the native
 VAR grid, an overlay, raw `attention_maps.npz`, and `metadata.json`.
+
+To render the Figure-5-style strips from an **existing** run, without reloading
+Infinity or using a GPU:
+
+```bash
+python scripts/render_attention_figure5.py --input results/imba_mln_layer_ablation
+```
 
 You can test a different layer interval with `--layer-start` and `--layer-end`
 (exclusive), and a different mask quantile with `--quantile`. This probe needs
