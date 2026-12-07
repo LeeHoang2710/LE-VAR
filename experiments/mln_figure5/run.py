@@ -18,14 +18,15 @@ SOURCE_SHA256 = 'c4a4c872fd704df781592bca884d1154cb23a788296fe33f0f3e322a67d5adf
 UPSTREAM_COMMIT = '3824c2121f20ddf68ce0292f2f53a09872bc0a06'
 
 
-def preflight(image_path):
+def preflight(image_path, expected_sha256=None):
     if not (UPSTREAM / 'methods/mln.py').is_file():
         raise RuntimeError('MLN submodule missing: git submodule update --init third_party/mln')
     if not image_path.is_file():
         raise FileNotFoundError(image_path)
     digest = hashlib.sha256(image_path.read_bytes()).hexdigest()
-    if image_path == SOURCE_IMAGE and digest != SOURCE_SHA256:
-        raise ValueError(f'Figure 5 source image checksum mismatch: {digest}')
+    expected = expected_sha256 or (SOURCE_SHA256 if image_path == SOURCE_IMAGE else None)
+    if expected is not None and digest != expected:
+        raise ValueError(f'Source image checksum mismatch for {image_path}: {digest}')
     upstream_commit = subprocess.check_output(
         ['git', '-C', str(UPSTREAM), 'rev-parse', 'HEAD'], text=True).strip()
     if upstream_commit != UPSTREAM_COMMIT:
@@ -83,7 +84,7 @@ def render(image, target_maps, source_maps, difference, mask, source_labels,
     canvas.save(output)
 
 
-def run(args):
+def run(args, editor=None):
     if sys.platform == 'darwin':
         raise RuntimeError('Official MLN requires CUDA; run this experiment on a Linux CUDA GPU.')
     try:
@@ -99,7 +100,7 @@ def run(args):
     from methods.mln import MLN
     from methods.switti_backbone import STOPWORDS
 
-    info = preflight(args.input)
+    info = preflight(args.input, getattr(args, 'expected_sha256', None))
     bgr = cv2.imread(str(args.input), cv2.IMREAD_COLOR)
     if bgr is None:
         raise ValueError(f'Cannot read {args.input}')
@@ -111,7 +112,8 @@ def run(args):
     rgb = cv2.cvtColor(cv2.resize(bgr, (args.resolution, args.resolution),
                                    interpolation=interp), cv2.COLOR_BGR2RGB)
     image = torch.from_numpy(rgb).float().permute(2, 0, 1)[None] / 127.5 - 1
-    editor = MLN(args.resolution)
+    if editor is None:
+        editor = MLN(args.resolution)
     switti = editor.s
     c_target = switti.encode_prompt(args.target, args.source)
     c_source = switti.encode_prompt(args.source, args.target)

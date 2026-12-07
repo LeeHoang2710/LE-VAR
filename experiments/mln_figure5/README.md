@@ -49,6 +49,29 @@ figure; `D` and `M` are the exact official mask calculation. The resulting
 mask is a **candidate edit region** on the source image, not a generated
 dragon silhouette.
 
+## Ten more PIE-Bench examples
+
+`more_10.json` contains ten additional public PIE-Bench pairs from the
+`5_change_attribute_pose_40` and `1_change_object_80` subsets of
+[`PIE_Bench_pp`](https://huggingface.co/datasets/UB-CVML-Group/PIE_Bench_pp)
+(CC BY-SA 4.0). Each entry records its original dataset ID, image SHA-256,
+source prompt, and target prompt. Only the dataset's square-bracket edit
+annotations were removed from target prompts. The runner validates every
+image and loads the official Switti model once for the whole batch.
+
+On Vast, after switching to this branch and completing the setup above:
+
+```bash
+python experiments/mln_figure5/run_batch.py --check
+python experiments/mln_figure5/run_batch.py --output results/mln_more_10
+```
+
+Each case gets its own `figure5.png`, `mask_grid.png`, `attention_maps.npz`, and
+`metadata.json` under `results/mln_more_10/<PIE-Bench ID>/`. The masks show
+where source and target prompt attention differs on the **same original
+image**; they do not show a synthesized target pose or target object. The
+official MLN code uses `q=0.80` at 512 px and `q=0.63` at 1024 px.
+
 ## Local check
 
 `--check` verifies the pinned code and the exact source image without models.
