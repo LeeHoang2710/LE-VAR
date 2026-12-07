@@ -61,6 +61,11 @@ saved raw maps when that happens.
 To run the **same ten PIE-Bench pairs** used in the official MLN comparison
 on Infinity-2B at 1024 px (with the requested 80th-percentile mask):
 
+Run this in the Infinity/LE-VAR Python environment. If you previously ran
+`source .venv-mln-switti/bin/activate`, first run `deactivate`; that focused
+environment does not contain Infinity's dependencies. If `pytz` is missing
+even in your Infinity environment, install it with `python -m pip install pytz`.
+
 ```bash
 python scripts/probe_imba_infinity_attention.py \
   --pie-manifest experiments/mln_figure5/more_10.json --list
