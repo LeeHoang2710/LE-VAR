@@ -1,0 +1,10 @@
+transformers==4.46.3
+huggingface_hub<1
+safetensors
+timm==1.0.30
+einops
+numpy
+opencv-python-headless
+Pillow
+sentencepiece
+protobuf

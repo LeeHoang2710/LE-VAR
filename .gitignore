@@ -46,6 +46,10 @@ checkpoints
 ref.py
 wandb
 .DS_Store
+.venv-mln-switti/
+!experiments/mln_figure5/requirements-switti.txt
+!experiments/mln_figure5/data/
+!experiments/mln_figure5/data/pie_000000000087.jpg
 !datasets/
 !datasets/final_dataset_IMBA/
 !datasets/final_dataset_IMBA/**
