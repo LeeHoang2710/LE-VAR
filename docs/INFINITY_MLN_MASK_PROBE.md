@@ -83,8 +83,13 @@ To render the Figure-5-style strips from an **existing** run, without reloading
 Infinity or using a GPU:
 
 ```bash
-python scripts/render_attention_figure5.py --input results/imba_mln_layer_ablation
+python scripts/render_attention_figure5.py --input results
 ```
+
+The renderer searches recursively, so it works with either
+`results/imba_mln_masks_1m` or `results/imba_mln_layer_ablation` if those runs
+are present. If it finds no `attention_maps.npz`, the probe has not saved raw
+attention maps under `results`; check the `--output` path used for that run.
 
 You can test a different layer interval with `--layer-start` and `--layer-end`
 (exclusive), and a different mask quantile with `--quantile`. This probe needs

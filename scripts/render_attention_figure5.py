@@ -1,7 +1,7 @@
 """Render MLN Figure-5-style per-token attention rows from an existing probe run.
 
 No CUDA or model weights are needed. Example:
-    python scripts/render_attention_figure5.py --input results/imba_mln_layer_ablation
+    python scripts/render_attention_figure5.py --input results
 """
 
 import argparse
@@ -107,13 +107,16 @@ def render_case(case_dir: Path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--input', type=Path, required=True,
-                        help='A case directory or a parent containing case directories')
+    parser.add_argument('--input', type=Path, default=Path('results'),
+                        help='A case directory or any parent of saved cases (default: results)')
     args = parser.parse_args()
     cases = ([args.input] if (args.input / 'attention_maps.npz').is_file()
-             else sorted(path.parent for path in args.input.glob('*/attention_maps.npz')))
+             else sorted(path.parent for path in args.input.rglob('attention_maps.npz'))
+             if args.input.is_dir() else [])
     if not cases:
-        parser.error(f'No attention_maps.npz found under {args.input}')
+        parser.error(f'No attention_maps.npz found under {args.input}. '
+                     'Check the probe --output directory, or run '
+                     'bash scripts/run_imba_mln_masks_1m.sh --case-index 0 first.')
     for case in cases:
         print(f'Saved {render_case(case)}')
 
