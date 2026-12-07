@@ -32,13 +32,14 @@ python scripts/probe_imba_infinity_attention.py --list
    each selected layer. Recompute its attention probabilities against that
    pass's projected T5 keys. Average over all 16 heads and layers 3–26
    (zero-based; configurable). This leaves model output untouched.
-4. Remove special text tokens. The default `switti-position` mode selects
-   source T5 word pieces using an adaptation of the released Switti stopword
-   list. It compares **the same text positions** in both prompt passes and
-   uses zero for missing target positions, as `MLN.edit_mask` does. The
-   absolute per-token differences are divided by their global maximum,
-   averaged, then max-normalized. The older T5-ID alignment remains available
-   with `--mask-method aligned` for a controlled comparison.
+4. Remove special text tokens. The default `t5-word` mode joins T5 subword
+   pieces into words and drops standalone `▁` whitespace-marker tokens. It
+   removes the released Switti stopwords, aligns corresponding source and
+   target words, and compares their summed attention. The absolute per-word
+   differences are divided by their global maximum, averaged, then
+   max-normalized. `--mask-method switti-position` retains the literal
+   source-position comparison, and `--mask-method aligned` retains the older
+   T5-ID comparison for controlled ablations.
 5. Mark grid cells above the **80th percentile** of the difference map as
    editable. There is no source-mask union, dilation, or target silhouette
    prediction. The resulting mask covers about 20% of the grid by design
@@ -48,15 +49,17 @@ The 80th percentile is the current Infinity-2B setting. The currently
 released SWITTI MLN preset uses `q=0.63` at 1024 px, so this is intentionally
 not a numerical reproduction of its default configuration.
 
-`figure_switti_style.png` is the closest Infinity analogue of the user's
-Switti examples: source and target rows use one grayscale scale and show only
-the source-selected token positions used for `D` and `M`. Infinity uses T5
-rather than Switti's CLIP encoders, so tokens and attention values cannot
-match exactly. The source bit labels are replayed for both passes; the target
-row does not depict the generated target object. In multiword edits, position
-matching can pair different words after an insertion, as it does in the
-released Switti implementation. Inspect `figure5_attention.png` and the
-saved raw maps when that happens.
+`figure_switti_style.png` shows the word pairs used for `D` and `M`. Source
+and target attention rows use one grayscale scale; `D` has its own p99.5
+display contrast, while the saved difference and mask retain raw values.
+The previous literal position comparison was dominated by T5's standalone
+`▁` tokens and could pair unrelated words after a replacement changed the
+number of T5 pieces. Word grouping fixes that **comparison error**. Infinity
+uses T5 rather than Switti's CLIP encoders, so tokens and attention values
+still cannot match exactly. The source bit labels are replayed for both
+passes; the target row does not depict a generated target object. A better
+comparison can still yield a poor mask if Infinity's cross attention does not
+respond spatially to the changed words.
 
 To run the **same ten PIE-Bench pairs** used in the official MLN comparison
 on Infinity-2B at 1024 px (with the requested 80th-percentile mask):
@@ -77,8 +80,25 @@ bash scripts/run_imba_mln_masks_1m.sh \
 Each case saves `figure_switti_style.png`, `figure5_attention.png`, raw
 `attention_maps.npz`, and `mask_grid.png`. PIE-Bench source masks are not
 bundled, so `--layer-ablation` is unavailable for that manifest. To compare
-the previous alignment, run the same command with `--mask-method aligned`
-and a different output directory.
+the literal Switti position rule, run the same command with
+`--mask-method switti-position` and a different output directory.
+
+If you already ran the older probe, reprocess its saved raw maps **without
+loading Infinity or CUDA**:
+
+```bash
+python scripts/reprocess_infinity_word_masks.py \
+  --input results/pie_infinity_switti_masks_1m
+```
+
+This leaves the old outputs intact and writes `figure_t5_word.png`,
+`mask_t5_word_grid.png`, `word_attention_maps.npz`, and
+`word_mask_metrics.json` per case. The metrics name the changed word pairs
+and report absolute/relative attention difference and cosine similarity.
+A clear word pairing with
+nearly identical source and target maps indicates a model-attention limit,
+not a token-alignment bug; thresholding still selects roughly 20% of cells
+but cannot turn an uninformative map into a precise target mask.
 
 The source and target attention panels in `figure.png` show the summed
 attention for changed token spans. `attention_maps.npz` stores all per-token

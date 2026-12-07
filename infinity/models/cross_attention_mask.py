@@ -16,6 +16,7 @@ import torch.nn.functional as F
 
 from infinity.models.basic import CrossAttnBlock
 from infinity.models.levar import _next_stage, _project_text
+from infinity.models.t5_word_alignment import content_word_spans, aligned_word_pairs
 
 
 # The released Switti code filters these CLIP whole-word tokens before its
@@ -68,6 +69,50 @@ def switti_position_difference(source_maps, target_maps, source_tokens, quantile
         delta = per_token.mean(dim=0)
     mask = (delta > torch.quantile(delta.flatten(), quantile)).float()
     return delta, mask, selected, src, tgt
+
+
+def t5_word_difference(source_maps, target_maps, source_tokens, target_tokens,
+                       quantile=0.80, normalize=True):
+    """Compare corresponding content words after joining T5 subword pieces.
+
+    This is an Infinity-specific correction for T5 tokenization. It drops
+    standalone whitespace-marker tokens, then pairs words by sequence rather
+    than raw token position. It retains Switti's absolute-difference,
+    mean-over-words, max-normalize, and quantile-mask arithmetic.
+    """
+    if not 0 < quantile < 1:
+        raise ValueError('quantile must lie in (0, 1)')
+    if (source_maps.shape[0] != len(source_tokens) or
+            target_maps.shape[0] != len(target_tokens) or
+            source_maps.shape[1:] != target_maps.shape[1:]):
+        raise ValueError('Attention maps and T5 tokens are inconsistent')
+    source_spans = content_word_spans(source_tokens)
+    target_spans = content_word_spans(target_tokens)
+    if not source_spans or not target_spans:
+        raise ValueError('No content words remain after T5 word grouping')
+    source_words = [word for word, _ in source_spans]
+    target_words = [word for word, _ in target_spans]
+    pairs, changed = aligned_word_pairs(source_words, target_words)
+    if not changed:
+        raise ValueError('Source and target content words are identical')
+    src_word_maps = [source_maps[list(indices)].sum(0) for _, indices in source_spans]
+    tgt_word_maps = [target_maps[list(indices)].sum(0) for _, indices in target_spans]
+    zero = torch.zeros_like(src_word_maps[0])
+    src = torch.stack([src_word_maps[i] if i is not None else zero for i, _ in pairs])
+    tgt = torch.stack([tgt_word_maps[j] if j is not None else zero for _, j in pairs])
+    per_word = (src - tgt).abs()
+    peak = per_word.max()
+    if peak <= 0:
+        delta = torch.zeros_like(zero)
+    elif normalize:
+        delta = (per_word / peak).mean(0)
+        delta = delta / delta.max().clamp(min=1e-12)
+    else:
+        delta = per_word.mean(0)
+    mask = (delta > torch.quantile(delta.flatten(), quantile)).float()
+    source_labels = [source_words[i] if i is not None else '∅' for i, _ in pairs]
+    target_labels = [target_words[j] if j is not None else '∅' for _, j in pairs]
+    return delta, mask, src, tgt, source_labels, target_labels, changed
 
 
 def aligned_token_pairs(source_ids, target_ids):

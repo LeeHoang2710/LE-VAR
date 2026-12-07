@@ -161,13 +161,13 @@ def save_layer_grid(layer_maps, title, output):
 
 def save_layer_ablation(case_dir, source_layers, target_layers, source_ids, target_ids,
                         source_mask, quantile, repeat_layers=None,
-                        mask_method='switti-position', source_tokens=None):
+                        mask_method='t5-word', source_tokens=None, target_tokens=None):
     """Save every block and assess localization against the source mask only."""
     import numpy as np
     import torch
     import torch.nn.functional as F
     from infinity.models.cross_attention_mask import (aligned_token_pairs, difference_map,
-        switti_position_difference)
+        switti_position_difference, t5_word_difference)
 
     if source_layers.shape[0] != 32 or target_layers.shape[0] != 32:
         raise ValueError('Infinity-2B layer ablation expects 32 blocks')
@@ -187,7 +187,11 @@ def save_layer_ablation(case_dir, source_layers, target_layers, source_ids, targ
     target_changed_maps = target_layers[:, target_changed].sum(dim=1)
     all_differences, changed_differences = [], []
     for layer in range(32):
-        if mask_method == 'switti-position':
+        if mask_method == 't5-word':
+            all_differences.append(t5_word_difference(
+                source_layers[layer], target_layers[layer], source_tokens,
+                target_tokens, quantile, normalize=False)[0])
+        elif mask_method == 'switti-position':
             all_differences.append(switti_position_difference(
                 source_layers[layer], target_layers[layer], source_tokens,
                 quantile, normalize=False)[0])
@@ -259,9 +263,9 @@ def main():
     parser.add_argument('--vae-path', type=Path, default=ROOT / 'weights/infinity_vae_d32reg.pth')
     parser.add_argument('--t5-path', type=Path, default=ROOT / 'weights/flan-t5-xl')
     parser.add_argument('--quantile', type=float, default=0.80)
-    parser.add_argument('--mask-method', choices=('switti-position', 'aligned'),
-                        default='switti-position',
-                        help='Switti source-position comparison or earlier T5 ID alignment')
+    parser.add_argument('--mask-method', choices=('t5-word', 'switti-position', 'aligned'),
+                        default='t5-word',
+                        help='T5 word alignment (default), raw Switti positions, or T5 ID alignment')
     parser.add_argument('--layer-start', type=int, default=3, help='First included zero-based layer')
     parser.add_argument('--layer-end', type=int, default=27, help='Exclusive layer end')
     parser.add_argument('--query-chunk', type=int, default=256)
@@ -294,7 +298,7 @@ def main():
     import torch
     from PIL import Image
     from infinity.models.cross_attention_mask import (difference_mask,
-        source_conditioned_attention, switti_position_difference)
+        source_conditioned_attention, switti_position_difference, t5_word_difference)
     from infinity.models.levar import _cover_crop
     from infinity.utils.dynamic_resolution import dynamic_resolution_h_w
     from scripts.edit_imba import MODEL_CONFIGS
@@ -374,15 +378,27 @@ def main():
         tgt_ids = [tgt_ids_all[i] for i in tgt_keep]
         source_tokens = tokenizer.convert_ids_to_tokens(src_ids)
         target_tokens = tokenizer.convert_ids_to_tokens(tgt_ids)
-        if args.mask_method == 'switti-position':
+        word_changed = None
+        if args.mask_method == 't5-word':
+            (delta, mask, selected_source, selected_target,
+             source_labels, target_labels, word_changed) = t5_word_difference(
+                src_maps, tgt_maps, source_tokens, target_tokens, args.quantile)
+            selected_positions = None
+            _, _, changed = difference_mask(src_maps, tgt_maps, src_ids, tgt_ids,
+                                            args.quantile)
+        elif args.mask_method == 'switti-position':
             delta, mask, selected_positions, selected_source, selected_target = (
                 switti_position_difference(src_maps, tgt_maps, source_tokens, args.quantile))
+            source_labels = [source_tokens[i] for i in selected_positions]
+            target_labels = [target_tokens[i] if i < len(target_tokens) else '?'
+                             for i in selected_positions]
             _, _, changed = difference_mask(src_maps, tgt_maps, src_ids, tgt_ids,
                                             args.quantile)
         else:
             delta, mask, changed = difference_mask(src_maps, tgt_maps, src_ids, tgt_ids,
                                                    args.quantile)
             selected_positions = selected_source = selected_target = None
+            source_labels = target_labels = None
         source_changed = sorted({i for i, _ in changed if i is not None})
         target_changed = sorted({j for _, j in changed if j is not None})
         src_view = src_maps[source_changed].sum(0) if source_changed else torch.zeros_like(delta)
@@ -398,7 +414,7 @@ def main():
             source_mask = torch.from_numpy((np.asarray(mask_image) > 0).copy())[None, None]
             save_layer_ablation(case_dir, src_layers, tgt_layers, src_ids, tgt_ids,
                                 source_mask, args.quantile, repeat_result,
-                                args.mask_method, source_tokens)
+                                args.mask_method, source_tokens, target_tokens)
         source_image.save(case_dir / 'original.png')
         a, b, d, m, overlay = save_figure(source_image, src_view, tgt_view, delta, mask,
                                            source_prompt, target_prompt, args.quantile,
@@ -409,17 +425,15 @@ def main():
         Image.fromarray((mask.numpy() * 255).astype(np.uint8), 'L').save(case_dir / 'mask_grid.png')
         np.savez_compressed(case_dir / 'attention_maps.npz', source=src_maps.numpy(),
                             target=tgt_maps.numpy(), difference=delta.numpy(), mask=mask.numpy())
-        if args.mask_method == 'switti-position':
+        if args.mask_method in ('t5-word', 'switti-position'):
             from experiments.mln_figure5.run import render as render_switti
-            selected_target_labels = [target_tokens[i] if i < len(target_tokens) else '?'
-                                      for i in selected_positions]
             render_switti(source_image, selected_target.numpy(), selected_source.numpy(),
                           delta.numpy(), mask.numpy(),
-                          [source_tokens[i] for i in selected_positions],
-                          selected_target_labels, source_prompt, target_prompt,
+                          source_labels, target_labels, source_prompt, target_prompt,
                           case_dir / 'figure_switti_style.png',
-                          caption='Infinity T5 adaptation of Switti mask; shared grayscale scale',
-                          image_label='PIE-Bench source' if pie else 'IMBA source')
+                          caption=f'Infinity {args.mask_method}; attention shared scale; D display p99.5',
+                          image_label='PIE-Bench source' if pie else 'IMBA source',
+                          difference_white=max(float(np.quantile(delta.numpy(), 0.995)), 1e-12))
         save_token_maps(src_maps, source_tokens, case_dir / 'source_tokens.png')
         save_token_maps(tgt_maps, target_tokens, case_dir / 'target_tokens.png')
         metadata = dict(index=index, image=str(image_path), source_prompt=source_prompt,
@@ -430,6 +444,8 @@ def main():
                         quantile=args.quantile, layers=[args.layer_start, args.layer_end],
                         mask_method=args.mask_method, dataset='PIE-Bench' if pie else 'IMBA',
                         source_selected_positions=selected_positions,
+                        source_word_labels=source_labels, target_word_labels=target_labels,
+                        changed_word_pairs=word_changed,
                         source_tokens=source_tokens, target_tokens=target_tokens,
                         changed_token_pairs=changed, selected_fraction=float(mask.mean()))
         if args.layer_ablation:

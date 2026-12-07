@@ -45,7 +45,7 @@ def _gray(values, tile, white):
 def render(image, target_maps, source_maps, difference, mask, source_labels,
            target_labels, source_prompt, target_prompt, output,
            caption='Official MLN / Switti mask; both attention rows use one grayscale scale',
-           image_label='PIE-Bench source'):
+           image_label='PIE-Bench source', difference_white=1.0):
     import numpy as np
     from PIL import Image, ImageDraw, ImageFont
     tile, original_width, header, row_height = 150, 240, 110, 190
@@ -77,7 +77,7 @@ def render(image, target_maps, source_maps, difference, mask, source_labels,
             canvas.paste(_gray(values, tile, common_white), (x, y + 48))
     x = original_width + columns * tile
     draw.text((x + 4, header), 'Difference D', fill='black', font=font)
-    canvas.paste(_gray(difference, tile, 1.0), (x, header + 48))
+    canvas.paste(_gray(difference, tile, difference_white), (x, header + 48))
     x += tile
     draw.text((x + 4, header), 'Mask M', fill='black', font=font)
     canvas.paste(_gray(mask, tile, 1.0), (x, header + 48))
