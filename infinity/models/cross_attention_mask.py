@@ -157,7 +157,7 @@ def difference_map(source_maps, target_maps, source_ids, target_ids, *, changed_
     return torch.stack(differences).mean(dim=0), changed
 
 
-def difference_mask(source_maps, target_maps, source_ids, target_ids, quantile=0.65):
+def difference_mask(source_maps, target_maps, source_ids, target_ids, quantile=0.80):
     """MLN-style absolute per-token map difference, normalized and thresholded."""
     if not 0 < quantile < 1:
         raise ValueError('quantile must lie in (0, 1)')

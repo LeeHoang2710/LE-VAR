@@ -39,12 +39,12 @@ python scripts/probe_imba_infinity_attention.py --list
    absolute difference of the aligned per-token attention maps, normalized
    by its maximum. This is an Infinity adaptation of MLN's per-word map
    difference, with explicit alignment in place of MLN's positional padding.
-5. Mark grid cells above the **65th percentile** of the difference map as
+5. Mark grid cells above the **80th percentile** of the difference map as
    editable. There is no source-mask union, dilation, or target silhouette
-   prediction. The resulting mask covers about 35% of the grid by design
+   prediction. The resulting mask covers about 20% of the grid by design
    whenever the difference is nonzero.
 
-The 65th percentile is the requested Infinity-2B setting. The currently
+The 80th percentile is the current Infinity-2B setting. The currently
 released SWITTI MLN preset uses `q=0.63` at 1024 px, so this is intentionally
 not a numerical reproduction of its default configuration.
 
@@ -68,7 +68,7 @@ attends more strongly at each location. `changed_phrase_metrics.json` reports
 the raw relative mean absolute difference and cosine similarity. This avoids
 mistaking separately contrast-adjusted maps for an exact comparison. The
 original `Difference D` still averages over all aligned tokens and is the
-quantity used for the 65th-percentile mask; these new diagnostics do not alter
+quantity used for the 80th-percentile mask; these new diagnostics do not alter
 that mask.
 
 ## Run on Vast
@@ -95,6 +95,17 @@ Infinity or using a GPU:
 ```bash
 python scripts/render_attention_figure5.py --input results
 ```
+
+To apply the new 80th-percentile threshold to already saved difference maps
+without rerunning Infinity, use:
+
+```bash
+python scripts/render_attention_figure5.py --input results --quantile 0.80
+```
+
+This creates `mask_grid_q080.png`, `mask_q080.png`, and
+`figure5_attention_q080.png` per case. It leaves the original saved mask and
+`.npz` unchanged. New probe runs use 0.80 by default.
 
 The renderer searches recursively, so it works with either
 `results/imba_mln_masks_1m` or `results/imba_mln_layer_ablation` if those runs
@@ -134,7 +145,7 @@ Every grid uses one shared grayscale scale across its 32 panels. Brightness
 can therefore be compared **within a grid**, unlike the independently scaled
 panels in `figure.png`. `layer_attention_maps.npz` contains all raw per-layer
 maps. `layer_metrics.csv` reports mean difference inside and outside the
-source object and precision at the requested 65th-percentile selection. The
+source object and precision at the requested 80th-percentile selection. The
 source IMBA mask is used **only for these diagnostics**; it does not influence
 attention or mask generation. For a changed pose, agreement with the source
 mask is informative but is not a target-mask accuracy measurement.

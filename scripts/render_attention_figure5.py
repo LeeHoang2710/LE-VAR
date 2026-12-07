@@ -116,7 +116,7 @@ def _changed_phrase_diagnostic(case_dir, source, source_maps, target_maps,
     canvas.save(case_dir / 'changed_phrase_difference.png')
 
 
-def render_case(case_dir: Path):
+def render_case(case_dir: Path, quantile=None):
     """Save source and target strips and one Figure-5-style overview."""
     import numpy as np
     from PIL import Image, ImageDraw
@@ -128,6 +128,16 @@ def render_case(case_dir: Path):
         difference = arrays['difference']
         mask = arrays['mask']
     source = Image.open(case_dir / 'original.png').convert('RGB')
+    suffix = ''
+    if quantile is not None:
+        if not 0 < quantile < 1:
+            raise ValueError('quantile must lie in (0, 1)')
+        mask = (difference > np.quantile(difference.flatten(), quantile)).astype(np.float32)
+        suffix = f'_q{quantile:.2f}'.replace('.', '')
+        Image.fromarray((mask * 255).astype(np.uint8), 'L').save(
+            case_dir / f'mask_grid{suffix}.png')
+        Image.fromarray((mask * 255).astype(np.uint8), 'L').resize(
+            source.size, Image.Resampling.NEAREST).save(case_dir / f'mask{suffix}.png')
     source_tokens = metadata['source_tokens']
     target_tokens = metadata['target_tokens']
     changed = metadata['changed_token_pairs']
@@ -162,13 +172,14 @@ def render_case(case_dir: Path):
               fill='black', font=font)
     dx = left + tokens_width + 8
     draw.text((dx, header - 20), 'Difference D', fill='black', font=font)
-    draw.text((dx + tile + 6, header - 20), 'Mask M', fill='black', font=font)
+    mask_label = f'Mask M (q={quantile:g})' if quantile is not None else 'Mask M'
+    draw.text((dx + tile + 6, header - 20), mask_label, fill='black', font=font)
     canvas.paste(_display_map(difference, tile).convert('RGB'), (dx, header + label_height))
     canvas.paste(_display_map(mask, tile, binary=True).convert('RGB'),
                  (dx + tile + 6, header + label_height))
     draw.text((8, height - 24), 'Red border = changed T5 token. Brightness is for display; raw maps are in attention_maps.npz.',
               fill='black', font=font)
-    output = case_dir / 'figure5_attention.png'
+    output = case_dir / f'figure5_attention{suffix}.png'
     canvas.save(output)
     return output
 
@@ -177,6 +188,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--input', type=Path, default=Path('results'),
                         help='A case directory or any parent of saved cases (default: results)')
+    parser.add_argument('--quantile', type=float,
+                        help='Rethreshold saved difference maps and write separately named mask/figure files')
     args = parser.parse_args()
     cases = ([args.input] if (args.input / 'attention_maps.npz').is_file()
              else sorted(path.parent for path in args.input.rglob('attention_maps.npz'))
@@ -185,8 +198,10 @@ def main():
         parser.error(f'No attention_maps.npz found under {args.input}. '
                      'Check the probe --output directory, or run '
                      'bash scripts/run_imba_mln_masks_1m.sh --case-index 0 first.')
+    if args.quantile is not None and not 0 < args.quantile < 1:
+        parser.error('--quantile must lie in (0, 1)')
     for case in cases:
-        print(f'Saved {render_case(case)}')
+        print(f'Saved {render_case(case, args.quantile)}')
 
 
 if __name__ == '__main__':

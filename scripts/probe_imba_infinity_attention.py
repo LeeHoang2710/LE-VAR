@@ -231,7 +231,7 @@ def main():
     parser.add_argument('--model-path', type=Path, default=ROOT / 'weights/infinity_2b_reg.pth')
     parser.add_argument('--vae-path', type=Path, default=ROOT / 'weights/infinity_vae_d32reg.pth')
     parser.add_argument('--t5-path', type=Path, default=ROOT / 'weights/flan-t5-xl')
-    parser.add_argument('--quantile', type=float, default=0.65)
+    parser.add_argument('--quantile', type=float, default=0.80)
     parser.add_argument('--layer-start', type=int, default=3, help='First included zero-based layer')
     parser.add_argument('--layer-end', type=int, default=27, help='Exclusive layer end')
     parser.add_argument('--query-chunk', type=int, default=256)
