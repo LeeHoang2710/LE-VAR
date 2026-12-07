@@ -28,6 +28,7 @@ wandb
 *.jpg
 *.png
 *.json
+!scripts/imba_mln_mask_cases.json
 *.csv
 *.tar.gz
 *.bin

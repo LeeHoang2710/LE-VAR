@@ -1,0 +1,85 @@
+# Infinity-2B cross-attention mask probe
+
+This experiment adapts [MLN's cross-attention-difference mask](https://arxiv.org/abs/2604.14591)
+and its [released SWITTI implementation](https://github.com/AmirMaEl/MLN/blob/main/methods/mln.py) to the local
+Infinity-2B backbone. It **only measures masks**; it does not edit the images
+or replace LE-VAR's current mask logic.
+
+## Cases and captions
+
+The [ten-case manifest](../scripts/imba_mln_mask_cases.json) lists IMBA record
+indices and manually written source captions. Each selected record has
+`object="foreground"` and `retain_object=true`. The target prompt comes from
+IMBA's `data.json`. The source captions preserve the target prompt's format and
+describe the observed source pose or state. They are human judgments, not
+ground-truth captions.
+
+Inspect them without loading weights:
+
+```bash
+python scripts/probe_imba_infinity_attention.py --list
+```
+
+## Method
+
+1. Load the 1M Infinity-2B model and 1024 px source image. Encode the image
+   once into its VAE bit labels at every scale.
+2. Replay **the same source bit labels** twice through all VAR scales, once
+   with the manually written source caption and once with the IMBA target
+   prompt. No edited bits are sampled. Each pass has its own cleared visual
+   self-attention cache.
+3. At the last grid, capture the actual cross-attention query supplied to
+   each selected layer. Recompute its attention probabilities against that
+   pass's projected T5 keys. Average over all 16 heads and layers 3–26
+   (zero-based; configurable). This leaves model output untouched.
+4. Remove special text tokens and align the source and target T5 token IDs.
+   Shared tokens align by ID; changed spans pair in local order, and extra
+   tokens compare against zero. This avoids shifting every following token
+   when the prompts have different lengths. The difference map is the mean
+   absolute difference of the aligned per-token attention maps, normalized
+   by its maximum. This is an Infinity adaptation of MLN's per-word map
+   difference, with explicit alignment in place of MLN's positional padding.
+5. Mark grid cells above the **65th percentile** of the difference map as
+   editable. There is no source-mask union, dilation, or target silhouette
+   prediction. The resulting mask covers about 35% of the grid by design
+   whenever the difference is nonzero.
+
+The 65th percentile is the requested Infinity-2B setting. The currently
+released SWITTI MLN preset uses `q=0.63` at 1024 px, so this is intentionally
+not a numerical reproduction of its default configuration.
+
+The source and target attention panels show the summed attention for the
+changed token spans. `attention_maps.npz` stores all per-token maps for later
+inspection; the difference and mask use all aligned non-special tokens.
+
+## Run on Vast
+
+After following [Vast setup](VASTAI_SETUP.md) and pulling the branch with
+these files:
+
+```bash
+cd /workspace/LE-VAR
+bash scripts/run_imba_mln_masks_1m.sh --case-index 40 --output results/imba_mln_masks_1m
+bash scripts/run_imba_mln_masks_1m.sh --output results/imba_mln_masks_1m
+```
+
+The first command runs the cat case as a smoke check. The second runs all ten
+cases, loading Infinity once. For each case the output directory contains
+`figure.png`, original image, source and target attention heatmaps,
+per-token attention panels,
+`difference.png`, binary `mask.png` at 1024 px, `mask_grid.png` at the native
+VAR grid, an overlay, raw `attention_maps.npz`, and `metadata.json`.
+
+You can test a different layer interval with `--layer-start` and `--layer-end`
+(exclusive), and a different mask quantile with `--quantile`. This probe needs
+a CUDA GPU and the local Infinity-2B, VAE, and T5 weights. It cannot execute
+the model pass on a Mac without CUDA.
+
+## Interpreting the result
+
+The attention difference indicates where a prompt change affects the model's
+text-to-image attention on the **source image's grid**. It is a candidate edit
+region, not a precise target-object mask. A moving or jumping subject can
+occupy cells outside this mask. Inspect the overlay before using it to gate
+editing. Do not treat selected area or overlap with the source mask as a
+quality score for the eventual edit.

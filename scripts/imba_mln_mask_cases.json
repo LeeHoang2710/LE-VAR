@@ -1,0 +1,12 @@
+[
+  {"index": 0, "source_prompt": "A photo of a standing dog."},
+  {"index": 8, "source_prompt": "A bird looking left."},
+  {"index": 12, "source_prompt": "A photo of a closed box."},
+  {"index": 17, "source_prompt": "A photo of a sitting cat."},
+  {"index": 29, "source_prompt": "A person with arms at their sides."},
+  {"index": 35, "source_prompt": "A giraffe with a long neck."},
+  {"index": 40, "source_prompt": "A photo of a sitting cat."},
+  {"index": 47, "source_prompt": "A standing flamingo."},
+  {"index": 61, "source_prompt": "A trotting horse."},
+  {"index": 84, "source_prompt": "A walking bear."}
+]

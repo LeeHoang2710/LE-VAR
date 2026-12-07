@@ -82,6 +82,12 @@ Case 38 asks to replace apples with oranges. The PNG contains the original image
 
 ## Step 7 — Compare masks and run more cases
 
+For the separate MLN-style **cross-attention mask-only experiment** on ten
+foreground `retain_object=true` IMBA records, see
+[Infinity-2B cross-attention mask probe](INFINITY_MLN_MASK_PROBE.md). It saves
+source and target attention maps, their difference, and a 65th-percentile mask;
+it does not run the LE-VAR editor.
+
 ```bash
 bash scripts/run_imba_1m.sh --index 38 --no-mask-refinement --output results/imba_038_fixed.png
 bash scripts/run_imba_1m.sh --index 38 --target-mask-envelope 0.40 --output results/imba_038_wide.png
