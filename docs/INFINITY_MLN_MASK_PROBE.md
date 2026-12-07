@@ -61,6 +61,16 @@ does not depict a newly generated sitting dog. The per-token grayscale panels
 use spatial p10–p99 contrast for display only, while the `.npz` retains raw
 attention values.
 
+`changed_phrase_difference.png` compares just the changed token spans. The
+source and target phrase maps use a **shared** grayscale scale; the absolute
+difference uses its own scale, and the red/blue signed panel shows which prompt
+attends more strongly at each location. `changed_phrase_metrics.json` reports
+the raw relative mean absolute difference and cosine similarity. This avoids
+mistaking separately contrast-adjusted maps for an exact comparison. The
+original `Difference D` still averages over all aligned tokens and is the
+quantity used for the 65th-percentile mask; these new diagnostics do not alter
+that mask.
+
 ## Run on Vast
 
 After following [Vast setup](VASTAI_SETUP.md) and pulling the branch with

@@ -50,6 +50,72 @@ def _token_row(maps, tokens, changed, tile, label_height):
     return canvas
 
 
+def _changed_phrase_diagnostic(case_dir, source, source_maps, target_maps,
+                               source_tokens, target_tokens, changed):
+    """Compare raw attention for the replaced phrase without shared tokens."""
+    import numpy as np
+    from PIL import Image, ImageDraw
+
+    source_indices = sorted({i for i, _ in changed if i is not None})
+    target_indices = sorted({j for _, j in changed if j is not None})
+    shape = source_maps.shape[-2:]
+    source_phrase = (source_maps[source_indices].mean(axis=0) if source_indices
+                     else np.zeros(shape, dtype=np.float32))
+    target_phrase = (target_maps[target_indices].mean(axis=0) if target_indices
+                     else np.zeros(shape, dtype=np.float32))
+    absolute = np.abs(target_phrase - source_phrase)
+    signed = target_phrase - source_phrase
+    shared_white = max(float(np.quantile(np.stack([source_phrase, target_phrase]), 0.99)),
+                       1e-12)
+    difference_white = max(float(np.quantile(absolute, 0.99)), 1e-12)
+    baseline = max(float(np.mean((source_phrase + target_phrase) / 2)), 1e-12)
+    cosine = float(np.sum(source_phrase * target_phrase) /
+                   max(float(np.linalg.norm(source_phrase) * np.linalg.norm(target_phrase)),
+                       1e-12))
+    metrics = {
+        'source_changed_tokens': [source_tokens[i] for i in source_indices],
+        'target_changed_tokens': [target_tokens[j] for j in target_indices],
+        'mean_absolute_difference': float(absolute.mean()),
+        'relative_mean_absolute_difference': float(absolute.mean() / baseline),
+        'cosine_similarity': cosine,
+        'source_target_shared_white': shared_white,
+        'absolute_difference_white': difference_white,
+        'note': 'Changed-token phrase means on the same source image; no target image was generated.',
+    }
+    (case_dir / 'changed_phrase_metrics.json').write_text(json.dumps(metrics, indent=2) + '\n')
+
+    tile, top, footer = 220, 83, 47
+    canvas = Image.new('RGB', (5 * tile, top + tile + footer), 'white')
+    draw = ImageDraw.Draw(canvas)
+    font = _font(15)
+    draw.text((8, 5), 'Changed phrase only | source and target attention share one brightness scale',
+              fill='black', font=font)
+    draw.text((8, 28), f'Source: {" ".join(metrics["source_changed_tokens"])}   '
+              f'Target: {" ".join(metrics["target_changed_tokens"])}',
+              fill='black', font=font)
+    draw.text((8, 52), f'Relative mean absolute difference: '
+              f'{metrics["relative_mean_absolute_difference"]:.4f}   '
+              f'cosine similarity: {cosine:.4f}', fill='black', font=font)
+    labels = ['Original', 'Source phrase', 'Target phrase', '|Target - Source|',
+              'Signed: brighter = target']
+    panels = [source.resize((tile, tile), Image.Resampling.LANCZOS),
+              _display_map(source_phrase / shared_white, tile, binary=True).convert('RGB'),
+              _display_map(target_phrase / shared_white, tile, binary=True).convert('RGB'),
+              _display_map(absolute / difference_white, tile, binary=True).convert('RGB')]
+    signed_rgb = np.zeros((*shape, 3), dtype=np.uint8)
+    signed_rgb[..., 0] = (np.clip(signed / difference_white, 0, 1) * 255).astype(np.uint8)
+    signed_rgb[..., 2] = (np.clip(-signed / difference_white, 0, 1) * 255).astype(np.uint8)
+    panels.append(Image.fromarray(signed_rgb, 'RGB').resize((tile, tile), Image.Resampling.NEAREST))
+    for index, (label, panel) in enumerate(zip(labels, panels)):
+        x = index * tile
+        draw.text((x + 5, top - 23), label, fill='black', font=font)
+        canvas.paste(panel, (x, top))
+    draw.text((8, top + tile + 8),
+              'Red = more target attention; blue = more source attention. Difference has its own scale.',
+              fill='black', font=font)
+    canvas.save(case_dir / 'changed_phrase_difference.png')
+
+
 def render_case(case_dir: Path):
     """Save source and target strips and one Figure-5-style overview."""
     import numpy as np
@@ -72,6 +138,8 @@ def render_case(case_dir: Path):
     target_row = _token_row(target_maps, target_tokens, target_changed, tile, label_height)
     source_row.save(case_dir / 'source_prompt_attention_strip.png')
     target_row.save(case_dir / 'target_prompt_attention_strip.png')
+    _changed_phrase_diagnostic(case_dir, source, source_maps, target_maps,
+                               source_tokens, target_tokens, changed)
 
     row_height = tile + label_height
     tokens_width = max(source_row.width, target_row.width)
