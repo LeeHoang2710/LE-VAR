@@ -75,6 +75,45 @@ You can test a different layer interval with `--layer-start` and `--layer-end`
 a CUDA GPU and the local Infinity-2B, VAE, and T5 weights. It cannot execute
 the model pass on a Mac without CUDA.
 
+## Inspect every Infinity block, as in MLN Figure 6
+
+Run one case first, then the ten-case batch:
+
+```bash
+bash scripts/run_imba_mln_masks_1m.sh --case-index 0 --layer-ablation --same-prompt-control \
+  --output results/imba_mln_layer_ablation
+bash scripts/run_imba_mln_masks_1m.sh --layer-ablation \
+  --output results/imba_mln_layer_ablation
+```
+
+`--layer-ablation` records all **32** Infinity-2B cross-attention blocks. It
+also produces the normal aggregate figure using `--layer-start 3 --layer-end
+27` by default; this range is only a comparison with the SWITTI paper, not a
+claim that those Infinity blocks are best. Each case additionally saves four
+Figure-6-style 4-by-8 grayscale grids:
+
+- `source_changed_layers.png` and `target_changed_layers.png`: attention to
+  the changed T5 token spans, averaged over heads, shown separately per layer.
+- `difference_all_layers.png`: per-layer absolute difference over all aligned
+  non-special tokens, the quantity used by the original aggregate mask.
+- `difference_changed_layers.png`: per-layer absolute difference using only
+  changed token spans, to expose contamination from shared prompt words.
+
+Every grid uses one shared grayscale scale across its 32 panels. Brightness
+can therefore be compared **within a grid**, unlike the independently scaled
+panels in `figure.png`. `layer_attention_maps.npz` contains all raw per-layer
+maps. `layer_metrics.csv` reports mean difference inside and outside the
+source object and precision at the requested 65th-percentile selection. The
+source IMBA mask is used **only for these diagnostics**; it does not influence
+attention or mask generation. For a changed pose, agreement with the source
+mask is informative but is not a target-mask accuracy measurement.
+
+`--same-prompt-control` adds a third pass with the source caption and writes
+`same_prompt_control_layers.png` plus per-layer mean absolute differences. If
+this control is appreciable relative to the source–target differences, the
+probe itself is unstable. The control costs an additional full model replay,
+so the second command omits it for the ten-case batch.
+
 ## Interpreting the result
 
 The attention difference indicates where a prompt change affects the model's

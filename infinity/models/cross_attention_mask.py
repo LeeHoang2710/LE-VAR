@@ -47,8 +47,9 @@ class AttentionCollector:
         self.query_chunk = query_chunk
         self.sum = None
         self.count = 0
+        self.layer_maps = {}
 
-    def _observe(self, module, args):
+    def _observe(self, layer_index, module, args):
         query, ca_kv = args
         compact, offsets, _ = ca_kv
         if query.shape[0] != 1 or query.shape[1] != self.height * self.width:
@@ -65,11 +66,14 @@ class AttentionCollector:
             per_token.append(scores.softmax(dim=-1).mean(dim=0).transpose(0, 1).cpu())
         maps = torch.cat(per_token, dim=1).reshape(compact.shape[0], self.height, self.width)
         self.sum = maps if self.sum is None else self.sum + maps
+        self.layer_maps[layer_index] = maps
         self.count += 1
 
     @contextmanager
     def hooks(self):
-        handles = [self.blocks[i].ca.register_forward_pre_hook(self._observe) for i in self.layers]
+        handles = [self.blocks[i].ca.register_forward_pre_hook(
+            lambda module, args, layer=i: self._observe(layer, module, args)
+        ) for i in self.layers]
         try:
             yield
         finally:
@@ -81,10 +85,16 @@ class AttentionCollector:
             raise RuntimeError(f'Collected {self.count} layers; expected {len(self.layers)}')
         return self.sum / self.count
 
+    def per_layer(self):
+        if self.count != len(self.layers) or set(self.layer_maps) != set(self.layers):
+            raise RuntimeError('Per-layer attention capture is incomplete')
+        return torch.stack([self.layer_maps[i] for i in self.layers])
+
 
 @torch.inference_mode()
 def source_conditioned_attention(model, vae, source_bits, text_condition,
-                                 scale_schedule, layers, query_chunk=256):
+                                 scale_schedule, layers, query_chunk=256,
+                                 return_layers=False):
     """Teacher-force all source scales; return text-token maps on the last grid."""
     if model.training or vae.training:
         raise ValueError('Model and VAE must be in eval mode')
@@ -117,7 +127,7 @@ def source_conditioned_attention(model, vae, source_bits, text_condition,
     finally:
         for block in model.unregistered_blocks:
             block.sa.kv_caching(False)
-    return collector.result()
+    return collector.per_layer() if return_layers else collector.result()
 
 
 @contextmanager
@@ -125,15 +135,13 @@ def _nullcontext():
     yield
 
 
-def difference_mask(source_maps, target_maps, source_ids, target_ids, quantile=0.65):
-    """MLN-style absolute per-token map difference, normalized and thresholded.
+def difference_map(source_maps, target_maps, source_ids, target_ids, *, changed_only=False):
+    """Unnormalized per-token absolute difference for one layer or layer average.
 
     Shared tokens align by T5 ID. Local substitutions align in order; insertions
     and deletions compare against zero. This avoids shifting every later token
     when the two captions have different token counts.
     """
-    if not 0 < quantile < 1:
-        raise ValueError('quantile must lie in (0, 1)')
     if source_maps.shape[0] != len(source_ids) or target_maps.shape[0] != len(target_ids):
         raise ValueError('Attention map count must equal non-special token count')
     if source_maps.shape[1:] != target_maps.shape[1:]:
@@ -141,10 +149,19 @@ def difference_mask(source_maps, target_maps, source_ids, target_ids, quantile=0
     pairs, changed = aligned_token_pairs(source_ids, target_ids)
     if not changed:
         raise ValueError('Source and target prompts tokenize identically')
+    if changed_only:
+        pairs = changed
     zero = torch.zeros_like(source_maps[0])
     differences = [((source_maps[i] if i is not None else zero) -
                     (target_maps[j] if j is not None else zero)).abs() for i, j in pairs]
-    delta = torch.stack(differences).mean(dim=0)
+    return torch.stack(differences).mean(dim=0), changed
+
+
+def difference_mask(source_maps, target_maps, source_ids, target_ids, quantile=0.65):
+    """MLN-style absolute per-token map difference, normalized and thresholded."""
+    if not 0 < quantile < 1:
+        raise ValueError('quantile must lie in (0, 1)')
+    delta, changed = difference_map(source_maps, target_maps, source_ids, target_ids)
     peak = delta.max()
     if peak <= 0:
         return delta, torch.zeros_like(delta), changed
