@@ -164,3 +164,19 @@ region, not a precise target-object mask. A moving or jumping subject can
 occupy cells outside this mask. Inspect the overlay before using it to gate
 editing. Do not treat selected area or overlap with the source mask as a
 quality score for the eventual edit.
+
+For foreground cases where the raw mask scatters across the background, compare
+it with a source-guided edit-region candidate using the supplied IMBA source
+mask. This is a CPU-only postprocess of saved attention maps:
+
+```bash
+python scripts/render_source_guided_masks.py --input results --quantile 0.80 --margin 0.05
+```
+
+Each case gets `guided_comparison_q080_m005.png`, `guided_mask_q080_m005.png`,
+and `guided_metrics_q080_m005.json`. The candidate includes the full original
+object and only admits high-difference cells within a dilated envelope around
+it. This removes distant background speckles, but it is an **edit region**, not
+the new pose's predicted silhouette. A large move beyond the envelope still
+needs a larger canvas or a separate target-shape proposal. The original raw
+attention mask and probe outputs stay unchanged.
