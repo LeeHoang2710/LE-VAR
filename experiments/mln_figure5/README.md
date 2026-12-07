@@ -28,7 +28,8 @@ paper's pair, not the row's benchmark edit.
 From the LE-VAR checkout:
 
 ```bash
-git switch mln-switti-reproduction
+git fetch origin mln-switti-reproduction
+git switch --track origin/mln-switti-reproduction
 git submodule update --init third_party/mln
 python experiments/mln_figure5/run.py --check
 bash experiments/mln_figure5/setup_switti.sh
