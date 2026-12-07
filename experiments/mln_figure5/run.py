@@ -43,7 +43,9 @@ def _gray(values, tile, white):
 
 
 def render(image, target_maps, source_maps, difference, mask, source_labels,
-           target_labels, source_prompt, target_prompt, output):
+           target_labels, source_prompt, target_prompt, output,
+           caption='Official MLN / Switti mask; both attention rows use one grayscale scale',
+           image_label='PIE-Bench source'):
     import numpy as np
     from PIL import Image, ImageDraw, ImageFont
     tile, original_width, header, row_height = 150, 240, 110, 190
@@ -58,10 +60,9 @@ def render(image, target_maps, source_maps, difference, mask, source_labels,
         font = ImageFont.load_default()
     draw.text((8, 6), f'Source: {source_prompt}', fill='black', font=font)
     draw.text((8, 34), f'Target: {target_prompt}', fill='black', font=font)
-    draw.text((8, 62), 'Official MLN / Switti mask; both attention rows use one grayscale scale',
-              fill='black', font=font)
+    draw.text((8, 62), caption, fill='black', font=font)
     canvas.paste(image.resize((220, 220), Image.Resampling.LANCZOS), (8, header + 45))
-    draw.text((8, header + 18), 'PIE-Bench source', fill='black', font=font)
+    draw.text((8, header + 18), image_label, fill='black', font=font)
     common_white = max(float(np.quantile(np.concatenate(
         [source_maps.ravel(), target_maps.ravel()]), 0.995)), 1e-12)
     for row, (maps, labels, name) in enumerate([

@@ -38,6 +38,23 @@ def selected_cases(dataset, manifest, requested):
     return chosen
 
 
+def selected_pie_cases(manifest, requested):
+    import hashlib
+    cases = json.loads(manifest.read_text())
+    if len(cases) != 10 or len({case['id'] for case in cases}) != 10:
+        raise ValueError('PIE manifest must contain ten distinct records')
+    chosen = []
+    for case in cases:
+        image = (manifest.parent / case['image']).resolve()
+        if not image.is_file() or hashlib.sha256(image.read_bytes()).hexdigest() != case['sha256']:
+            raise ValueError(f'PIE image missing or checksum mismatch: {image}')
+        if requested is None or int(case['id']) in requested:
+            chosen.append((case['id'], case['source'], case['target'], image))
+    if requested is not None and len(chosen) != len(set(requested)):
+        raise ValueError('Requested PIE case ID is absent from the manifest')
+    return chosen
+
+
 def normalized_image(values, size, *, nearest=False, normalize=True):
     import numpy as np
     from PIL import Image
@@ -143,12 +160,14 @@ def save_layer_grid(layer_maps, title, output):
 
 
 def save_layer_ablation(case_dir, source_layers, target_layers, source_ids, target_ids,
-                        source_mask, quantile, repeat_layers=None):
+                        source_mask, quantile, repeat_layers=None,
+                        mask_method='switti-position', source_tokens=None):
     """Save every block and assess localization against the source mask only."""
     import numpy as np
     import torch
     import torch.nn.functional as F
-    from infinity.models.cross_attention_mask import aligned_token_pairs, difference_map
+    from infinity.models.cross_attention_mask import (aligned_token_pairs, difference_map,
+        switti_position_difference)
 
     if source_layers.shape[0] != 32 or target_layers.shape[0] != 32:
         raise ValueError('Infinity-2B layer ablation expects 32 blocks')
@@ -168,8 +187,13 @@ def save_layer_ablation(case_dir, source_layers, target_layers, source_ids, targ
     target_changed_maps = target_layers[:, target_changed].sum(dim=1)
     all_differences, changed_differences = [], []
     for layer in range(32):
-        all_differences.append(difference_map(source_layers[layer], target_layers[layer],
-                                              source_ids, target_ids)[0])
+        if mask_method == 'switti-position':
+            all_differences.append(switti_position_difference(
+                source_layers[layer], target_layers[layer], source_tokens,
+                quantile, normalize=False)[0])
+        else:
+            all_differences.append(difference_map(source_layers[layer], target_layers[layer],
+                                                  source_ids, target_ids)[0])
         changed_differences.append(difference_map(source_layers[layer], target_layers[layer],
                                                   source_ids, target_ids, changed_only=True)[0])
     all_differences = torch.stack(all_differences)
@@ -177,7 +201,8 @@ def save_layer_ablation(case_dir, source_layers, target_layers, source_ids, targ
     for name, maps, title in [
         ('source_changed_layers.png', source_changed_maps, 'Source prompt: changed-token attention'),
         ('target_changed_layers.png', target_changed_maps, 'Target prompt: changed-token attention'),
-        ('difference_all_layers.png', all_differences, 'Absolute difference: all aligned tokens'),
+        ('difference_all_layers.png', all_differences,
+         f'Absolute difference: {mask_method} mask method'),
         ('difference_changed_layers.png', changed_differences,
          'Absolute difference: changed tokens only'),
     ]:
@@ -226,12 +251,17 @@ def main():
     parser.add_argument('--dataset', type=Path, default=ROOT / 'datasets/final_dataset_IMBA')
     parser.add_argument('--manifest', type=Path, default=ROOT / 'scripts/imba_mln_mask_cases.json')
     parser.add_argument('--case-index', type=int, action='append', help='Repeat to select a subset of the ten cases')
+    parser.add_argument('--pie-manifest', type=Path,
+                        help='Run ten PIE-Bench image/prompt pairs instead of the IMBA manifest')
     parser.add_argument('--list', action='store_true', help='Print selected cases without CUDA or model weights')
     parser.add_argument('--output', type=Path, default=ROOT / 'results/imba_mln_masks_1m')
     parser.add_argument('--model-path', type=Path, default=ROOT / 'weights/infinity_2b_reg.pth')
     parser.add_argument('--vae-path', type=Path, default=ROOT / 'weights/infinity_vae_d32reg.pth')
     parser.add_argument('--t5-path', type=Path, default=ROOT / 'weights/flan-t5-xl')
     parser.add_argument('--quantile', type=float, default=0.80)
+    parser.add_argument('--mask-method', choices=('switti-position', 'aligned'),
+                        default='switti-position',
+                        help='Switti source-position comparison or earlier T5 ID alignment')
     parser.add_argument('--layer-start', type=int, default=3, help='First included zero-based layer')
     parser.add_argument('--layer-end', type=int, default=27, help='Exclusive layer end')
     parser.add_argument('--query-chunk', type=int, default=256)
@@ -240,10 +270,17 @@ def main():
     parser.add_argument('--same-prompt-control', action='store_true',
                         help='With --layer-ablation, replay the source prompt twice as a control')
     args = parser.parse_args()
-    cases = selected_cases(args.dataset, args.manifest, args.case_index)
+    pie = args.pie_manifest is not None
+    cases = (selected_pie_cases(args.pie_manifest, args.case_index) if pie else
+             selected_cases(args.dataset, args.manifest, args.case_index))
     if args.list:
-        for index, source_prompt, record in cases:
-            print(f'{index:3d} {record["img_name"]}: {source_prompt} -> {record["target_text"]}')
+        for case in cases:
+            if pie:
+                index, source_prompt, target_prompt, image_path = case
+                print(f'{index} {image_path.name}: {source_prompt} -> {target_prompt}')
+            else:
+                index, source_prompt, record = case
+                print(f'{index:3d} {record["img_name"]}: {source_prompt} -> {record["target_text"]}')
         return
     if not 0 < args.quantile < 1 or args.query_chunk < 1:
         parser.error('--quantile must be in (0,1) and --query-chunk must be positive')
@@ -251,10 +288,13 @@ def main():
         parser.error('Layer interval must be within [0,32] and nonempty')
     if args.same_prompt_control and not args.layer_ablation:
         parser.error('--same-prompt-control requires --layer-ablation')
+    if pie and args.layer_ablation:
+        parser.error('--layer-ablation needs IMBA source masks; omit it for PIE cases')
     import numpy as np
     import torch
     from PIL import Image
-    from infinity.models.cross_attention_mask import difference_mask, source_conditioned_attention
+    from infinity.models.cross_attention_mask import (difference_mask,
+        source_conditioned_attention, switti_position_difference)
     from infinity.models.levar import _cover_crop
     from infinity.utils.dynamic_resolution import dynamic_resolution_h_w
     from scripts.edit_imba import MODEL_CONFIGS
@@ -285,10 +325,15 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     summary = []
     special_ids = set(tokenizer.all_special_ids)
-    for index, source_prompt, record in cases:
-        target_prompt = record['target_text']
+    for case in cases:
+        if pie:
+            index, source_prompt, target_prompt, image_path = case
+            record = None
+        else:
+            index, source_prompt, record = case
+            target_prompt = record['target_text']
+            image_path = args.dataset / 'images' / record['img_name']
         print(f'[{index}] {source_prompt} -> {target_prompt}', flush=True)
-        image_path = args.dataset / 'images' / record['img_name']
         source_image = _cover_crop(Image.open(image_path).convert('RGB'), image_height,
                                   image_width, is_mask=False)
         image = (torch.from_numpy(np.asarray(source_image).copy()).permute(2, 0, 1)
@@ -327,13 +372,23 @@ def main():
                 repeat_result = repeat_result[:, src_keep]
         src_ids = [src_ids_all[i] for i in src_keep]
         tgt_ids = [tgt_ids_all[i] for i in tgt_keep]
-        delta, mask, changed = difference_mask(src_maps, tgt_maps, src_ids, tgt_ids,
-                                               args.quantile)
+        source_tokens = tokenizer.convert_ids_to_tokens(src_ids)
+        target_tokens = tokenizer.convert_ids_to_tokens(tgt_ids)
+        if args.mask_method == 'switti-position':
+            delta, mask, selected_positions, selected_source, selected_target = (
+                switti_position_difference(src_maps, tgt_maps, source_tokens, args.quantile))
+            _, _, changed = difference_mask(src_maps, tgt_maps, src_ids, tgt_ids,
+                                            args.quantile)
+        else:
+            delta, mask, changed = difference_mask(src_maps, tgt_maps, src_ids, tgt_ids,
+                                                   args.quantile)
+            selected_positions = selected_source = selected_target = None
         source_changed = sorted({i for i, _ in changed if i is not None})
         target_changed = sorted({j for _, j in changed if j is not None})
         src_view = src_maps[source_changed].sum(0) if source_changed else torch.zeros_like(delta)
         tgt_view = tgt_maps[target_changed].sum(0) if target_changed else torch.zeros_like(delta)
-        case_dir = args.output / f'{index:03d}_{image_path.stem}'
+        case_dir = args.output / (f'{index}_{image_path.stem}' if pie else
+                                  f'{index:03d}_{image_path.stem}')
         case_dir.mkdir(parents=True, exist_ok=True)
         if args.layer_ablation:
             mask_stem = record.get('alter_mask') or image_path.stem
@@ -342,7 +397,8 @@ def main():
                                      image_width, is_mask=True)
             source_mask = torch.from_numpy((np.asarray(mask_image) > 0).copy())[None, None]
             save_layer_ablation(case_dir, src_layers, tgt_layers, src_ids, tgt_ids,
-                                source_mask, args.quantile, repeat_result)
+                                source_mask, args.quantile, repeat_result,
+                                args.mask_method, source_tokens)
         source_image.save(case_dir / 'original.png')
         a, b, d, m, overlay = save_figure(source_image, src_view, tgt_view, delta, mask,
                                            source_prompt, target_prompt, args.quantile,
@@ -353,14 +409,27 @@ def main():
         Image.fromarray((mask.numpy() * 255).astype(np.uint8), 'L').save(case_dir / 'mask_grid.png')
         np.savez_compressed(case_dir / 'attention_maps.npz', source=src_maps.numpy(),
                             target=tgt_maps.numpy(), difference=delta.numpy(), mask=mask.numpy())
-        source_tokens = tokenizer.convert_ids_to_tokens(src_ids)
-        target_tokens = tokenizer.convert_ids_to_tokens(tgt_ids)
+        if args.mask_method == 'switti-position':
+            from experiments.mln_figure5.run import render as render_switti
+            selected_target_labels = [target_tokens[i] if i < len(target_tokens) else '?'
+                                      for i in selected_positions]
+            render_switti(source_image, selected_target.numpy(), selected_source.numpy(),
+                          delta.numpy(), mask.numpy(),
+                          [source_tokens[i] for i in selected_positions],
+                          selected_target_labels, source_prompt, target_prompt,
+                          case_dir / 'figure_switti_style.png',
+                          caption='Infinity T5 adaptation of Switti mask; shared grayscale scale',
+                          image_label='PIE-Bench source' if pie else 'IMBA source')
         save_token_maps(src_maps, source_tokens, case_dir / 'source_tokens.png')
         save_token_maps(tgt_maps, target_tokens, case_dir / 'target_tokens.png')
         metadata = dict(index=index, image=str(image_path), source_prompt=source_prompt,
-                        target_prompt=target_prompt, object='foreground', retain_object=True,
+                        target_prompt=target_prompt,
+                        object='foreground' if not pie else None,
+                        retain_object=True if not pie else None,
                         resolution=[image_width, image_height], grid=list(mask.shape),
                         quantile=args.quantile, layers=[args.layer_start, args.layer_end],
+                        mask_method=args.mask_method, dataset='PIE-Bench' if pie else 'IMBA',
+                        source_selected_positions=selected_positions,
                         source_tokens=source_tokens, target_tokens=target_tokens,
                         changed_token_pairs=changed, selected_fraction=float(mask.mean()))
         if args.layer_ablation:

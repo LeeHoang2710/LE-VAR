@@ -32,13 +32,13 @@ python scripts/probe_imba_infinity_attention.py --list
    each selected layer. Recompute its attention probabilities against that
    pass's projected T5 keys. Average over all 16 heads and layers 3–26
    (zero-based; configurable). This leaves model output untouched.
-4. Remove special text tokens and align the source and target T5 token IDs.
-   Shared tokens align by ID; changed spans pair in local order, and extra
-   tokens compare against zero. This avoids shifting every following token
-   when the prompts have different lengths. The difference map is the mean
-   absolute difference of the aligned per-token attention maps, normalized
-   by its maximum. This is an Infinity adaptation of MLN's per-word map
-   difference, with explicit alignment in place of MLN's positional padding.
+4. Remove special text tokens. The default `switti-position` mode selects
+   source T5 word pieces using an adaptation of the released Switti stopword
+   list. It compares **the same text positions** in both prompt passes and
+   uses zero for missing target positions, as `MLN.edit_mask` does. The
+   absolute per-token differences are divided by their global maximum,
+   averaged, then max-normalized. The older T5-ID alignment remains available
+   with `--mask-method aligned` for a controlled comparison.
 5. Mark grid cells above the **80th percentile** of the difference map as
    editable. There is no source-mask union, dilation, or target silhouette
    prediction. The resulting mask covers about 20% of the grid by design
@@ -48,9 +48,36 @@ The 80th percentile is the current Infinity-2B setting. The currently
 released SWITTI MLN preset uses `q=0.63` at 1024 px, so this is intentionally
 not a numerical reproduction of its default configuration.
 
-The source and target attention panels show the summed attention for the
-changed token spans. `attention_maps.npz` stores all per-token maps for later
-inspection; the difference and mask use all aligned non-special tokens.
+`figure_switti_style.png` is the closest Infinity analogue of the user's
+Switti examples: source and target rows use one grayscale scale and show only
+the source-selected token positions used for `D` and `M`. Infinity uses T5
+rather than Switti's CLIP encoders, so tokens and attention values cannot
+match exactly. The source bit labels are replayed for both passes; the target
+row does not depict the generated target object. In multiword edits, position
+matching can pair different words after an insertion, as it does in the
+released Switti implementation. Inspect `figure5_attention.png` and the
+saved raw maps when that happens.
+
+To run the **same ten PIE-Bench pairs** used in the official MLN comparison
+on Infinity-2B at 1024 px (with the requested 80th-percentile mask):
+
+```bash
+python scripts/probe_imba_infinity_attention.py \
+  --pie-manifest experiments/mln_figure5/more_10.json --list
+bash scripts/run_imba_mln_masks_1m.sh \
+  --pie-manifest experiments/mln_figure5/more_10.json \
+  --output results/pie_infinity_switti_masks_1m
+```
+
+Each case saves `figure_switti_style.png`, `figure5_attention.png`, raw
+`attention_maps.npz`, and `mask_grid.png`. PIE-Bench source masks are not
+bundled, so `--layer-ablation` is unavailable for that manifest. To compare
+the previous alignment, run the same command with `--mask-method aligned`
+and a different output directory.
+
+The source and target attention panels in `figure.png` show the summed
+attention for changed token spans. `attention_maps.npz` stores all per-token
+maps; the difference and mask use the selected method above.
 
 For the paper's Figure-5-style view, open `figure5_attention.png` or
 `target_prompt_attention_strip.png` in each case directory. They show **each
@@ -136,8 +163,8 @@ Figure-6-style 4-by-8 grayscale grids:
 
 - `source_changed_layers.png` and `target_changed_layers.png`: attention to
   the changed T5 token spans, averaged over heads, shown separately per layer.
-- `difference_all_layers.png`: per-layer absolute difference over all aligned
-  non-special tokens, the quantity used by the original aggregate mask.
+- `difference_all_layers.png`: per-layer raw difference with the selected mask
+  method, displayed on one shared grayscale scale.
 - `difference_changed_layers.png`: per-layer absolute difference using only
   changed token spans, to expose contamination from shared prompt words.
 
