@@ -259,6 +259,63 @@ def save_layer_ablation(case_dir, source_layers, target_layers, source_ids, targ
     np.savez_compressed(case_dir / 'layer_attention_maps.npz', **arrays)
 
 
+def save_head_ablation(case_dir, source_heads, target_heads, source_ids, target_ids,
+                       source_tokens, target_tokens, quantile, mask_method):
+    """Save each layer's 16 per-head difference maps without choosing a head."""
+    import numpy as np
+    import torch
+    from PIL import Image, ImageDraw, ImageFont
+    from infinity.models.cross_attention_mask import (difference_map,
+        switti_position_difference, t5_word_difference)
+
+    if source_heads.shape[:2] != (32, 16) or target_heads.shape[:2] != (32, 16):
+        raise ValueError('Infinity-2B head ablation expects 32 layers and 16 heads')
+    differences = []
+    for layer in range(32):
+        row = []
+        for head in range(16):
+            src, tgt = source_heads[layer, head], target_heads[layer, head]
+            if mask_method == 't5-word':
+                delta = t5_word_difference(src, tgt, source_tokens, target_tokens,
+                                           quantile, normalize=False)[0]
+            elif mask_method == 'switti-position':
+                delta = switti_position_difference(src, tgt, source_tokens,
+                                                   quantile, normalize=False)[0]
+            else:
+                delta = difference_map(src, tgt, source_ids, target_ids)[0]
+            row.append(delta)
+        differences.append(torch.stack(row))
+    differences = torch.stack(differences).numpy()  # [layer, head, grid_h, grid_w]
+    np.savez_compressed(case_dir / 'head_difference_maps.npz', difference=differences)
+    white = max(float(np.quantile(differences, 0.995)), 1e-12)
+    try:
+        font = ImageFont.truetype('DejaVuSans.ttf', 14)
+    except OSError:
+        font = ImageFont.load_default()
+    tile, label_height, columns = 112, 23, 4
+    for layer in range(32):
+        canvas = Image.new('RGB', (columns * tile, 4 * (tile + label_height) + 28), 'white')
+        draw = ImageDraw.Draw(canvas)
+        draw.text((5, 5), f'Layer {layer:02d} | all heads | shared white={white:.4g}',
+                  fill='black', font=font)
+        for head in range(16):
+            x = (head % columns) * tile
+            y = 28 + (head // columns) * (tile + label_height)
+            values = np.clip(differences[layer, head] / white, 0, 1)
+            panel = Image.fromarray((values * 255).astype(np.uint8), 'L')
+            canvas.paste(panel.resize((tile, tile), Image.Resampling.NEAREST).convert('RGB'),
+                         (x, y + label_height))
+            draw.text((x + 4, y + 2), f'Head {head:02d}', fill='black', font=font)
+        canvas.save(case_dir / f'head_difference_layer_{layer:02d}.png')
+    with (case_dir / 'head_difference_stats.csv').open('w', newline='') as stream:
+        writer = csv.writer(stream)
+        writer.writerow(['layer', 'head', 'mean_difference', 'spatial_std'])
+        for layer in range(32):
+            for head in range(16):
+                values = differences[layer, head]
+                writer.writerow([layer, head, float(values.mean()), float(values.std())])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dataset', type=Path, default=ROOT / 'datasets/final_dataset_IMBA')
@@ -280,6 +337,8 @@ def main():
     parser.add_argument('--query-chunk', type=int, default=256)
     parser.add_argument('--layer-ablation', action='store_true',
                         help='Save Figure-6-style maps and diagnostics for all 32 Infinity layers')
+    parser.add_argument('--head-ablation', action='store_true',
+                        help='With --layer-ablation, save 16 heads separately for each of 32 layers')
     parser.add_argument('--same-prompt-control', action='store_true',
                         help='With --layer-ablation, replay the source prompt twice as a control')
     args = parser.parse_args()
@@ -301,6 +360,8 @@ def main():
         parser.error('Layer interval must be within [0,32] and nonempty')
     if args.same_prompt_control and not args.layer_ablation:
         parser.error('--same-prompt-control requires --layer-ablation')
+    if args.head_ablation and not args.layer_ablation:
+        parser.error('--head-ablation requires --layer-ablation')
     import numpy as np
     import torch
     from PIL import Image
@@ -356,16 +417,22 @@ def main():
             layers = range(32) if args.layer_ablation else range(args.layer_start, args.layer_end)
             src_result = source_conditioned_attention(model, vae, source_bits, src_text,
                                                       schedule, layers, args.query_chunk,
-                                                      return_layers=args.layer_ablation)
+                                                      return_layers=args.layer_ablation,
+                                                      return_heads=args.head_ablation)
             tgt_result = source_conditioned_attention(model, vae, source_bits, tgt_text,
                                                       schedule, layers, args.query_chunk,
-                                                      return_layers=args.layer_ablation)
+                                                      return_layers=args.layer_ablation,
+                                                      return_heads=args.head_ablation)
             repeat_result = (source_conditioned_attention(model, vae, source_bits, src_text,
                                                           schedule, layers, args.query_chunk,
                                                           return_layers=True)
                              if args.same_prompt_control else None)
         if args.layer_ablation:
-            src_layers, tgt_layers = src_result, tgt_result
+            if args.head_ablation:
+                src_layers, src_heads = src_result
+                tgt_layers, tgt_heads = tgt_result
+            else:
+                src_layers, tgt_layers = src_result, tgt_result
             src_maps = src_layers[args.layer_start:args.layer_end].mean(dim=0)
             tgt_maps = tgt_layers[args.layer_start:args.layer_end].mean(dim=0)
         else:
@@ -379,6 +446,8 @@ def main():
         src_maps, tgt_maps = src_maps[src_keep], tgt_maps[tgt_keep]
         if args.layer_ablation:
             src_layers, tgt_layers = src_layers[:, src_keep], tgt_layers[:, tgt_keep]
+            if args.head_ablation:
+                src_heads, tgt_heads = src_heads[:, :, src_keep], tgt_heads[:, :, tgt_keep]
             if repeat_result is not None:
                 repeat_result = repeat_result[:, src_keep]
         src_ids = [src_ids_all[i] for i in src_keep]
@@ -424,6 +493,10 @@ def main():
             save_layer_ablation(case_dir, src_layers, tgt_layers, src_ids, tgt_ids,
                                 source_mask, args.quantile, repeat_result,
                                 args.mask_method, source_tokens, target_tokens)
+            if args.head_ablation:
+                save_head_ablation(case_dir, src_heads, tgt_heads, src_ids, tgt_ids,
+                                   source_tokens, target_tokens, args.quantile,
+                                   args.mask_method)
         source_image.save(case_dir / 'original.png')
         a, b, d, m, overlay = save_figure(source_image, src_view, tgt_view, delta, mask,
                                            source_prompt, target_prompt, args.quantile,
@@ -460,6 +533,7 @@ def main():
         if args.layer_ablation:
             metadata['layer_ablation'] = True
             metadata['same_prompt_control'] = args.same_prompt_control
+            metadata['head_ablation'] = args.head_ablation
         (case_dir / 'metadata.json').write_text(json.dumps(metadata, indent=2) + '\n')
         from scripts.render_attention_figure5 import render_case
         render_case(case_dir)

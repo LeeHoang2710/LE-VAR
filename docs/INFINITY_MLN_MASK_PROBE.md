@@ -100,6 +100,25 @@ twice. PIE-Bench source masks are not bundled, so this run does not create
 foreground-overlap metrics. If individual layers also lack a coherent object
 region, changing the percentile or averaging interval will not create one.
 
+To inspect **both layers and individual heads** in the same run, add
+`--head-ablation`:
+
+```bash
+bash scripts/run_imba_mln_masks_1m.sh \
+  --pie-manifest experiments/mln_figure5/more_10.json \
+  --case-index 121000000003 \
+  --layer-ablation --head-ablation --same-prompt-control \
+  --output results/pie_infinity_layer_head
+```
+
+This saves `head_difference_layer_00.png` through
+`head_difference_layer_31.png`, each showing 16 heads on one grayscale scale
+shared across every layer and head. It also saves the raw
+`head_difference_maps.npz` and `head_difference_stats.csv`. Head selection is
+diagnostic; mean intensity or spatial variance alone does not prove a head
+localizes the target edit. The per-head run uses more CPU memory and disk than
+the layer-only run, so start with one case.
+
 If you already ran the older probe, reprocess its saved raw maps **without
 loading Infinity or CUDA**:
 

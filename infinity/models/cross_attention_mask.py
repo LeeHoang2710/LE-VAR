@@ -133,7 +133,7 @@ def aligned_token_pairs(source_ids, target_ids):
 class AttentionCollector:
     """Read head-averaged attention to each text token at one VAR scale."""
 
-    def __init__(self, model, layers, height, width, query_chunk=256):
+    def __init__(self, model, layers, height, width, query_chunk=256, keep_heads=False):
         self.blocks = [b for b in model.unregistered_blocks if isinstance(b, CrossAttnBlock)]
         if len(self.blocks) != len(model.unregistered_blocks):
             raise ValueError('Expected one CrossAttnBlock per Infinity layer')
@@ -142,9 +142,11 @@ class AttentionCollector:
             raise ValueError('Selected layer range is outside the Infinity transformer')
         self.height, self.width = height, width
         self.query_chunk = query_chunk
+        self.keep_heads = keep_heads
         self.sum = None
         self.count = 0
         self.layer_maps = {}
+        self.head_maps = {}
 
     def _observe(self, layer_index, module, args):
         query, ca_kv = args
@@ -160,8 +162,16 @@ class AttentionCollector:
         per_token = []
         for part in q.split(self.query_chunk, dim=1):
             scores = (part.float() @ k.float()) * module.scale
-            per_token.append(scores.softmax(dim=-1).mean(dim=0).transpose(0, 1).cpu())
-        maps = torch.cat(per_token, dim=1).reshape(compact.shape[0], self.height, self.width)
+            probabilities = scores.softmax(dim=-1)
+            per_token.append((probabilities.permute(0, 2, 1) if self.keep_heads else
+                              probabilities.mean(dim=0).transpose(0, 1)).cpu())
+        if self.keep_heads:
+            head_maps = torch.cat(per_token, dim=2).reshape(
+                heads, compact.shape[0], self.height, self.width)
+            self.head_maps[layer_index] = head_maps
+            maps = head_maps.mean(dim=0)
+        else:
+            maps = torch.cat(per_token, dim=1).reshape(compact.shape[0], self.height, self.width)
         self.sum = maps if self.sum is None else self.sum + maps
         self.layer_maps[layer_index] = maps
         self.count += 1
@@ -187,11 +197,16 @@ class AttentionCollector:
             raise RuntimeError('Per-layer attention capture is incomplete')
         return torch.stack([self.layer_maps[i] for i in self.layers])
 
+    def per_layer_heads(self):
+        if not self.keep_heads or set(self.head_maps) != set(self.layers):
+            raise RuntimeError('Per-head attention capture is incomplete')
+        return torch.stack([self.head_maps[i] for i in self.layers])
+
 
 @torch.inference_mode()
 def source_conditioned_attention(model, vae, source_bits, text_condition,
                                  scale_schedule, layers, query_chunk=256,
-                                 return_layers=False):
+                                 return_layers=False, return_heads=False):
     """Teacher-force all source scales; return text-token maps on the last grid."""
     if model.training or vae.training:
         raise ValueError('Model and VAE must be in eval mode')
@@ -206,7 +221,10 @@ def source_conditioned_attention(model, vae, source_bits, text_condition,
     stage = pooled.unsqueeze(1) + model.pos_start
     summed = None
     _, height, width = scale_schedule[-1]
-    collector = AttentionCollector(model, layers, height, width, query_chunk)
+    if return_heads and not return_layers:
+        raise ValueError('Per-head capture also requires per-layer capture')
+    collector = AttentionCollector(model, layers, height, width, query_chunk,
+                                   keep_heads=return_heads)
     for block in model.unregistered_blocks:
         block.sa.kv_caching(True)
     try:
@@ -224,6 +242,8 @@ def source_conditioned_attention(model, vae, source_bits, text_condition,
     finally:
         for block in model.unregistered_blocks:
             block.sa.kv_caching(False)
+    if return_heads:
+        return collector.per_layer(), collector.per_layer_heads()
     return collector.per_layer() if return_layers else collector.result()
 
 
