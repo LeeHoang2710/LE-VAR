@@ -5,6 +5,7 @@ set -Eeuo pipefail
 repo_url='https://github.com/LeeHoang2710/LE-VAR.git'
 workspace="${LEVAR_WORKSPACE:-/workspace}"
 repo_dir="$workspace/LE-VAR"
+branch="${LEVAR_BRANCH:-test-query}"
 
 if [[ "$(id -u)" -eq 0 ]]; then
   apt=(apt-get)
@@ -36,13 +37,17 @@ PY
 
 mkdir -p "$workspace"
 if [[ ! -d "$repo_dir/.git" ]]; then
-  git clone --branch test-query --single-branch "$repo_url" "$repo_dir"
+  git clone --branch "$branch" --single-branch "$repo_url" "$repo_dir"
 else
-  [[ "$(git -C "$repo_dir" branch --show-current)" == 'test-query' ]] || {
-    echo "$repo_dir exists but is not on test-query" >&2
+  [[ "$(git -C "$repo_dir" branch --show-current)" == "$branch" ]] || {
+    echo "$repo_dir exists but is not on $branch" >&2
     exit 1
   }
-  git -C "$repo_dir" pull --ff-only origin test-query
+  if git -C "$repo_dir" ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+    git -C "$repo_dir" pull --ff-only origin "$branch"
+  else
+    echo "Remote branch $branch not found; using the local checkout without pulling."
+  fi
 fi
 cd "$repo_dir"
 
@@ -82,5 +87,5 @@ assert torch.cuda.is_available()
 print('LE-VAR imports and CUDA are ready')
 PY
 
-echo "Setup complete in $repo_dir"
-echo "Run: cd '$repo_dir' && bash scripts/run_imba_1m.sh --index 38"
+echo "Setup complete in $repo_dir (branch: $branch)"
+echo "Run: cd '$repo_dir' && bash scripts/run_imba_1m.sh --index 38 --mask-mode camp"

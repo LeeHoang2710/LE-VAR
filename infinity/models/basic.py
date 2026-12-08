@@ -498,10 +498,14 @@ class CrossAttnBlock(nn.Module):
 
     def _cross_attention(self, x, ca_kv):
         controller = self.levar_controller
-        if controller is None or controller.mode != 'edit':
+        if controller is None or controller.mode not in ('edit', 'probe'):
             return self.ca(self.ca_norm(x), ca_kv)
         query = self.ca_norm(x)
         controller.observe_text_attention(self, query)
+        if controller.mode == 'probe':
+            # Target-prompt probe on the source prefix: collect attention but
+            # do not apply LE-VAR's null/edit routing.
+            return self.ca(query, ca_kv)
         null_out = self.ca(query, controller.null_ca_kv)
         edit_out = self.ca(query, controller.edit_ca_kv)
         return null_out.lerp(edit_out, controller.query_mask.to(null_out.dtype).unsqueeze(-1))

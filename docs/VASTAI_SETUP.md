@@ -78,7 +78,16 @@ bash scripts/run_imba_1m.sh --index 38
 ls -lh results/imba_1m_r1_038.png
 ```
 
-Case 38 asks to replace apples with oranges. The PNG contains the original image, target prompt, and edited image. The editor always keeps the encoded source $R_1$ at the global first scale. The default uses discrete bit-code merging and a grow-only attention mask, matching the earlier stable method. For `retain_object=true`, it also keeps the first two source scales and applies a fixed 0.6 source-object attention blend. The target mask is an inference heuristic, not a ground-truth shape.
+Case 38 asks to replace apples with oranges. The PNG contains the original image, target prompt, and edited image. The editor always keeps the encoded source $R_1$ at the global first scale. The default mask mechanism is **CAMP** ([CAMP.md](CAMP.md)): a per-scale posterior of the user-mask prior and a target-prompt cross-attention probe on the source prefix. It uses only the source image, the user mask, and the target prompt. For `retain_object=true`, it also keeps the first two source scales and applies a fixed 0.6 source-object attention blend. The target mask is an inference heuristic, not a ground-truth shape. The earlier grow-only mask is available with `--mask-mode legacy`.
+
+```bash
+# Compare CAMP with the earlier grow-only mask
+bash scripts/run_imba_1m.sh --index 38 --mask-mode legacy --output results/legacy_038.png
+
+# Tune CAMP evidence strength / probe scale
+bash scripts/run_imba_1m.sh --index 38 --camp-lambda 1.0
+bash scripts/run_imba_1m.sh --index 38 --camp-probe-scale 2
+```
 
 ## Step 7 — Compare masks and run more cases
 

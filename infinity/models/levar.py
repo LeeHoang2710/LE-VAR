@@ -16,6 +16,9 @@ import torch.nn.functional as F
 from PIL import Image
 
 from infinity.models.basic import CrossAttnBlock
+from infinity.models.camp_mask import (
+    aggregate_attention, area_coverage, area_mask, camp_lambda_at, camp_posterior,
+)
 from infinity.models.infinity import sample_with_top_k_top_p_also_inplace_modifying_logits_
 
 
@@ -143,6 +146,21 @@ class LEVARController:
     def finish_source(self):
         self.source_cache = {sa: (sa.cached_k, sa.cached_v) for sa in self.modules}
 
+    def probe_step(self):
+        """Run a target-prompt probe on the source prefix.
+
+        Self-attention follows the source trajectory; cross-attention uses the
+        target text passed by the caller. The probe collects attention for CAMP
+        but does not modify the edited trajectory.
+        """
+        self.mode = 'probe'
+        self.saliency_maps = []
+        self._swap(self.source_cache)
+
+    def restore_source(self):
+        """Restore the source KV cache after a probe appended its own keys."""
+        self._swap(self.source_cache)
+
     def edit_step(self, query_mask: torch.Tensor, key_mask: torch.Tensor,
                   source_object_key_mask: torch.Tensor,
                   source_preserve_key_mask: torch.Tensor, scale_index: int):
@@ -261,6 +279,9 @@ def edit_image(model, vae, image: torch.Tensor, source_object_mask: torch.Tensor
                target_mask_scale=0.1,
                target_mask_envelope=0.25, mask_refinement=True, mask_threshold=0.45,
                mask_refine_start_scale=3, target_mask_update='union',
+               mask_mode='camp', camp_lambda=2.0, camp_evidence_start_scale=2,
+               camp_evidence_aggregation='mean', camp_prior_floor=0.2,
+               camp_probe_scale=3,
                identity_scales=2, retain_start_scale=2, retain_start_layer=None,
                retain_weight=0.6, retain_mode='hard', match_threshold=0.35,
                match_temperature=0.07, composition='discrete', pixel_composite=False,
@@ -271,6 +292,11 @@ def edit_image(model, vae, image: torch.Tensor, source_object_mask: torch.Tensor
     The image must be in [-1, 1]; source_object_mask marks the original object.
     The optional residual composition path may have no equivalent discrete bit sequence.
     No CFG or learned parameters are introduced. Model and VAE must be in eval mode.
+
+    ``mask_mode='camp'`` (default) builds a per-scale Cross-Attention Mask
+    Posterior from the user edit mask (prior) and a target-prompt
+    cross-attention probe on the source prefix (evidence). ``mask_mode='legacy'``
+    keeps the original grow-only saliency refinement for comparison.
     """
     if not model.t2i or not model.use_bit_label or image.shape[0] != 1 or source_object_mask.shape[0] != 1:
         raise ValueError('LE-VAR currently supports one text-conditioned bitwise image at a time')
@@ -280,6 +306,18 @@ def edit_image(model, vae, image: torch.Tensor, source_object_mask: torch.Tensor
         raise ValueError('mask_threshold must be in (0,1), retain_weight in [0,1]')
     if target_mask_update not in ('replace', 'union'):
         raise ValueError('target_mask_update must be replace or union')
+    if mask_mode not in ('legacy', 'camp'):
+        raise ValueError("mask_mode must be 'legacy' or 'camp'")
+    if camp_lambda < 0 or camp_evidence_start_scale < 0:
+        raise ValueError('camp_lambda and camp_evidence_start_scale must be nonnegative')
+    if camp_evidence_aggregation not in ('mean', 'last'):
+        raise ValueError("camp_evidence_aggregation must be 'mean' or 'last'")
+    if not 0 <= camp_prior_floor < 0.5:
+        raise ValueError('camp_prior_floor must be in [0, 0.5)')
+    if not isinstance(camp_probe_scale, int) or not 0 <= camp_probe_scale < len(scale_schedule):
+        raise ValueError('camp_probe_scale must be a valid scale index')
+    if mask_mode == 'camp' and pixel_composite:
+        raise ValueError('pixel_composite is only supported with mask_mode=legacy')
     if retain_mode not in ('matched', 'hard') or match_temperature <= 0:
         raise ValueError('retain_mode must be matched or hard, and match_temperature must be positive')
     if composition not in ('residual', 'discrete'):
@@ -306,6 +344,9 @@ def edit_image(model, vae, image: torch.Tensor, source_object_mask: torch.Tensor
             raise ValueError('edit_canvas is only used for foreground or object edits')
         edit_canvas = (edit_canvas > 0.5).float()
     source_edit_mask = 1 - source_object_mask if object_type == 'background' else source_object_mask
+    # Source-object retention is a foreground/object mechanism. A background
+    # edit protects the object and writes the background, so disable retain.
+    effective_retain = retain_object and object_type != 'background'
     # The envelope is the edit canvas. Pixel values outside it are restored exactly.
     # A moving object needs room for both its old and new silhouettes.
     target_seed = (source_edit_mask if object_type == 'background'
@@ -332,29 +373,66 @@ def edit_image(model, vae, image: torch.Tensor, source_object_mask: torch.Tensor
     write_mask_history = []
     source_object_history = []
     preserve_key_history = []
+    attention_history = []
     output_bits = []
     rng = torch.Generator(device=image.device)
     if seed is not None:
         rng.manual_seed(seed)
     controller = LEVARController(
-        model, null_kv, edit_kv, retain_object, object_token_indices,
+        model, null_kv, edit_kv, effective_retain, object_token_indices,
         retain_start_scale, retain_start_layer, retain_weight, retain_mode,
         match_threshold, match_temperature,
-        mask_refinement and object_type != 'background',
+        mask_refinement and mask_mode == 'legacy' and object_type != 'background',
     )
     try:
         for scale_index, (_, height, width) in enumerate(scale_schedule):
             source_code = source_bits[scale_index]
             if source_code.shape[0] != 1 or source_code.ndim != 5:
                 raise ValueError('Expected source bit codes shaped [1, 1, H, W, D]')
-            # Target queries describe the new object. The write region also includes
-            # the old object so its vacated location can become background.
-            target_queries = mask_at_scale(target_mask, height, width,
+            if mask_mode == 'camp':
+                # Prior: area coverage of the user edit mask in each cell. This
+                # avoids the max-pool over-coverage that makes a 5% mask fully
+                # editable at coarse scales.
+                prior = area_coverage(source_edit_mask, height, width)
+                canvas = area_coverage(target_envelope, height, width)
+                canvas_bin = (canvas > 0).float()
+                # Evidence: target cross-attention collected at earlier scales
+                # only, so the mask update is causal.
+                evidence = aggregate_attention(
+                    attention_history, height, width, canvas_bin,
+                    camp_evidence_aggregation,
+                )
+                lam = camp_lambda_at(
+                    scale_index, len(scale_schedule), camp_lambda,
+                    camp_evidence_start_scale,
+                    max(camp_evidence_start_scale, camp_probe_scale + 1),
+                )
+                if object_type == 'background':
+                    lam = 0.0  # background edits use the user-mask prior only
+                target_mask_s = camp_posterior(prior, evidence, canvas_bin, lam,
+                                               camp_prior_floor)
+                target_queries = (target_mask_s > 0.5).float()
+                # The write region also includes the old object so its vacated
+                # location can become background.
+                write_mask = (torch.maximum(prior, target_mask_s) > 0.5).float()
+                source_object_at_scale = area_mask(source_object_mask, height, width, 0.5)
+                write_region = None
+                if height * width == 1:
+                    # The global token is always the source code and cannot
+                    # resolve a mask. Keep the SOS key visible, as in the legacy
+                    # mask_at_scale special case.
+                    target_queries = torch.zeros_like(target_queries)
+                    write_mask = torch.zeros_like(write_mask)
+                    source_object_at_scale = torch.zeros_like(source_object_at_scale)
+            else:
+                # Target queries describe the new object. The write region also includes
+                # the old object so its vacated location can become background.
+                target_queries = mask_at_scale(target_mask, height, width,
+                                               fully_inside=object_type == 'background')
+                write_region = torch.maximum(source_edit_mask, target_mask)
+                write_mask = mask_at_scale(write_region, height, width,
                                            fully_inside=object_type == 'background')
-            write_region = torch.maximum(source_edit_mask, target_mask)
-            write_mask = mask_at_scale(write_region, height, width,
-                                       fully_inside=object_type == 'background')
-            source_object_at_scale = mask_at_scale(source_object_mask, height, width)
+                source_object_at_scale = mask_at_scale(source_object_mask, height, width)
             write_mask_history.append(write_mask)
             source_object_history.append(source_object_at_scale)
             # Stable CPAM-style background attention excludes every writable key.
@@ -370,12 +448,36 @@ def edit_image(model, vae, image: torch.Tensor, source_object_mask: torch.Tensor
                                       rope2d_freqs_grid=model.rope2d_freqs_grid, scale_ind=scale_index)
             controller.finish_source()
 
-            keep_source_scale = scale_index == 0 or (retain_object and scale_index < identity_scales)
+            keep_source_scale = scale_index == 0 or (effective_retain and scale_index < identity_scales)
+            if mask_mode == 'camp' and scale_index == camp_probe_scale and object_type != 'background':
+                # Target-prompt probe on the source prefix. Cross-attention
+                # uses the target text everywhere, so the evidence is not
+                # restricted to the current mask. The probe does not modify the
+                # edited trajectory or the source KV cache.
+                controller.probe_step()
+                controller.collect_saliency = True
+                probe_hidden = model.add_lvl_embeding(source_stage.clone(), scale_index, scale_schedule)
+                for block in model.unregistered_blocks:
+                    probe_hidden = block(probe_hidden, edit_ada, edit_kv, None,
+                                         scale_schedule=scale_schedule,
+                                         rope2d_freqs_grid=model.rope2d_freqs_grid,
+                                         scale_ind=scale_index)
+                probe_map = controller.target_saliency(height, width)
+                if probe_map is not None:
+                    attention_history.append(probe_map)
+                controller.restore_source()
+                controller.collect_saliency = False
+
             controller.edit_step(target_queries, key_mask, source_object_key_mask,
                                  source_preserve_key_mask, scale_index)
-            controller.collect_saliency = (controller.mask_refinement
-                                           and not keep_source_scale
-                                           and mask_refine_start_scale <= scale_index < len(scale_schedule) - 1)
+            if mask_mode == 'camp':
+                # The edited pass does not collect CAMP evidence; the probe
+                # above is the evidence source.
+                controller.collect_saliency = False
+            else:
+                controller.collect_saliency = (controller.mask_refinement
+                                               and not keep_source_scale
+                                               and mask_refine_start_scale <= scale_index < len(scale_schedule) - 1)
             edited_hidden = model.add_lvl_embeding(edited_stage.clone(), scale_index, scale_schedule)
             spatial_ada = null_ada.lerp(edit_ada, target_queries[:, :, None, None].to(null_ada.dtype))
             for block in model.unregistered_blocks:
@@ -387,9 +489,9 @@ def edit_image(model, vae, image: torch.Tensor, source_object_mask: torch.Tensor
             if keep_source_scale:
                 controller.edited_cache = controller.source_cache.copy()
 
-            # Refine only future scales. Replacement lets the object move and
-            # turns its former location into a null-text background query.
-            if scale_index >= mask_refine_start_scale and scale_index + 1 < len(scale_schedule):
+            # Legacy grow-only refinement. CAMP computes a per-scale posterior
+            # instead, so this branch is skipped in camp mode.
+            if mask_mode == 'legacy' and scale_index >= mask_refine_start_scale and scale_index + 1 < len(scale_schedule):
                 saliency = controller.target_saliency(height, width)
                 if saliency is not None:
                     saliency = F.interpolate(saliency, size=target_mask.shape[-2:],
@@ -429,14 +531,28 @@ def edit_image(model, vae, image: torch.Tensor, source_object_mask: torch.Tensor
                     sampled_codes = vae.quantizer.lfq.indices_to_codes(sampled, label_type='bit_label')
                     sampled_up = F.interpolate(sampled_codes, size=target_shape,
                                                mode=vae.quantizer.z_interplote_up)
-                    gate = F.interpolate(write_region, size=target_shape[-2:], mode='area')
+                    if mask_mode == 'camp':
+                        gate = F.interpolate(
+                            write_mask.reshape(1, 1, height, width).float(),
+                            size=target_shape[-2:], mode='area',
+                        )
+                    else:
+                        gate = F.interpolate(write_region, size=target_shape[-2:], mode='area')
                     gate = gate.unsqueeze(2).to(source_up.dtype)
                     edited_up = source_up + gate * (sampled_up - source_up)
                     output_code = sampled
                 else:
                     code_height, code_width = source_code.shape[2:4]
-                    code_mask = mask_at_scale(write_region, code_height, code_width,
-                                              fully_inside=object_type == 'background')
+                    if mask_mode == 'camp':
+                        code_mask = write_mask
+                        if (code_height, code_width) != (height, width):
+                            code_mask = F.interpolate(
+                                write_mask.reshape(1, 1, height, width).float(),
+                                size=(code_height, code_width), mode='nearest',
+                            ).flatten(1)
+                    else:
+                        code_mask = mask_at_scale(write_region, code_height, code_width,
+                                                  fully_inside=object_type == 'background')
                     merged = torch.where(code_mask.reshape(1, 1, code_height, code_width, 1).bool(),
                                          sampled, source_code)
                     merged_codes = vae.quantizer.lfq.indices_to_codes(merged, label_type='bit_label')

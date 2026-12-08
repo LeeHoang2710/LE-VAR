@@ -1,10 +1,12 @@
 # LE-VAR: source guided localized editing with Infinity
 
-This document describes the inference method in `infinity/models/levar.py`. It is an experimental, training-free editor for the Infinity bitwise autoregressive backbone. The default is the earlier discrete-code, grow-only-mask, 0.6 source-object-attention path. Newer residual, correspondence, moving-mask, and pixel-composite ideas remain opt-in ablations because initial 1M results showed substantial artifacts.
+This document describes the inference method in `infinity/models/levar.py`. It is an experimental, training-free editor for the Infinity bitwise autoregressive backbone.
+
+**Default mask mechanism (this branch): CAMP.** The target mask at each scale is a Cross-Attention Mask Posterior: the user edit mask is the spatial prior, a target-prompt cross-attention probe on the source prefix is the evidence, and their per-scale log-odds fusion gives the mask. CAMP uses only the source image, the user mask, and the target prompt. See [CAMP.md](CAMP.md). The earlier discrete-code, grow-only-mask, 0.6 source-object-attention path remains available with `--mask-mode legacy` and is described below for reference. Residual, correspondence, matched-retain, and pixel-composite ideas remain opt-in ablations because initial 1M results showed substantial artifacts.
 
 ## Inputs and three spatial roles
 
-The input is an image $I^S$, an original object mask $M^S$, a target prompt $p$, and IMBA's `retain_object` and `object` flags. All masks use one for the named region. For a foreground edit, let $M_s^T$ estimate the **new** object silhouette at VAR scale $s$. Its seed is a dilation of $M^S$; attention to the phrase `object_prompt` can revise it after each eligible scale. A larger dilation $U$ bounds the allowed edit canvas. A user can add a white-on-black canvas with `--edit-canvas`; it is unioned with $U$ for a foreground/object edit. For a background edit, $M_s^T=U=1-M^S$ and a separate canvas is not used.
+The input is an image $I^S$, an original object mask $M^S$, a target prompt $p$, and IMBA's `retain_object` and `object` flags. All masks use one for the named region. For a foreground edit, let $M_s^T$ estimate the **new** object silhouette at VAR scale $s$. Under CAMP, $M_s^T$ is the posterior of the user-mask prior and a target-prompt cross-attention probe on the source prefix; its prior is the area coverage of the user mask, and a dilation $U$ of the user mask bounds the allowed edit canvas. A user can add a white-on-black canvas with `--edit-canvas`; it is unioned with $U$ for a foreground/object edit. For a background edit, $M_s^T=U=1-M^S$ and a separate canvas is not used. The legacy path instead seeds $M_s^T$ with a dilation of $M^S$ and grows it after each eligible scale.
 
 | Region | Text and visual goal | Can sampled content replace source? |
 | --- | --- | --- |

@@ -113,6 +113,18 @@ def main():
     parser.add_argument('--mask-refine-start-scale', type=int, default=3)
     parser.add_argument('--target-mask-update', choices=['replace', 'union'], default='union',
                         help='Replace the target silhouette across scales, or only grow it')
+    parser.add_argument('--mask-mode', choices=['legacy', 'camp'], default='camp',
+                        help='legacy: grow-only saliency refinement; camp: cross-attention mask posterior')
+    parser.add_argument('--camp-lambda', type=float, default=2.0,
+                        help='Maximum attention-evidence weight at the finest scale (CAMP)')
+    parser.add_argument('--camp-evidence-start-scale', type=int, default=2,
+                        help='First scale where the CAMP evidence weight starts ramping up')
+    parser.add_argument('--camp-evidence-aggregation', choices=['mean', 'last'], default='mean',
+                        help='Aggregate multiple CAMP probe maps by mean or last')
+    parser.add_argument('--camp-prior-floor', type=float, default=0.2,
+                        help='Weak prior inside the canvas but outside the user mask (CAMP)')
+    parser.add_argument('--camp-probe-scale', type=int, default=3,
+                        help='Scale index of the target-prompt cross-attention probe (CAMP)')
     parser.add_argument('--identity-scales', type=int, default=2,
                         help='For retain_object cases, copy this many initial source code and KV scales; R1 is always copied')
     parser.add_argument('--retain-start-scale', type=int, default=2)
@@ -139,6 +151,14 @@ def main():
         parser.error('mask threshold must be in (0,1) and retain weight in [0,1]')
     if args.match_temperature <= 0 or min(args.composite_margin_pixels, args.pixel_feather_pixels) < 0:
         parser.error('match temperature must be positive and composite distances nonnegative')
+    if args.camp_lambda < 0 or args.camp_evidence_start_scale < 0:
+        parser.error('CAMP lambda and evidence start scale must be nonnegative')
+    if not 0 <= args.camp_prior_floor < 0.5:
+        parser.error('CAMP prior floor must be in [0, 0.5)')
+    if args.camp_probe_scale < 0:
+        parser.error('CAMP probe scale must be nonnegative')
+    if args.mask_mode == 'camp' and args.pixel_composite:
+        parser.error('--pixel-composite is only supported with --mask-mode legacy')
     if min(args.mask_refine_start_scale, args.retain_start_scale) < 0:
         parser.error('start scales must be nonnegative')
     if args.retain_start_layer is not None and args.retain_start_layer < 0:
@@ -207,6 +227,12 @@ def main():
                 mask_threshold=args.mask_threshold,
                 mask_refine_start_scale=args.mask_refine_start_scale,
                 target_mask_update=args.target_mask_update,
+                mask_mode=args.mask_mode,
+                camp_lambda=args.camp_lambda,
+                camp_evidence_start_scale=args.camp_evidence_start_scale,
+                camp_evidence_aggregation=args.camp_evidence_aggregation,
+                camp_prior_floor=args.camp_prior_floor,
+                camp_probe_scale=args.camp_probe_scale,
                 identity_scales=args.identity_scales,
                 retain_start_scale=args.retain_start_scale,
                 retain_start_layer=args.retain_start_layer, retain_weight=args.retain_weight,
