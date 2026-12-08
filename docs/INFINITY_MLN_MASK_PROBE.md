@@ -78,10 +78,27 @@ bash scripts/run_imba_mln_masks_1m.sh \
 ```
 
 Each case saves `figure_switti_style.png`, `figure5_attention.png`, raw
-`attention_maps.npz`, and `mask_grid.png`. PIE-Bench source masks are not
-bundled, so `--layer-ablation` is unavailable for that manifest. To compare
+`attention_maps.npz`, and `mask_grid.png`. To compare
 the literal Switti position rule, run the same command with
 `--mask-method switti-position` and a different output directory.
+
+The default average over Infinity layers 3–26 can hide a useful map in a
+smaller subset of layers. Inspect all 32 layers for **one PIE-Bench case**
+before changing the mask algorithm:
+
+```bash
+bash scripts/run_imba_mln_masks_1m.sh \
+  --pie-manifest experiments/mln_figure5/more_10.json \
+  --case-index 121000000003 --layer-ablation --same-prompt-control \
+  --output results/pie_infinity_layers
+```
+
+Open `difference_all_layers.png` and `same_prompt_control_layers.png` in
+the case directory. The first shows the word-aligned source/target difference
+for each layer; the second reveals variation when the source prompt is run
+twice. PIE-Bench source masks are not bundled, so this run does not create
+foreground-overlap metrics. If individual layers also lack a coherent object
+region, changing the percentile or averaging interval will not create one.
 
 If you already ran the older probe, reprocess its saved raw maps **without
 loading Infinity or CUDA**:

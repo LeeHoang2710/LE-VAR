@@ -175,13 +175,15 @@ def save_layer_ablation(case_dir, source_layers, target_layers, source_ids, targ
     source_changed = sorted({i for i, _ in changed if i is not None})
     target_changed = sorted({j for _, j in changed if j is not None})
     grid = source_layers.shape[-2:]
-    source_fg = F.adaptive_avg_pool2d(source_mask.float(), grid)[0, 0] > 0.5
-    if not source_fg.any() or source_fg.all():
-        raise ValueError('Source mask has no usable foreground/background at the VAR grid')
-    source_fg = source_fg.cpu()
-    from PIL import Image
-    Image.fromarray((source_fg.numpy() * 255).astype(np.uint8), 'L').save(
-        case_dir / 'source_mask_grid_reference.png')
+    source_fg = None
+    if source_mask is not None:
+        source_fg = F.adaptive_avg_pool2d(source_mask.float(), grid)[0, 0] > 0.5
+        if not source_fg.any() or source_fg.all():
+            raise ValueError('Source mask has no usable foreground/background at the VAR grid')
+        source_fg = source_fg.cpu()
+        from PIL import Image
+        Image.fromarray((source_fg.numpy() * 255).astype(np.uint8), 'L').save(
+            case_dir / 'source_mask_grid_reference.png')
 
     source_changed_maps = source_layers[:, source_changed].sum(dim=1)
     target_changed_maps = target_layers[:, target_changed].sum(dim=1)
@@ -219,18 +221,19 @@ def save_layer_ablation(case_dir, source_layers, target_layers, source_ids, targ
         return float(inside), float(outside), float(inside / outside.clamp(min=1e-12)), float(precision)
 
     rows = []
-    for layer in range(32):
-        a = score(all_differences[layer])
-        c = score(changed_differences[layer])
-        rows.append(dict(layer=layer, source_fg_fraction=float(source_fg.float().mean()),
-                         all_inside=a[0], all_outside=a[1], all_fg_bg_ratio=a[2],
-                         all_precision_at_quantile=a[3],
-                         changed_inside=c[0], changed_outside=c[1],
-                         changed_fg_bg_ratio=c[2], changed_precision_at_quantile=c[3]))
-    with (case_dir / 'layer_metrics.csv').open('w', newline='') as stream:
-        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
+    if source_fg is not None:
+        for layer in range(32):
+            a = score(all_differences[layer])
+            c = score(changed_differences[layer])
+            rows.append(dict(layer=layer, source_fg_fraction=float(source_fg.float().mean()),
+                             all_inside=a[0], all_outside=a[1], all_fg_bg_ratio=a[2],
+                             all_precision_at_quantile=a[3],
+                             changed_inside=c[0], changed_outside=c[1],
+                             changed_fg_bg_ratio=c[2], changed_precision_at_quantile=c[3]))
+        with (case_dir / 'layer_metrics.csv').open('w', newline='') as stream:
+            writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
     arrays = dict(source_by_layer=source_layers.numpy(), target_by_layer=target_layers.numpy(),
                   difference_all_by_layer=all_differences.numpy(),
                   difference_changed_by_layer=changed_differences.numpy())
@@ -241,12 +244,18 @@ def save_layer_ablation(case_dir, source_layers, target_layers, source_ids, targ
         save_layer_grid(control, 'Control: source prompt replayed twice',
                         case_dir / 'same_prompt_control_layers.png')
         arrays['same_prompt_control_by_layer'] = control.numpy()
-        for layer in range(32):
-            rows[layer]['same_prompt_mean_abs'] = float(control[layer].mean())
-        with (case_dir / 'layer_metrics.csv').open('w', newline='') as stream:
-            writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
-            writer.writeheader()
-            writer.writerows(rows)
+        if rows:
+            for layer in range(32):
+                rows[layer]['same_prompt_mean_abs'] = float(control[layer].mean())
+            with (case_dir / 'layer_metrics.csv').open('w', newline='') as stream:
+                writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+                writer.writeheader()
+                writer.writerows(rows)
+        else:
+            with (case_dir / 'same_prompt_control.csv').open('w', newline='') as stream:
+                writer = csv.writer(stream)
+                writer.writerow(['layer', 'same_prompt_mean_abs'])
+                writer.writerows((layer, float(control[layer].mean())) for layer in range(32))
     np.savez_compressed(case_dir / 'layer_attention_maps.npz', **arrays)
 
 
@@ -292,8 +301,6 @@ def main():
         parser.error('Layer interval must be within [0,32] and nonempty')
     if args.same_prompt_control and not args.layer_ablation:
         parser.error('--same-prompt-control requires --layer-ablation')
-    if pie and args.layer_ablation:
-        parser.error('--layer-ablation needs IMBA source masks; omit it for PIE cases')
     import numpy as np
     import torch
     from PIL import Image
@@ -407,11 +414,13 @@ def main():
                                   f'{index:03d}_{image_path.stem}')
         case_dir.mkdir(parents=True, exist_ok=True)
         if args.layer_ablation:
-            mask_stem = record.get('alter_mask') or image_path.stem
-            mask_path = args.dataset / 'masks' / f'{mask_stem}.png'
-            mask_image = _cover_crop(Image.open(mask_path).convert('L'), image_height,
-                                     image_width, is_mask=True)
-            source_mask = torch.from_numpy((np.asarray(mask_image) > 0).copy())[None, None]
+            source_mask = None
+            if not pie:
+                mask_stem = record.get('alter_mask') or image_path.stem
+                mask_path = args.dataset / 'masks' / f'{mask_stem}.png'
+                mask_image = _cover_crop(Image.open(mask_path).convert('L'), image_height,
+                                         image_width, is_mask=True)
+                source_mask = torch.from_numpy((np.asarray(mask_image) > 0).copy())[None, None]
             save_layer_ablation(case_dir, src_layers, tgt_layers, src_ids, tgt_ids,
                                 source_mask, args.quantile, repeat_result,
                                 args.mask_method, source_tokens, target_tokens)
