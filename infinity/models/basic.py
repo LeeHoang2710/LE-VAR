@@ -294,6 +294,9 @@ class SelfAttention(nn.Module):
             if self.cached_k is None: self.cached_k = k; self.cached_v = v
             else: k = self.cached_k = torch.cat((self.cached_k, k), dim=L_dim); v = self.cached_v = torch.cat((self.cached_v, v), dim=L_dim)
 
+        if self.levar_controller is not None and self.levar_controller.mode == 'probe':
+            self.levar_controller.observe_visual_affinity(self, q, k, scale_schedule, scale_ind)
+
         if self.levar_controller is not None and self.levar_controller.mode == 'edit':
             oup = self.levar_controller.visual_attention(self, q, k, v).reshape(B, L, C)
             return self.proj_drop(self.proj(oup))
@@ -498,10 +501,12 @@ class CrossAttnBlock(nn.Module):
 
     def _cross_attention(self, x, ca_kv):
         controller = self.levar_controller
-        if controller is None or controller.mode != 'edit':
+        if controller is None or controller.mode not in ('edit', 'probe'):
             return self.ca(self.ca_norm(x), ca_kv)
         query = self.ca_norm(x)
         controller.observe_text_attention(self, query)
+        if controller.mode == 'probe':
+            return self.ca(query, controller.probe_ca_kv)
         null_out = self.ca(query, controller.null_ca_kv)
         edit_out = self.ca(query, controller.edit_ca_kv)
         return null_out.lerp(edit_out, controller.query_mask.to(null_out.dtype).unsqueeze(-1))

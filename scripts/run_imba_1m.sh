@@ -13,7 +13,7 @@ elif [[ "${1:-}" == '--all' ]]; then
   selection=(--all)
   shift
 else
-  echo 'Usage: bash scripts/run_imba_1m.sh (--index N | --all [--start N] [--limit N]) [--retain-filter true|false] [editing options] [--output PATH]' >&2
+  echo 'Usage: bash scripts/run_imba_1m.sh (--index N | --all [--start N] [--limit N]) [--object-filter foreground] [--retain-filter true|false] [editing options] [--output PATH]' >&2
   exit 2
 fi
 
@@ -37,10 +37,10 @@ while [[ $# -gt 0 ]]; do
       [[ $# -ge 2 ]] || { echo 'Missing value for --output' >&2; exit 2; }
       output_override="$2"
       shift 2 ;;
-    --no-mask-refinement|--pixel-composite)
+    --pixel-composite)
       editing_options+=("$1")
       shift ;;
-    --retain-filter|--edit-canvas|--target-mask-scale|--target-mask-envelope|--mask-threshold|--mask-refine-start-scale|--target-mask-update|--identity-scales|--retain-start-scale|--retain-start-layer|--retain-weight|--retain-mode|--match-threshold|--match-temperature|--composition|--composite-margin-pixels|--pixel-feather-pixels|--seed|--temperature)
+    --retain-filter|--object-filter|--edit-canvas|--target-mask-scale|--target-mask-envelope|--mask-threshold|--mask-off-threshold|--mask-momentum|--clear-threshold|--mask-refine-start-scale|--identity-scales|--retain-start-scale|--retain-start-layer|--retain-weight|--match-threshold|--match-temperature|--composite-margin-pixels|--pixel-feather-pixels|--seed|--temperature)
       [[ $# -ge 2 ]] || { echo "Missing value for $1" >&2; exit 2; }
       editing_options+=("$1" "$2")
       shift 2 ;;

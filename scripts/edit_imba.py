@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import re
 from pathlib import Path
 import sys
 
@@ -24,17 +25,17 @@ MODEL_CONFIGS = {
 }
 
 
-def object_token_indices(tokenizer, prompt: str, object_prompt: str):
-    """Locate the IMBA target-object phrase in the exact T5 prompt tokens."""
+def target_token_indices(tokenizer, prompt: str):
+    """Select content words from the supplied target prompt alone."""
     offsets = tokenizer(prompt, max_length=512, truncation=True,
                         return_offsets_mapping=True)['offset_mapping']
-    start = prompt.lower().find(object_prompt.strip().lower())
-    if start < 0:
-        # Some IMBA phrases paraphrase the prompt; fall back to its text tokens.
-        return [i for i, (left, right) in enumerate(offsets) if right > left]
-    end = start + len(object_prompt.strip())
-    return [i for i, (left, right) in enumerate(offsets)
-            if right > left and left < end and right > start]
+    function_words = {'a', 'an', 'the', 'of', 'on', 'in', 'with', 'and', 'to', 'at',
+                      'photo', 'image', 'picture'}
+    spans = [(match.start(), match.end()) for match in re.finditer(r"[\w']+", prompt)
+             if match.group().lower() not in function_words]
+    selected = [i for i, (left, right) in enumerate(offsets)
+                if right > left and any(left < end and right > start for start, end in spans)]
+    return selected or [i for i, (left, right) in enumerate(offsets) if right > left]
 
 
 def _wrap_text(draw, text, font, max_width):
@@ -93,6 +94,8 @@ def main():
     parser.add_argument('--limit', type=int, default=None, help='Number of selected records to run with --all')
     parser.add_argument('--retain-filter', choices=['true', 'false'], default=None,
                         help='With --all, select records by their retain_object field before applying --limit')
+    parser.add_argument('--object-filter', choices=['foreground', 'background', 'object'], default=None,
+                        help='With --all, select the named IMBA object type before applying --limit')
     parser.add_argument('--model-path', type=Path, required=True)
     parser.add_argument('--vae-path', type=Path, required=True)
     parser.add_argument('--t5-path', type=Path, required=True)
@@ -101,27 +104,26 @@ def main():
     parser.add_argument('--ratio', type=float, default=1.0, help='Infinity h/w schedule key')
     parser.add_argument('--vae-type', type=int, default=32)
     parser.add_argument('--patchify', action='store_true')
-    parser.add_argument('--target-mask-scale', '--expansion', type=float, default=0.1,
-                        help='Initial target-mask dilation as a fraction of source-object width')
-    parser.add_argument('--target-mask-envelope', type=float, default=0.25,
+    parser.add_argument('--target-mask-scale', '--expansion', type=float, default=0.0,
+                        help='Optional initial target-mask dilation; default uses the given mask exactly')
+    parser.add_argument('--target-mask-envelope', type=float, default=0.75,
                         help='Maximum region that cross-attention can add to the target mask')
     parser.add_argument('--edit-canvas', type=Path, default=None,
                         help='Optional white-on-black allowed edit region, aligned and cropped like the image')
-    parser.add_argument('--no-mask-refinement', action='store_true',
-                        help='Use the expanded static target mask without cross-attention updates')
-    parser.add_argument('--mask-threshold', type=float, default=0.45)
-    parser.add_argument('--mask-refine-start-scale', type=int, default=3)
-    parser.add_argument('--target-mask-update', choices=['replace', 'union'], default='union',
-                        help='Replace the target silhouette across scales, or only grow it')
+    parser.add_argument('--mask-threshold', type=float, default=0.65,
+                        help='Adaptive target-mask entry threshold')
+    parser.add_argument('--mask-off-threshold', type=float, default=0.35)
+    parser.add_argument('--mask-momentum', type=float, default=0.75)
+    parser.add_argument('--clear-threshold', type=float, default=0.8)
+    parser.add_argument('--mask-refine-start-scale', type=int, default=4,
+                        help='Zero-based scale at which the read-only probe begins')
     parser.add_argument('--identity-scales', type=int, default=2,
                         help='For retain_object cases, copy this many initial source code and KV scales; R1 is always copied')
-    parser.add_argument('--retain-start-scale', type=int, default=2)
+    parser.add_argument('--retain-start-scale', type=int, default=4)
     parser.add_argument('--retain-start-layer', type=int, default=None)
-    parser.add_argument('--retain-weight', type=float, default=0.6)
-    parser.add_argument('--retain-mode', choices=['matched', 'hard'], default='hard')
+    parser.add_argument('--retain-weight', type=float, default=0.3)
     parser.add_argument('--match-threshold', type=float, default=0.35)
     parser.add_argument('--match-temperature', type=float, default=0.07)
-    parser.add_argument('--composition', choices=['residual', 'discrete'], default='discrete')
     parser.add_argument('--pixel-composite', action='store_true',
                         help='Copy exact original pixels outside the final edit region (may show seams)')
     parser.add_argument('--composite-margin-pixels', type=int, default=8)
@@ -135,8 +137,10 @@ def main():
         parser.error('Infinity inference requires a CUDA GPU and FlashAttention')
     if args.temperature <= 0 or args.target_mask_scale < 0 or args.target_mask_envelope < args.target_mask_scale:
         parser.error('temperature must be positive and target mask envelope must cover its seed')
-    if not 0 < args.mask_threshold < 1 or not 0 <= args.retain_weight <= 1:
-        parser.error('mask threshold must be in (0,1) and retain weight in [0,1]')
+    if not 0 < args.mask_off_threshold < args.mask_threshold < 1 or not 0 < args.mask_momentum <= 1:
+        parser.error('expected 0 < mask-off-threshold < mask-threshold < 1 and 0 < mask-momentum <= 1')
+    if not 0 < args.clear_threshold <= 1 or not 0 <= args.retain_weight <= 1:
+        parser.error('clear threshold must be in (0,1] and retain weight in [0,1]')
     if args.match_temperature <= 0 or min(args.composite_margin_pixels, args.pixel_feather_pixels) < 0:
         parser.error('match temperature must be positive and composite distances nonnegative')
     if min(args.mask_refine_start_scale, args.retain_start_scale) < 0:
@@ -150,6 +154,8 @@ def main():
         parser.error('--start requires --all')
     if args.retain_filter is not None and not args.all:
         parser.error('--retain-filter requires --all')
+    if args.object_filter is not None and not args.all:
+        parser.error('--object-filter requires --all')
     if args.edit_canvas is not None and args.all:
         parser.error('--edit-canvas currently applies to one --index only')
     if args.edit_canvas is not None and not args.edit_canvas.is_file():
@@ -164,6 +170,10 @@ def main():
     schedule = [(1, height, width) for _, height, width in schedule]
     if not 1 <= args.identity_scales <= len(schedule):
         parser.error(f'--identity-scales must be between 1 and {len(schedule)}')
+    if not 1 <= args.mask_refine_start_scale < len(schedule):
+        parser.error(f'--mask-refine-start-scale must be between 1 and {len(schedule) - 1}')
+    if args.retain_start_scale < args.mask_refine_start_scale:
+        parser.error('--retain-start-scale must not precede --mask-refine-start-scale')
     vae_args = argparse.Namespace(vae_type=args.vae_type, vae_path=str(args.vae_path), apply_spatial_patchify=int(args.patchify))
     tokenizer, text_encoder = load_tokenizer(t5_path=str(args.t5_path))
     vae = load_visual_tokenizer(vae_args).eval()
@@ -182,8 +192,9 @@ def main():
     from torchvision.transforms.functional import to_pil_image
     if args.all:
         indices = [i for i in range(args.start, num_records)
-                   if args.retain_filter is None
-                   or bool(records[i]['retain_object']) == (args.retain_filter == 'true')]
+                   if (args.retain_filter is None
+                       or bool(records[i]['retain_object']) == (args.retain_filter == 'true'))
+                   and (args.object_filter is None or records[i]['object'] == args.object_filter)]
         if args.limit is not None:
             indices = indices[:args.limit]
         print(f'Selected {len(indices)} records: {indices}', flush=True)
@@ -191,27 +202,27 @@ def main():
         indices = [args.index]
     for index in indices:
         record = load_imba_record(args.dataset, index)
-        image, source_object_mask = load_image_and_mask(record, final_h, final_w, torch.device('cuda'))
+        image, given_mask = load_image_and_mask(record, final_h, final_w, torch.device('cuda'))
         edit_canvas = (load_binary_mask(args.edit_canvas, final_h, final_w, torch.device('cuda'))
                        if args.edit_canvas is not None else None)
         edit_text = encode_prompt(tokenizer, text_encoder, record.prompt)
-        target_tokens = object_token_indices(tokenizer, record.prompt, record.object_prompt)
+        target_tokens = target_token_indices(tokenizer, record.prompt)
         with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16):
             result, _ = edit_image(
-                model, vae, image, source_object_mask, schedule, null_text, edit_text,
+                model, vae, image, given_mask, schedule, null_text, edit_text,
                 retain_object=record.retain_object, object_type=record.object_type,
                 object_token_indices=target_tokens, edit_canvas=edit_canvas,
                 target_mask_scale=args.target_mask_scale,
                 target_mask_envelope=args.target_mask_envelope,
-                mask_refinement=not args.no_mask_refinement,
                 mask_threshold=args.mask_threshold,
+                mask_off_threshold=args.mask_off_threshold,
+                mask_momentum=args.mask_momentum, clear_threshold=args.clear_threshold,
                 mask_refine_start_scale=args.mask_refine_start_scale,
-                target_mask_update=args.target_mask_update,
                 identity_scales=args.identity_scales,
                 retain_start_scale=args.retain_start_scale,
                 retain_start_layer=args.retain_start_layer, retain_weight=args.retain_weight,
-                retain_mode=args.retain_mode, match_threshold=args.match_threshold,
-                match_temperature=args.match_temperature, composition=args.composition,
+                match_threshold=args.match_threshold,
+                match_temperature=args.match_temperature,
                 pixel_composite=args.pixel_composite,
                 composite_margin_pixels=args.composite_margin_pixels,
                 pixel_feather_pixels=args.pixel_feather_pixels,

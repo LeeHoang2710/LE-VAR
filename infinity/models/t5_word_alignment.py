@@ -4,10 +4,11 @@ from difflib import SequenceMatcher
 from itertools import zip_longest
 
 
-STOPWORDS = {
-    'a', 'with', 'cup', 'of', 'on', 'photo', 'cat', 'standing',
-    'rocks', 'near', 'the', 'ocean', ',',
-}
+# Keep object, action, location, and relation words. The historical Switti
+# list suppresses some of them, which can erase the edit itself. Only articles
+# are excluded here to keep their repeated occurrences from misaligning words.
+# Punctuation and standalone whitespace markers are removed by word_spans.
+STOPWORDS = {'a', 'the'}
 
 
 def word_spans(tokens):

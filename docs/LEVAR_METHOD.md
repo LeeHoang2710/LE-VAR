@@ -1,81 +1,81 @@
-# LE-VAR: source guided localized editing with Infinity
+# LE-VAR methodology
 
-This document describes the inference method in `infinity/models/levar.py`. It is an experimental, training-free editor for the Infinity bitwise autoregressive backbone. The default is the earlier discrete-code, grow-only-mask, 0.6 source-object-attention path. Newer residual, correspondence, moving-mask, and pixel-composite ideas remain opt-in ablations because initial 1M results showed substantial artifacts.
+**Inputs:** source image I, given mask M, target prompt p, and `retain_object`. This describes the foreground path on `test-query`. M marks the *original edit area*, not the desired final object shape. The method estimates that shape as it generates finer scales.
 
-## Inputs and three spatial roles
+## 1. Source and edited paths
 
-The input is an image $I^S$, an original object mask $M^S$, a target prompt $p$, and IMBA's `retain_object` and `object` flags. All masks use one for the named region. For a foreground edit, let $M_s^T$ estimate the **new** object silhouette at VAR scale $s$. Its seed is a dilation of $M^S$; attention to the phrase `object_prompt` can revise it after each eligible scale. A larger dilation $U$ bounds the allowed edit canvas. A user can add a white-on-black canvas with `--edit-canvas`; it is unioned with $U$ for a foreground/object edit. For a background edit, $M_s^T=U=1-M^S$ and a separate canvas is not used.
+Encode I into source bit maps, one per scale. Replay them with empty text to cache source self-attention keys and values (KV); the edited path has its own KV history. Scale 1 copies source bits, and `retain_object=true` also copies scale 2. At scales 1–4, edited attention uses p globally so coarse structure can respond to the prompt, but sampled bits replace source bits only inside M.
 
-| Region | Text and visual goal | Can sampled content replace source? |
-| --- | --- | --- |
-| New target object $M_s^T$ | Target prompt; use compatible source-object appearance | Yes |
-| Vacated source area $M^S\setminus M_s^T$ | Empty prompt; synthesize newly exposed background from source-background context, only when target-mask replacement is enabled | Yes |
-| Protected area outside $W_s=M^S\cup M_s^T$ | Empty prompt; source-background visual context | No |
+## 2. Probe before each later scale
 
-For background edits, the write region is $W_s=(1-M^S)\cup M_s^T=1-M^S$ and the original object is protected. The default grow-only mask keeps the old object area target-conditioned. `--target-mask-update replace` can assign vacated positions to empty-text queries, although earlier VAR scales may still carry the old object there. The optional pixel composite retains exact source pixels outside the final write region. Newly exposed scene content must be generated rather than recovered from the photograph.
+From scale 5, run two read-only probes on the **same edited prefix**: one with p and one with empty text. They estimate where to edit *before* the real pass at that scale. Neither probe commits bits or KV. Let aₖ(x) be selected target-token cross-attention and αₖ(x,y) the local self-attention affinity:
 
-## Source and edited VAR trajectories
+$$
+A_k(x)=\operatorname{Norm}_U\!\left(\tfrac12 a_k(x)+\tfrac12\sum_{y\in\mathcal N(x)}\alpha_k(x,y)a_k(y)\right).
+$$
 
-The BSQ tokenizer encodes the source into bit labels $B_1^S,\ldots,B_S^S$. At each scale, a source pass replays the encoded source prefix under empty text and stores self-attention keys and values. An edited pass runs separately with its own code prefix and self-attention cache. Both use the same frozen Infinity and BSQ VAE weights. The global first scale has one token, so the editor always keeps $R_1=B_1^S$ and copies its source KV cache. For `retain_object=true`, the stable default keeps the first two source scales; `--identity-scales 1` is a pose-flexibility ablation.
+Aₖ uses up to two prompt content tokens whose attention contrasts most strongly with the area around M or its allowed envelope U. It averages the last four cross-attention blocks, then spreads evidence once through the five local self-attention neighbors. U bounds how far the edit may expand; normalization is within U. Aₖ is relative saliency, not a calibrated probability.
 
-The current edited visual hidden state supplies the query to both attention modules, through their own query projections. Text never supplies the query.
+For each original source bit, compare the two probes:
 
-## Target silhouette update
+$$
+d_k(x)=\frac1B\sum_{b=1}^{B}\left[\Pr_{\varnothing}\!\left(R_{k,x,b}^{\mathrm{src}}\right)-\Pr_p\!\left(R_{k,x,b}^{\mathrm{src}}\right)\right]_+,
+\qquad D_k(x)=\operatorname{clip}\!\left(\frac{d_k(x)}{q_{0.95}^{U}(d_k)},0,1\right).
+$$
 
-The last four cross-attention layers measure each edited visual query's attention mass on `object_prompt` tokens. The map is averaged and resized to image resolution. Within the envelope $U$, a normalized map above `--mask-threshold` proposes a target silhouette. From zero-based scale index `--mask-refine-start-scale` onward, the default `--target-mask-update union` adds this proposal to the *next* scale's $M^T$. A flat or empty proposal leaves it unchanged. `--target-mask-update replace` is experimental: it lets old object pixels become vacated-background queries, but may erase useful conditioning or produce inconsistent coarse and fine scales. This attention map is a heuristic, not a ground-truth target mask.
+Dₖ is large where the target prompt makes a source bit less likely than empty text does. Because both probabilities use the same edited prefix, their difference isolates the text condition more cleanly than comparing two different images. Empty text is a baseline, not a source prompt. Dₖ is reliable only if its 95th percentile inside U exceeds 0.05; otherwise, use attention alone. A flat Aₖ freezes the mask for that scale.
 
-## Localized attention and AdaLN
+## 3. Update the mask
 
-At each self-attention layer, edited queries outside $M_s^T$ read source keys and values from the protected source region (original background for foreground edits, original object for background edits). Queries inside $M_s^T$ read a mixed history: edited KV at writable positions and source KV elsewhere. Cross-attention routes the current visual position to target-text KV inside $M_s^T$ and empty-text KV outside it. Shared AdaLN parameters and the output head's pooled text condition use the same target-mask switch.
+With the default scale-5 start, initialize binary target region T₄ = M and soft confidence P₄ = 0.65 M. For later scales:
 
-For `retain_object=true`, later layers from `--retain-start-scale` also attend to source-object KV. Let $A(Q,K,V)$ be scaled dot-product attention, $Y^E_i$ the mixed-history output, and $Y^S_i$ the source-object output. The stable default is `--retain-mode hard --retain-weight 0.6`, which gives $Y_i=0.4Y^E_i+0.6Y^S_i$ from scale index 2 in the latter half of layers. `--retain-mode matched` is experimental and uses a query-dependent strength:
-
-```math
-c_i=\sigma\!\left(\frac{\max_{j\in M^S}\cos(Q_i,K^S_j)-\tau}{T}\right),
-\qquad Y_i=(1-\lambda c_i)Y^E_i+\lambda c_iY^S_i.
-```
-
-Here $\tau$ is `--match-threshold`, $T$ is `--match-temperature`, and $\lambda$ is `--retain-weight`. Matching is in projected attention space and is only an uncalibrated heuristic correspondence score; the current images do not establish that it improves identity. `hard` uses $c_i=1$. This branch runs only for target-object queries and only in the scheduled later layers.
-
-## Source anchored code composition
-
-Infinity samples new bit labels $\widehat B_s^E$ at each editable scale. The stable default `--composition discrete` chooses source or sampled bit labels at each scale, then decodes their multiscale sum. The experimental `--composition residual` instead converts source and sampled bits to continuous BSQ codes, upsamples each scale to the final VAE grid, then applies a spatial gate $G_s$ derived from $W_s$:
-
-```math
-C_s^*=C_s^S+G_s\odot(\widehat C_s^E-C_s^S),
-\qquad Z^*=\sum_{s=1}^{S}C_s^*.
-```
-
-The edited code sum $Z^*$ supplies the next scale's input and final VAE decoding. At mask boundaries, fractional gates create continuous values that need not correspond to valid quantizer codes. That is a plausible cause of the observed smeared textures and geometric artifacts, but requires an ablation to confirm. In residual mode, the returned bit list contains raw sampled labels rather than an exact encoding of $Z^*$. In discrete mode, it contains the merged labels.
-
-Decoder receptive fields can alter pixels beyond the latent gate. The optional `--pixel-composite` copies source pixels outside a margin around the union of the old and final target silhouettes, intersected with $U$. A feather weight $\alpha(x)$ lies inside this region $B$:
-
-```math
-I^{\mathrm{out}}(x)=
-\begin{cases}
-I^S(x)+\alpha(x)\bigl(I^{\mathrm{dec}}(x)-I^S(x)\bigr), & x\in B,\\
-I^S(x), & x\notin B.
+$$
+E_k(x)=\begin{cases}
+A_k(x)\bigl(0.25+0.75D_k(x)\bigr),&D_k\text{ reliable},\\
+A_k(x),&\text{otherwise},
 \end{cases}
-```
+\qquad P_k(x)=0.25P_{k-1}(x)+0.75E_k(x).
+$$
 
-When enabled, the original image tensor is copied exactly outside $B$. The composite is off by default because the current results show visible seams and ghosting. Image encoding to PNG can still quantize values.
+$$
+T_k(x)=U(x)\begin{cases}
+1,&P_k(x)\ge0.65,\\
+0,&P_k(x)\le0.35,\\
+T_{k-1}(x),&\text{otherwise}.
+\end{cases}
+$$
 
-## What this can and cannot solve
+$$
+C_k(x)=\begin{cases}
+M(x)\,\mathbf1[D_k(x)\ge0.80]\,(1-T_k(x)),&D_k\text{ reliable},\\
+0,&\text{otherwise},
+\end{cases}
+\qquad W_k(x)=\max\{T_k(x),C_k(x)\}.
+$$
 
-The current examples show that combining moving-mask replacement, fractional residual composition, correspondence gating, and pixel feathering worsened results. The stable default now recovers the earlier behavior; each new mechanism can be tested separately. The editor cannot know the true floor behind the source cat or unseen sides of that cat. Those pixels must be inferred. The attention-derived target silhouette can be wrong, and the source-object attention score is not an identity embedding.
+Eₖ combines *where the prompt attends* with *where it rejects source bits*. Pₖ retains 25% of previous confidence and takes 75% from current evidence. Confidence above 0.65 turns a cell on; below 0.35 turns it off; between them, its previous binary state remains. Thus Tₖ can grow **and shrink**, without a union with earlier masks.
 
-The two IMBA branches expose a different limitation. For `retain_object=false`, only the global source scale is fixed and no source-object attention is applied; object replacement can follow the target prompt freely. For `retain_object=true`, the first two source scales are fixed and later target queries receive 0.6 source-object attention. This can oppose a large pose change and produce duplicated or distorted anatomy. It also cannot guarantee the same individual, because most foreground codes are still newly sampled from the target prompt. Compare `--identity-scales 1` and `--retain-weight 0` separately to locate the conflict before designing stronger source conditioning.
+Tₖ holds target content. Cₖ marks a source-mask cell that is no longer target content but still strongly disagrees with the prompt, so old content can be regenerated. Wₖ is the union of these two *current* write roles. If Dₖ is unreliable, Cₖ is empty.
 
-Evaluate separately: action adherence, coat and face similarity, plausibility of newly exposed background and unseen object parts, exact outside-canvas pixel difference, and seams at the composite boundary. Compare `matched` with `hard`, residual with discrete composition, and target-mask replacement with union on the same seeds. Full 1M Infinity-2B inference has not been validated locally in this workspace.
+## 4. Route attention and write bits
 
-## Run
+| Region | Text in cross-attention, AdaLN, and output head | Self-attention KV | Bits |
+| --- | --- | --- | --- |
+| Tₖ | Target | Mixed edited/source | Sample target |
+| Cₖ | Empty | Source scene | Sample replacement |
+| Outside Wₖ | Empty | Source scene | Copy source |
 
-Use `bash scripts/run_imba_1m.sh --index 38` after the setup in `docs/VASTAI_SETUP.md`. Each output PNG shows the original, target prompt, and edited image. IMBA contains a source mask and target prompt, not a ground-truth target silhouette. All commands and optional controls are documented in the setup guide.
+When `retain_object=true`, later target queries may also read matched source-object KV:
 
-## Related work
+$$
+Y_{\mathrm{target}}=(1-\lambda)Y_{\mathrm{mixed}}+\lambda Y_{\mathrm{source\ object}},
+\qquad \lambda=0.30\,\sigma\!\left(\frac{\max_{j\in M}\cos(q,k_j^{\mathrm{src}})-0.35}{0.07}\right).
+$$
 
-- [CPAM](https://arxiv.org/html/2506.18438v2): source background/object attention and spatial text routing during diffusion denoising.
-- [Cora](https://arxiv.org/html/2505.23907): correspondence-aware use of source appearance for matching regions, generation for unmatched regions.
-- [BitResEdit](https://arxiv.org/html/2606.13558): source-anchored residual editing in bitwise autoregression.
-- [VAREdit](https://arxiv.org/html/2508.15772): scale-aligned source feature conditioning for visual autoregressive editing.
-- [Infinity](https://arxiv.org/abs/2412.04431): the bitwise VAR backbone used here.
+The match strength λ is at most 0.30 and applies only to target queries in later layers. It helps carry source appearance into changed object regions. With `retain_object=false`, λ = 0, leaving the new content freer to follow p. In either case, cells outside Wₖ copy source bits.
+
+**Numbers for a jumping cat (`retain_object=true`):** A new paw cell outside M but inside U can have Aₖ = 0.95, Dₖ = 0.90, and previous confidence 0. This gives Eₖ ≈ 0.879 and Pₖ ≈ 0.659, so it enters Tₖ. An old standing-leg cell inside M can have Aₖ = 0.05, Dₖ = 0.90, and previous confidence 0.65. Then Pₖ ≈ 0.197: it leaves Tₖ and enters Cₖ. The background outside Wₖ copies source bits.
+
+**Sweater addition (`retain_object=false`):** The marked cat torso seeds Tₖ. Sweater-relevant cells remain target-conditioned; cat and background cells that leave Tₖ keep source bits unless Cₖ calls for clearing. No extra source-object KV is blended into target queries.
+
+These are intended mechanics, not measured outputs. A later mask change cannot undo bits already committed at an earlier scale.

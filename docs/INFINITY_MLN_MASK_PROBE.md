@@ -33,8 +33,9 @@ python scripts/probe_imba_infinity_attention.py --list
    pass's projected T5 keys. Average over all 16 heads and layers 3–26
    (zero-based; configurable). This leaves model output untouched.
 4. Remove special text tokens, group T5 pieces into words, and discard
-   standalone `▁` whitespace-marker tokens. Filter the released Switti
-   stopwords, then align source and target words. Compare their summed
+   standalone `▁` whitespace-marker tokens. Keep all words except the articles
+   `a` and `the`, then align
+   source and target words. Compare their summed
    attention. This fixes the raw-position comparison's tendency to pair
    unrelated T5 pieces after a replacement changes token count. The older
    comparisons remain available with `--mask-method switti-position` and

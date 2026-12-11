@@ -73,61 +73,67 @@ This downloads Infinity-2B, its d32reg VAE, and FLAN-T5-XL to `weights/`. The IM
 
 ## Step 6 — Run one 1M edit
 
-```bash
-bash scripts/run_imba_1m.sh --index 38
-ls -lh results/imba_1m_r1_038.png
-```
-
-Case 38 asks to replace apples with oranges. The PNG contains the original image, target prompt, and edited image. The editor always keeps the encoded source $R_1$ at the global first scale. The default uses discrete bit-code merging and a grow-only attention mask, matching the earlier stable method. For `retain_object=true`, it also keeps the first two source scales and applies a fixed 0.6 source-object attention blend. The target mask is an inference heuristic, not a ground-truth shape.
-
-## Step 7 — Compare masks and run more cases
-
-For the separate MLN-style **cross-attention mask-only experiment** on ten
-foreground `retain_object=true` IMBA records, see
-[Infinity-2B cross-attention mask probe](INFINITY_MLN_MASK_PROBE.md). It saves
-source and target attention maps, their difference, and a 65th-percentile mask;
-it does not run the LE-VAR editor.
+The first run should use a replacement case with an easily inspected source mask:
 
 ```bash
-bash scripts/run_imba_1m.sh --index 38 --no-mask-refinement --output results/imba_038_fixed.png
-bash scripts/run_imba_1m.sh --index 38 --target-mask-envelope 0.40 --output results/imba_038_wide.png
-bash scripts/run_imba_1m.sh --all --start 39 --limit 10
-bash scripts/run_imba_1m.sh --all
+bash scripts/run_imba_1m.sh --index 38 --output results/oranges_adaptive.png
+ls -lh results/oranges_adaptive.png
 ```
 
-To inspect only IMBA records marked `retain_object=false`, filter before limiting. This loads Infinity once per command:
+Case 38 replaces apples with oranges. The PNG contains the original image, target prompt, and edited image. The default now runs **read-only target and null probes before scales 5–13**, updates a target region with hysteresis, and clears old source positions only when bit disagreement is high. It uses the target prompt and given mask; IMBA's `object_prompt` field is not used at runtime. The default keeps discrete bit composition. For `retain_object=true`, source-appearance attention begins with spatial routing at scale 5 and uses matched mode with a 0.3 maximum weight.
+
+See [the step-by-step methodology](LEVAR_METHOD.md) for the exact equations and four IMBA examples. These are experimental settings. Full Infinity-2B CUDA image quality for the refactor has not yet been verified.
+
+## Step 7 — Check both foreground branches
+
+Run one addition, one replacement, one local retained edit, and one pose edit:
 
 ```bash
-bash scripts/run_imba_1m.sh --all --retain-filter false --limit 10 --output results/retain_false_first10
-bash scripts/run_imba_1m.sh --all --start 38 --retain-filter false --limit 10 --output results/retain_false_from38
+bash scripts/run_imba_1m.sh --index 13 --output results/hat_false.png
+bash scripts/run_imba_1m.sh --index 38 --output results/oranges_false.png
+bash scripts/run_imba_1m.sh --index 17 --output results/yawn_true.png
+bash scripts/run_imba_1m.sh --index 1 --output results/jump_true.png
 ```
 
-The first command selects indices `5, 6, 7, 13, 14, 15, 16, 18, 21, 22`. The second selects `38, 39, 45, 46, 48, 49, 50, 51, 52, 53`. Each PNG contains the original image, target prompt, and edited image. `--retain-filter true` selects the other branch for comparison.
+Check whether the hat stays off the face, old apple edges disappear, unchanged cat fur survives, and the dog both changes pose and retains its appearance. These cases test different mask meanings despite all having `object=foreground`.
 
-Batch outputs go to `results/imba_1m_r1/`. For a large jump, increase `--target-mask-envelope` or provide a white-on-black `--edit-canvas PATH` for one `--index`. It must cover the intended new pose and is cropped like the input. The canvas alone does not determine the target silhouette.
-
-If you have drawn a larger canvas aligned to the source image, run:
+For batch runs, `--object-filter foreground` and `--retain-filter` select records before applying `--limit`:
 
 ```bash
-bash scripts/run_imba_1m.sh --index 40 --edit-canvas /workspace/cat_edit_canvas.png --output results/cat_wide_canvas.png
+bash scripts/run_imba_1m.sh --all --object-filter foreground --retain-filter false --limit 10 --output results/false_10
+bash scripts/run_imba_1m.sh --all --object-filter foreground --retain-filter true --limit 10 --output results/true_10
 ```
 
-The canvas is an **allowed edit area**, not a ground-truth target silhouette. It is combined with the default envelope and applies only to foreground or object edits.
+The first group begins with indices `5, 6, 13, 15, 16, 18, 21, 22, 23, 24`; the second begins with `0, 1, 2, 3, 4, 8, 9, 10, 11, 12`. Each batch loads Infinity once.
 
-Test one change at a time on the same index and seed. These are experiments, not recommended defaults:
+### Mask controls
 
 ```bash
-bash scripts/run_imba_1m.sh --index 38 --output results/oranges_stable.png
-bash scripts/run_imba_1m.sh --index 38 --composition residual --output results/oranges_residual_only.png
-bash scripts/run_imba_1m.sh --index 38 --target-mask-update replace --output results/oranges_replace_only.png
-bash scripts/run_imba_1m.sh --index 43 --output results/cat_stable.png
-bash scripts/run_imba_1m.sh --index 43 --retain-mode matched --output results/cat_matched_only.png
-bash scripts/run_imba_1m.sh --index 43 --target-mask-update replace --output results/cat_replace_only.png
-bash scripts/run_imba_1m.sh --index 43 --composition residual --output results/cat_residual_only.png
-bash scripts/run_imba_1m.sh --index 43 --pixel-composite --output results/cat_composite_only.png
+bash scripts/run_imba_1m.sh --index 1 --target-mask-envelope 1.0 --output results/jump_wide.png
+bash scripts/run_imba_1m.sh --index 38 --clear-threshold 0.9 --output results/oranges_less_clear.png
+bash scripts/run_imba_1m.sh --index 13 --mask-threshold 0.75 --output results/hat_smaller.png
 ```
 
-`--identity-scales 1` leaves only $R_1$ frozen. `--match-threshold`, `--match-temperature`, `--retain-weight`, `--composite-margin-pixels`, and `--pixel-feather-pixels` expose further controls. Compare coat and face, the requested pose, the vacated area, and boundary seams. The combined experimental path produced visibly worse examples; these isolated ablations identify which change caused which failure.
+`--mask-threshold` is the target-mask **entry** threshold (default 0.65). `--mask-off-threshold` is the exit threshold (default 0.35). `--mask-momentum` controls how quickly evidence changes confidence (default 0.75). `--clear-threshold` requires strong bit disagreement before old masked content is regenerated (default 0.8). `--mask-refine-start-scale 4` means the first probe is at **scale 5** because the CLI uses zero-based scale indices. For retained edits, set `--retain-start-scale` no earlier than this value if you change it.
+
+The initial target mask equals the given mask by default. The default envelope extends 0.75 times the given mask's equivalent square width. It bounds new target content but is not a predicted target silhouette. For a larger jump, increase `--target-mask-envelope` or supply `--edit-canvas PATH` for one index; the canvas must be a white-on-black allowed area aligned to the source image. Neither option replaces the given mask.
+
+```bash
+bash scripts/run_imba_1m.sh --index 1 --edit-canvas /workspace/dog_edit_canvas.png --output results/jump_canvas.png
+```
+
+Test optional appearance and compositing controls one at a time on the same index and seed:
+
+```bash
+bash scripts/run_imba_1m.sh --index 1 --retain-weight 0 --output results/jump_no_identity.png
+bash scripts/run_imba_1m.sh --index 38 --pixel-composite --output results/oranges_composite.png
+```
+
+Pixel compositing remains experimental because prior trials showed boundary seams. `--identity-scales 1` keeps only the first source scale for retained edits; it may increase pose freedom and lower identity fidelity.
+
+The separate [cross-attention mask-only probe](INFINITY_MLN_MASK_PROBE.md) is a different experiment and does not run this editor.
+
+To compare which Infinity cross-attention blocks or heads produce better **LE-VAR edits**, use the [attention ablation runner](LEVAR_ATTENTION_ABLATION.md). It loads the 2B model once for multiple variants, saves scale-wise masks and edited images, and accepts optional target/clear/keep annotations. Start with `python scripts/compare_levar_attention.py --dry-run` before the CUDA run.
 
 ## One-command alternative
 
