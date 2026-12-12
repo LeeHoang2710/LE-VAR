@@ -138,7 +138,7 @@ To compare which Infinity cross-attention blocks or heads produce better **LE-VA
 To test whether retained-object pose failures begin at scale 2, at the early
 write boundary, or during source-object KV fusion, use the
 [retained-object scale ablation](LEVAR_RETAINED_SCALE_ABLATION.md). It fixes the
-mask signal to blocks 0–7 and saves source and edited decodes after each scale.
+mask signal to zero-based blocks 4–12 and saves source and edited decodes after each scale.
 
 ## One-command alternative
 

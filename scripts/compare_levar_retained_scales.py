@@ -1,6 +1,6 @@
-"""Ablate retained-object scale schedules with early attention blocks fixed.
+"""Ablate retained-object scale schedules with attention blocks fixed.
 
-All four variants use cross-attention blocks 0..7 and the same per-scale random
+All four variants use zero-based cross-attention blocks 4..12 and the same per-scale random
 draws. Each variant adds one change to the preceding schedule.
 """
 
@@ -29,7 +29,7 @@ VARIANTS = (
     ScheduleVariant('coarse_canvas', 1, True),
     ScheduleVariant('staged_source_kv', 1, True, 0.10),
 )
-EARLY_BLOCKS = tuple(range(8))
+SALIENCY_BLOCKS = tuple(range(4, 13))
 
 
 class TrajectoryRecorder:
@@ -88,7 +88,7 @@ def main():
     parser.add_argument('--indices', type=int, nargs='+', default=[1, 9, 17, 40])
     parser.add_argument('--seeds', type=int, nargs='+', default=[0])
     parser.add_argument('--dataset', type=Path, default=Path('datasets/final_dataset_IMBA'))
-    parser.add_argument('--output', type=Path, default=Path('results/levar_retained_scale_study'))
+    parser.add_argument('--output', type=Path, default=Path('results/levar_retained_scale_study_b4_12'))
     parser.add_argument('--model-path', type=Path, default=Path('weights/infinity_2b_reg.pth'))
     parser.add_argument('--vae-path', type=Path, default=Path('weights/infinity_vae_d32reg.pth'))
     parser.add_argument('--t5-path', type=Path, default=Path('weights/flan-t5-xl'))
@@ -120,7 +120,7 @@ def main():
 
     plan = {
         'variants': [asdict(v) for v in VARIANTS],
-        'saliency_blocks': list(EARLY_BLOCKS),
+        'saliency_blocks': list(SALIENCY_BLOCKS),
         'saliency_heads': 'all',
         'indices': args.indices, 'seeds': args.seeds,
         'dataset': str(args.dataset), 'pn': args.pn, 'ratio': args.ratio,
@@ -223,7 +223,7 @@ def main():
                         coarse_canvas_end_scale=args.coarse_end_scale,
                         coarse_retain_weight=variant.coarse_retain_weight,
                         coarse_retain_start_scale=3,
-                        saliency_block_indices=EARLY_BLOCKS,
+                        saliency_block_indices=SALIENCY_BLOCKS,
                         diagnostic_callback=diagnostics,
                         trajectory_callback=trajectory,
                         source_trajectory=needs_source,

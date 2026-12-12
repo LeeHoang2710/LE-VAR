@@ -4,7 +4,8 @@ This experiment asks **when a new pose first appears**, whether a wider coarse
 write region helps it form, and whether source-object self-attention preserves
 identity without restoring the old pose. It uses only the source image, its
 given mask, the target prompt, and IMBA's `retain_object=true` flag. Every run
-uses Infinity-2B, the same seed, and **cross-attention blocks 0–7, all heads**
+uses Infinity-2B, the same seed, and **zero-based cross-attention blocks 4–12
+(inclusive), all heads**
 for the adaptive-mask signal.
 
 The four variants are cumulative:
@@ -43,10 +44,10 @@ git pull --ff-only origin test-query
 python scripts/compare_levar_retained_scales.py --dry-run
 python scripts/compare_levar_retained_scales.py \
   --indices 1 --seeds 0 \
-  --output results/levar_retained_scale_pilot
+  --output results/levar_retained_scale_pilot_b4_12
 python scripts/compare_levar_retained_scales.py \
   --indices 1 9 17 40 --seeds 0 \
-  --output results/levar_retained_scale_study
+  --output results/levar_retained_scale_study_b4_12
 ```
 
 The pilot runs four variants on the dog to check the GPU path. The full command
@@ -64,7 +65,7 @@ one radius change and a different output directory:
 python scripts/compare_levar_retained_scales.py \
   --indices 1 9 17 40 --seeds 0 \
   --canvas-margin-fraction 0.25 \
-  --output results/levar_retained_scale_study_margin25
+  --output results/levar_retained_scale_study_b4_12_margin25
 ```
 
 The default `0.15` means a 154-pixel dilation radius at 1024 pixels. It is
@@ -108,8 +109,9 @@ Look for these causal patterns:
 
 This experiment does not compare source and target prompts. Empty text remains
 a reference condition, not a source description. The run uses independent
-per-scale random draws with the same seed across variants, so its baseline may
-differ from the previous block study's `early` image even though blocks 0–7 are
-fixed in both. The stale-clear-mask case found in that study is also corrected
+per-scale random draws with the same seed across variants. Its baseline is not
+directly comparable with the previous block study's `early` image: that study
+used blocks 0–7 and a different random-number schedule. The stale-clear-mask
+case found in that study is also corrected
 for this run: a clear proposal does not persist to a scale without reliable
 disagreement evidence.
