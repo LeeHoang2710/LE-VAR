@@ -96,7 +96,8 @@ class Diagnostics:
                  selected_token_positions=(), coarse_canvas_active=False,
                  source_object_weight=0.0, source_bit_replay_fraction=0.0,
                  source_bit_replay_coverage=0.0, source_bit_replay_map=None,
-                 source_delta_flip_fraction=0.0, source_delta_flip_map=None):
+                 source_delta_flip_fraction=0.0, source_delta_flip_map=None,
+                 source_retain_gate_mean=0.0, source_retain_gate_max=0.0):
         import numpy as np
         import torch.nn.functional as F
         from PIL import Image
@@ -123,6 +124,8 @@ class Diagnostics:
             'selected_token_positions': list(selected_token_positions),
             'coarse_canvas_active': bool(coarse_canvas_active),
             'source_object_weight': float(source_object_weight),
+            'source_retain_gate_mean': float(source_retain_gate_mean),
+            'source_retain_gate_max': float(source_retain_gate_max),
             'source_bit_replay_fraction': float(source_bit_replay_fraction),
             'source_bit_replay_coverage': float(source_bit_replay_coverage),
             'source_delta_flip_fraction': float(source_delta_flip_fraction),

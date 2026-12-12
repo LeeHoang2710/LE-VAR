@@ -159,6 +159,8 @@ class LEVARController:
         self.source_object_key_mask = None
         self.source_preserve_key_mask = None
         self.retain_weight = 0.0
+        self.record_retain_gate = False
+        self.retain_gate_by_layer = {}
         self.saliency_maps = []
         self.probe_block_maps = {}
         self.selected_token_indices = None
@@ -198,6 +200,7 @@ class LEVARController:
                               and scale_index >= self.retain_start_scale else 0.0)
         if retain_weight_override is not None:
             self.retain_weight = retain_weight_override
+        self.retain_gate_by_layer = {}
         self.saliency_maps = []
         self._swap(self.edited_cache)
 
@@ -368,6 +371,13 @@ class LEVARController:
                 strength = strength * self.retain_weight
                 if self.retain_query_mask is not None:
                     strength = strength * self.retain_query_mask[:, None, :, None].to(strength.dtype)
+                if self.record_retain_gate:
+                    active = self.query_mask.bool()[:, None, :, None]
+                    active_strength = torch.where(active, strength.float(), 0.)
+                    mean_gate = active_strength.sum() / (
+                        active.sum() * strength.shape[1]).clamp_min(1)
+                    self.retain_gate_by_layer[self.block_index[module]] = (
+                        mean_gate.detach(), active_strength.amax().detach())
                 out_edit = out_edit.lerp(out_object, strength)
         weight = self.query_mask[:, None, :, None].to(out_bg.dtype)
         out = out_bg.lerp(out_edit, weight)
@@ -561,6 +571,7 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
         saliency_block_indices=saliency_block_indices,
         saliency_head_indices=saliency_head_indices,
     )
+    controller.record_retain_gate = diagnostic_callback is not None
     try:
         for scale_index, (_, height, width) in enumerate(scale_schedule):
             saliency = None
@@ -815,6 +826,7 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
                 output_code = merged
             output_bits.append(output_code)
             if diagnostic_callback is not None:
+                gate_values = list(controller.retain_gate_by_layer.values())
                 diagnostic_callback(
                     scale_index=scale_index, attention=saliency, disagreement=disagreement,
                     disagreement_reliable=reliable_disagreement,
@@ -826,6 +838,10 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
                     selected_token_positions=selected_token_positions,
                     coarse_canvas_active=coarse_canvas_active,
                     source_object_weight=controller.retain_weight,
+                    source_retain_gate_mean=(float(torch.stack([value[0] for value in gate_values]).mean().item())
+                                             if gate_values else 0.0),
+                    source_retain_gate_max=(float(torch.stack([value[1] for value in gate_values]).amax().item())
+                                            if gate_values else 0.0),
                     source_bit_replay_fraction=replay_fraction,
                     source_bit_replay_coverage=replay_coverage,
                     source_bit_replay_map=replay_map,
