@@ -440,7 +440,8 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
                write_min_coverage=0.05, reject_full_grid_write=False,
                source_bit_replay_threshold=None, source_bit_replay_start_scale=6,
                source_delta_min_log_odds=None,
-               source_delta_min_target_probability=0.6):
+               source_delta_min_target_probability=0.6,
+               source_delta_start_scale=3):
     """Return an edited image and sampled bit labels for one source image.
 
     The image must be in [-1, 1]; given_mask is the given edit anchor.
@@ -472,6 +473,9 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
             raise ValueError('source-delta editing and source bit replay are separate ablations')
         if source_delta_min_log_odds < 0 or not 0.5 < source_delta_min_target_probability < 1:
             raise ValueError('source-delta thresholds must be nonnegative and target probability in (0.5, 1)')
+        if (not isinstance(source_delta_start_scale, int)
+                or not 3 <= source_delta_start_scale <= len(scale_schedule)):
+            raise ValueError('source_delta_start_scale must be within scales 3..K')
     if min(composite_margin_pixels, pixel_feather_pixels) < 0:
         raise ValueError('composite margin and feather pixels must be nonnegative')
     if not isinstance(identity_scales, int) or not 1 <= identity_scales <= len(scale_schedule):
@@ -581,7 +585,8 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
             # Probe the *current* scale before its routed edit pass. Standard SA in
             # probe mode uses edited history; finish_probe restores that history.
             probe_for_mask = object_type != 'background' and scale_index >= mask_refine_start_scale
-            probe_for_delta = source_delta_min_log_odds is not None and scale_index >= 2
+            probe_for_delta = (source_delta_min_log_odds is not None
+                               and scale_index + 1 >= source_delta_start_scale)
             if probe_for_mask or probe_for_delta:
                 anchor = mask_at_scale(source_edit_mask, height, width)
                 envelope_at_scale = mask_at_scale(target_envelope, height, width)
@@ -724,7 +729,7 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
                 edited_up = source_up
                 output_code = source_code
             else:
-                if source_delta_min_log_odds is not None:
+                if probe_for_delta:
                     if target_probe_logits is None or null_probe_logits is None:
                         raise RuntimeError('Source-delta editing requires shared-context text probes')
                     source_labels = _source_labels_at_transformer_scale(

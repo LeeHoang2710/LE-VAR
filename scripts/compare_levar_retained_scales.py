@@ -21,6 +21,7 @@ class ScheduleVariant:
     coarse_retain_weight: float | None = None
     source_bit_replay_threshold: float | None = None
     source_delta_min_log_odds: float | None = None
+    source_delta_start_scale: int | None = None
 
 
 VARIANTS = (
@@ -128,7 +129,8 @@ def main(*, variants=VARIANTS,
 
     plan = {
         'variants': [{key: value for key, value in asdict(v).items()
-                      if key not in ('source_bit_replay_threshold', 'source_delta_min_log_odds')
+                      if key not in ('source_bit_replay_threshold',
+                                     'source_delta_min_log_odds', 'source_delta_start_scale')
                       or value is not None}
                      for v in variants],
         'saliency_blocks': list(SALIENCY_BLOCKS),
@@ -150,8 +152,13 @@ def main(*, variants=VARIANTS,
     }
     if any(v.source_bit_replay_threshold is not None for v in variants):
         plan['source_bit_replay_start_scale'] = 6
-    if any(v.source_delta_min_log_odds is not None for v in variants):
-        plan['source_delta_start_scale'] = 3
+    delta_starts = {v.name: v.source_delta_start_scale or 3 for v in variants
+                    if v.source_delta_min_log_odds is not None}
+    if delta_starts:
+        if len(set(delta_starts.values())) == 1:
+            plan['source_delta_start_scale'] = next(iter(delta_starts.values()))
+        else:
+            plan['source_delta_start_scales'] = delta_starts
         plan['source_delta_min_target_probability'] = 0.6
     if args.dry_run:
         print(json.dumps(plan, indent=2))
@@ -223,7 +230,7 @@ def main(*, variants=VARIANTS,
                                for scale in range(1, len(schedule) + 1)]
                 source_paths = [source_dir / f'stage_{scale:02d}.png'
                                 for scale in range(1, len(schedule) + 1)]
-                needs_source = variant.name == 'baseline' and not all(p.is_file() for p in source_paths)
+                needs_source = variant == variants[0] and not all(p.is_file() for p in source_paths)
                 if (metrics_path.is_file() and (run_dir / 'edited.png').is_file()
                         and (run_dir / 'comparison.png').is_file()
                         and all((run_dir / f'{name}.png').is_file()
@@ -257,6 +264,7 @@ def main(*, variants=VARIANTS,
                         source_bit_replay_start_scale=6,
                         source_delta_min_log_odds=variant.source_delta_min_log_odds,
                         source_delta_min_target_probability=0.6,
+                        source_delta_start_scale=variant.source_delta_start_scale or 3,
                     )
                 edited = to_pil_image(result[0].float().add(1).div(2).clamp(0, 1).cpu())
                 edited.save(run_dir / 'edited.png')
@@ -268,6 +276,7 @@ def main(*, variants=VARIANTS,
                 coarse_steps = [step for step in diagnostics.steps
                                 if 3 <= step['scale'] <= args.coarse_end_scale]
                 replay_steps = [step for step in diagnostics.steps if step['scale'] >= 6]
+                delta_steps = [step for step in diagnostics.steps if step['scale'] >= 3]
                 row = {
                     'variant': variant.name, 'index': index, 'seed': seed,
                     'retain_object': True, **scores,
@@ -290,8 +299,8 @@ def main(*, variants=VARIANTS,
                         step['source_bit_replay_fraction'] for step in replay_steps
                     ) / len(replay_steps),
                     'mean_source_delta_flip_fraction': sum(
-                        step['source_delta_flip_fraction'] for step in coarse_steps
-                    ) / len(coarse_steps),
+                        step['source_delta_flip_fraction'] for step in delta_steps
+                    ) / len(delta_steps),
                     'comparison': str(run_dir / 'comparison.png'),
                     'scale_steps': diagnostics.steps,
                 }

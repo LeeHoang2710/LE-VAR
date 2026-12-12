@@ -70,3 +70,7 @@ appearance survive to scale 13 without duplicate anatomy. A low flip
 fraction with no pose means the thresholds are too conservative. A high flip
 fraction with identity drift means the source anchor alone is insufficient.
 This is a training-free hypothesis, not an established fix.
+
+The first dog pilot preserved more appearance but underapplied the jump. The
+[delta-switch ablation](LEVAR_DELTA_SWITCH_ABLATION.md) tests target sampling
+for early pose scales followed by source-delta updates for later identity.
