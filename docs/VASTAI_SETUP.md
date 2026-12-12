@@ -82,7 +82,7 @@ ls -lh results/oranges_adaptive.png
 
 Case 38 replaces apples with oranges. The PNG contains the original image, target prompt, and edited image. The default now runs **read-only target and null probes before scales 5–13**, updates a target region with hysteresis, and clears old source positions only when bit disagreement is high. It uses the target prompt and given mask; IMBA's `object_prompt` field is not used at runtime. The default keeps discrete bit composition. For `retain_object=true`, source-appearance attention begins with spatial routing at scale 5 and uses matched mode with a 0.3 maximum weight.
 
-See [the step-by-step methodology](LEVAR_METHOD.md) for the exact equations and four IMBA examples. These are experimental settings. Full Infinity-2B CUDA image quality for the refactor has not yet been verified.
+See [the step-by-step methodology](LEVAR_METHOD.md) for the exact equations and four IMBA examples. The eight-case Infinity-2B block study ran successfully, but its retained-object pose edits were poor; the new scale ablation tests where they fail.
 
 ## Step 7 — Check both foreground branches
 
@@ -135,6 +135,11 @@ The separate [cross-attention mask-only probe](INFINITY_MLN_MASK_PROBE.md) is a 
 
 To compare which Infinity cross-attention blocks or heads produce better **LE-VAR edits**, use the [attention ablation runner](LEVAR_ATTENTION_ABLATION.md). It loads the 2B model once for multiple variants, saves scale-wise masks and edited images, and accepts optional target/clear/keep annotations. Start with `python scripts/compare_levar_attention.py --dry-run` before the CUDA run.
 
+To test whether retained-object pose failures begin at scale 2, at the early
+write boundary, or during source-object KV fusion, use the
+[retained-object scale ablation](LEVAR_RETAINED_SCALE_ABLATION.md). It fixes the
+mask signal to blocks 0–7 and saves source and edited decodes after each scale.
+
 ## One-command alternative
 
 After checking the GPU and disk in Step 1, the setup script performs Steps 2–5 with the same package versions and prebuilt FlashAttention wheel:
@@ -147,4 +152,4 @@ cd /workspace/LE-VAR
 bash scripts/run_imba_1m.sh --index 38
 ```
 
-The script requires root or `sudo` to install system image libraries. Full Infinity-2B CUDA inference for this refactor remains unverified; run one case before the whole dataset. Save results outside the instance before deleting it.
+The script requires root or `sudo` to install system image libraries. Run one case before the whole dataset, and save results outside the instance before deleting it.

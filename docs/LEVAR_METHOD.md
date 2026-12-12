@@ -79,3 +79,7 @@ The match strength λ is at most 0.30 and applies only to target queries in late
 **Sweater addition (`retain_object=false`):** The marked cat torso seeds Tₖ. Sweater-relevant cells remain target-conditioned; cat and background cells that leave Tₖ keep source bits unless Cₖ calls for clearing. No extra source-object KV is blended into target queries.
 
 These are intended mechanics, not measured outputs. A later mask change cannot undo bits already committed at an earlier scale.
+
+The [retained-object scale ablation](LEVAR_RETAINED_SCALE_ABLATION.md) tests
+earlier geometry writes and staged source-object KV. Its canvas and trajectory
+outputs are experimental options; they are not the default method above.

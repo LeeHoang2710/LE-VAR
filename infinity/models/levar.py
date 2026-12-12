@@ -92,6 +92,18 @@ def expand_mask(mask: torch.Tensor, fraction: float) -> torch.Tensor:
     return F.max_pool2d(mask, 2 * radius + 1, stride=1, padding=radius)
 
 
+def coarse_canvas_from_mask(mask: torch.Tensor, margin_fraction: float) -> torch.Tensor:
+    """Dilate a source mask by a fraction of the shorter image side."""
+    if not 0 <= margin_fraction <= 0.5:
+        raise ValueError('coarse canvas margin fraction must be in [0, 0.5]')
+    mask = (mask > 0.5).float()
+    if margin_fraction == 0:
+        return mask
+    radius = max(1, round(min(mask.shape[-2:]) * margin_fraction))
+    mask = F.max_pool2d(mask, (1, 2 * radius + 1), stride=1, padding=(0, radius))
+    return F.max_pool2d(mask, (2 * radius + 1, 1), stride=1, padding=(radius, 0))
+
+
 class LEVARController:
     """Keeps source and edited KV histories separate during scale-wise replay."""
 
@@ -140,6 +152,7 @@ class LEVARController:
         self.edited_cache = {}
         self.mode = None
         self.query_mask = None
+        self.retain_query_mask = None
         self.key_mask = None
         self.source_object_key_mask = None
         self.source_preserve_key_mask = None
@@ -171,14 +184,18 @@ class LEVARController:
 
     def edit_step(self, query_mask: torch.Tensor, key_mask: torch.Tensor,
                   source_object_key_mask: torch.Tensor,
-                  source_preserve_key_mask: torch.Tensor, scale_index: int):
+                  source_preserve_key_mask: torch.Tensor, scale_index: int,
+                  retain_weight_override=None, retain_query_mask=None):
         self.mode = 'edit'
         self.query_mask = query_mask
+        self.retain_query_mask = retain_query_mask
         self.key_mask = key_mask
         self.source_object_key_mask = source_object_key_mask
         self.source_preserve_key_mask = source_preserve_key_mask
         self.retain_weight = (self.configured_retain_weight if self.retain_object
                               and scale_index >= self.retain_start_scale else 0.0)
+        if retain_weight_override is not None:
+            self.retain_weight = retain_weight_override
         self.saliency_maps = []
         self._swap(self.edited_cache)
 
@@ -347,6 +364,8 @@ class LEVARController:
                 )
                 strength = self._source_match_weight(q, object_k).to(out_edit.dtype)
                 strength = strength * self.retain_weight
+                if self.retain_query_mask is not None:
+                    strength = strength * self.retain_query_mask[:, None, :, None].to(strength.dtype)
                 out_edit = out_edit.lerp(out_object, strength)
         weight = self.query_mask[:, None, :, None].to(out_bg.dtype)
         out = out_bg.lerp(out_edit, weight)
@@ -402,6 +421,8 @@ def _adaptive_regions(attention, disagreement, previous_confidence, previous_tar
 def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_schedule,
                null_text_condition, edit_text_condition, *, retain_object=False,
                object_type='foreground', object_token_indices=(), edit_canvas=None,
+               coarse_edit_canvas=None, coarse_canvas_end_scale=7,
+               coarse_retain_weight=None, coarse_retain_start_scale=3,
                target_mask_scale=0.0,
                target_mask_envelope=0.75, mask_threshold=0.65,
                mask_off_threshold=0.35, mask_momentum=0.75, clear_threshold=0.8,
@@ -412,7 +433,8 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
                composite_margin_pixels=8, pixel_feather_pixels=8,
                top_k=900, top_p=0.97, temperature=1.0, seed=None,
                saliency_block_indices=None, saliency_head_indices=None,
-               diagnostic_callback=None):
+               diagnostic_callback=None, trajectory_callback=None,
+               source_trajectory=False, per_scale_seed=False):
     """Return an edited image and sampled bit labels for one source image.
 
     The image must be in [-1, 1]; given_mask is the given edit anchor.
@@ -432,6 +454,13 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
         raise ValueError('composite margin and feather pixels must be nonnegative')
     if not isinstance(identity_scales, int) or not 1 <= identity_scales <= len(scale_schedule):
         raise ValueError('identity_scales must be between 1 and the number of scales')
+    if not isinstance(coarse_canvas_end_scale, int) or not 2 <= coarse_canvas_end_scale <= len(scale_schedule):
+        raise ValueError('coarse_canvas_end_scale must be a one-based scale in 2..K')
+    if coarse_retain_weight is not None:
+        if coarse_edit_canvas is None or not 0 <= coarse_retain_weight <= 1:
+            raise ValueError('coarse_retain_weight requires a canvas and must be in [0, 1]')
+        if not isinstance(coarse_retain_start_scale, int) or not 2 <= coarse_retain_start_scale <= coarse_canvas_end_scale:
+            raise ValueError('coarse_retain_start_scale must be within the canvas scale interval')
     if object_type not in ('foreground', 'background', 'object'):
         raise ValueError('object_type must be foreground, background, or object')
     if object_type != 'background' and not object_token_indices:
@@ -455,6 +484,14 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
         if object_type == 'background':
             raise ValueError('edit_canvas is only used for foreground or object edits')
         edit_canvas = (edit_canvas > 0.5).float()
+    if coarse_edit_canvas is not None:
+        if object_type != 'foreground' or not retain_object:
+            raise ValueError('coarse_edit_canvas is only for retained foreground edits')
+        if coarse_edit_canvas.shape != given_mask.shape:
+            raise ValueError('coarse_edit_canvas must have the same shape as given_mask')
+        coarse_edit_canvas = (coarse_edit_canvas > 0.5).float()
+        if ((given_mask > 0.5) & (coarse_edit_canvas < 0.5)).any():
+            raise ValueError('coarse_edit_canvas must contain the given mask')
     source_edit_mask = 1 - given_mask if object_type == 'background' else given_mask
     # The envelope bounds target-mask expansion. The VAE decoder may still alter
     # exterior pixels unless optional pixel compositing is enabled.
@@ -464,6 +501,8 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
                        else expand_mask(given_mask, target_mask_envelope))
     if edit_canvas is not None:
         target_envelope = torch.maximum(target_envelope, edit_canvas)
+    if coarse_edit_canvas is not None:
+        target_envelope = torch.maximum(target_envelope, coarse_edit_canvas)
     target_mask = target_seed
     mask_confidence = target_seed * mask_threshold
     clear_mask = torch.zeros_like(target_seed)
@@ -502,6 +541,10 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
             block_attention = None
             disagreement = None
             reliable_disagreement = False
+            disagreement_p95 = None
+            selected_token_positions = ()
+            # A clear proposal is valid only at the scale where it was measured.
+            clear_mask = torch.zeros_like(clear_mask)
             source_code = source_bits[scale_index]
             if source_code.shape[0] != 1 or source_code.ndim != 5:
                 raise ValueError('Expected source bit codes shaped [1, 1, H, W, D]')
@@ -529,6 +572,13 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
                                              rope2d_freqs_grid=model.rope2d_freqs_grid,
                                              scale_ind=scale_index)
                     saliency = controller.target_saliency(height, width)
+                    if controller.selected_token_indices is not None:
+                        valid_token_positions = [i for i in object_token_indices
+                                                 if i < edit_kv[0].shape[0]]
+                        selected_token_positions = tuple(
+                            int(valid_token_positions[int(i)])
+                            for i in controller.selected_token_indices.tolist()
+                        )
                     if collect_block_maps:
                         block_attention = controller.block_attention_maps(height, width)
                 finally:
@@ -557,6 +607,7 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
                                                  mode='bilinear', align_corners=False)
                     reference = disagreement[target_envelope > 0.5]
                     scale = torch.quantile(reference, 0.95) if reference.numel() else disagreement.new_tensor(0.)
+                    disagreement_p95 = float(scale.item())
                     reliable_disagreement = bool(scale > 0.05)
                     if reliable_disagreement:
                         disagreement = (disagreement / scale).clamp(0, 1)
@@ -571,10 +622,18 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
                         reliable_disagreement)
 
             early_global = object_type != 'background' and scale_index < mask_refine_start_scale
-            target_queries = (torch.ones(1, height * width, device=image.device)
-                              if early_global else mask_at_scale(target_mask, height, width,
-                                                                 fully_inside=object_type == 'background'))
-            if early_global or object_type == 'background':
+            coarse_canvas_active = (coarse_edit_canvas is not None
+                                    and 1 <= scale_index < coarse_canvas_end_scale)
+            if early_global:
+                target_queries = torch.ones(1, height * width, device=image.device)
+            elif coarse_canvas_active:
+                target_queries = mask_at_scale(coarse_edit_canvas, height, width)
+            else:
+                target_queries = mask_at_scale(target_mask, height, width,
+                                               fully_inside=object_type == 'background')
+            if coarse_canvas_active:
+                write_region = coarse_edit_canvas
+            elif early_global or object_type == 'background':
                 write_region = torch.maximum(source_edit_mask, target_mask)
             else:
                 write_region = torch.maximum(target_mask, clear_mask)
@@ -590,8 +649,14 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
             source_preserve_key_mask = torch.cat(preserve_key_history, dim=1)
 
             keep_source_scale = scale_index == 0 or (retain_object and scale_index < identity_scales)
+            weak_retain = (coarse_canvas_active and coarse_retain_weight is not None
+                           and scale_index + 1 >= coarse_retain_start_scale)
+            retain_anchor = (mask_at_scale(given_mask, height, width)
+                             if weak_retain else None)
             controller.edit_step(target_queries, key_mask, source_object_key_mask,
-                                 source_preserve_key_mask, scale_index)
+                                 source_preserve_key_mask, scale_index,
+                                 retain_weight_override=(coarse_retain_weight if weak_retain else None),
+                                 retain_query_mask=retain_anchor)
             controller.collect_saliency = False
             edited_hidden = model.add_lvl_embeding(edited_stage.clone(), scale_index, scale_schedule)
             spatial_ada = null_ada.lerp(edit_ada, target_queries[:, :, None, None].to(null_ada.dtype))
@@ -618,6 +683,8 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
                     edit_cond.float().unsqueeze(1), target_queries.unsqueeze(-1).float()
                 )
                 logits = model.get_logits(edited_hidden, spatial_cond).div(temperature).reshape(1, height * width, -1, 2)
+                if per_scale_seed and seed is not None:
+                    rng.manual_seed(seed + 104729 * scale_index)
                 sampled = sample_with_top_k_top_p_also_inplace_modifying_logits_(
                     logits.reshape(1, -1, 2), top_k=min(top_k, 2), top_p=top_p, rng=rng, num_samples=1
                 )[:, :, 0].reshape(1, height, width, -1)
@@ -649,14 +716,25 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
                     clear=clear_mask, write_region=write_region,
                     actual_write_region=actual_write_region,
                     block_attention=block_attention,
+                    disagreement_p95=disagreement_p95,
+                    selected_token_positions=selected_token_positions,
+                    coarse_canvas_active=coarse_canvas_active,
+                    source_object_weight=controller.retain_weight,
                 )
             source_sum = source_up if source_sum is None else source_sum + source_up
             edited_sum = edited_up if edited_sum is None else edited_sum + edited_up
+            if trajectory_callback is not None:
+                stage_image = vae.decode(edited_sum.squeeze(-3)).float()
+                source_stage_image = (vae.decode(source_sum.squeeze(-3)).float()
+                                      if source_trajectory else None)
+                trajectory_callback(scale_index=scale_index, edited_image=stage_image,
+                                    source_image=source_stage_image)
             if scale_index + 1 < len(scale_schedule):
                 next_shape = vae_schedule[scale_index + 1]
                 source_stage = _next_stage(model, vae, source_sum, next_shape, model.apply_spatial_patchify)
                 edited_stage = _next_stage(model, vae, edited_sum, next_shape, model.apply_spatial_patchify)
-        result = vae.decode(edited_sum.squeeze(-3)).float()
+        result = (stage_image if trajectory_callback is not None
+                  else vae.decode(edited_sum.squeeze(-3)).float())
         if pixel_composite:
             # Optional exact exterior preservation; can introduce visible seams.
             final_write_region = ever_write_region

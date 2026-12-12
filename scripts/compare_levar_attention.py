@@ -87,11 +87,14 @@ class Diagnostics:
         self.steps = []
         self.final_target = None
         self.final_clear = None
+        self.all_write_union = None
         self.late_write_union = None
 
     def __call__(self, *, scale_index, attention, disagreement,
                  disagreement_reliable, confidence, target, clear, write_region,
-                 actual_write_region, block_attention):
+                 actual_write_region, block_attention, disagreement_p95=None,
+                 selected_token_positions=(), coarse_canvas_active=False,
+                 source_object_weight=0.0):
         import numpy as np
         import torch.nn.functional as F
         from PIL import Image
@@ -102,8 +105,11 @@ class Diagnostics:
         clear_cpu = clear[0, 0].detach().float().cpu().numpy() > 0.5
         write_cpu = actual_write_region[0, 0].detach().float().cpu().numpy() > 0.5
         self.final_target, self.final_clear = target_cpu, clear_cpu
-        self.late_write_union = (write_cpu if self.late_write_union is None
-                                 else self.late_write_union | write_cpu)
+        self.all_write_union = (write_cpu if self.all_write_union is None
+                                else self.all_write_union | write_cpu)
+        if scale_index >= 4:
+            self.late_write_union = (write_cpu if self.late_write_union is None
+                                     else self.late_write_union | write_cpu)
         self.steps.append({
             'scale': scale_index + 1,
             'target_fraction': float(target_cpu.mean()),
@@ -111,6 +117,10 @@ class Diagnostics:
             'write_fraction': float(write_cpu.mean()),
             'planned_write_fraction': float(write_region.mean().item()),
             'disagreement_reliable': bool(disagreement_reliable),
+            'disagreement_p95': disagreement_p95,
+            'selected_token_positions': list(selected_token_positions),
+            'coarse_canvas_active': bool(coarse_canvas_active),
+            'source_object_weight': float(source_object_weight),
             'mean_confidence': float(confidence.mean().item()),
         })
         rgb = np.zeros((*target_cpu.shape, 3), dtype=np.uint8)
@@ -118,6 +128,9 @@ class Diagnostics:
         rgb[clear_cpu] = (50, 120, 245)
         Image.fromarray(rgb).resize((256, 256), Image.Resampling.NEAREST).save(
             self.output / f'mask_scale_{scale_index + 1:02d}.png')
+        Image.fromarray(write_cpu.astype(np.uint8) * 255).resize(
+            (256, 256), Image.Resampling.NEAREST).save(
+                self.output / f'write_scale_{scale_index + 1:02d}.png')
         if attention is not None:
             maps = {'attention_raw': attention}
             if disagreement is not None:
@@ -148,13 +161,14 @@ class Diagnostics:
         for name, values in (
             ('target_final', self.final_target),
             ('clear_final', self.final_clear),
+            ('all_write_union', self.all_write_union),
             ('late_write_union', self.late_write_union),
         ):
             Image.fromarray(np.asarray(values, dtype=np.uint8) * 255).save(
                 self.output / f'{name}.png')
 
 
-def score_diagnostics(diagnostics: Diagnostics, annotations: dict):
+def score_diagnostics(diagnostics: Diagnostics, annotations: dict, write_mask=None):
     import numpy as np
 
     target, clear, keep = (annotations.get(role) for role in ('target', 'clear', 'keep'))
@@ -164,7 +178,8 @@ def score_diagnostics(diagnostics: Diagnostics, annotations: dict):
         'keep_write_fraction': None,
     }
     if keep is not None and keep.any():
-        scores['keep_write_fraction'] = float((diagnostics.late_write_union & keep).sum() / keep.sum())
+        write_mask = diagnostics.late_write_union if write_mask is None else write_mask
+        scores['keep_write_fraction'] = float((write_mask & keep).sum() / keep.sum())
     return scores
 
 
