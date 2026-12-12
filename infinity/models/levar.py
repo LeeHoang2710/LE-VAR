@@ -75,13 +75,15 @@ def load_binary_mask(path: str | Path, height: int, width: int, device: torch.de
 
 
 def mask_at_scale(edit_mask: torch.Tensor, height: int, width: int,
-                  *, fully_inside: bool = False) -> torch.Tensor:
+                  *, fully_inside: bool = False, min_coverage: float = 0.05) -> torch.Tensor:
     """Area-project masks without turning a cell on for one stray pixel."""
+    if not 0 <= min_coverage < 1:
+        raise ValueError('min_coverage must be in [0, 1)')
     if height * width == 1:
         return torch.zeros(edit_mask.shape[0], 1, device=edit_mask.device, dtype=edit_mask.dtype)
     if fully_inside:
         return (F.adaptive_avg_pool2d(edit_mask, (height, width)) > 0.99).float().flatten(1)
-    return (F.adaptive_avg_pool2d(edit_mask, (height, width)) > 0.05).float().flatten(1)
+    return (F.adaptive_avg_pool2d(edit_mask, (height, width)) > min_coverage).float().flatten(1)
 
 
 def expand_mask(mask: torch.Tensor, fraction: float) -> torch.Tensor:
@@ -434,7 +436,8 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
                top_k=900, top_p=0.97, temperature=1.0, seed=None,
                saliency_block_indices=None, saliency_head_indices=None,
                diagnostic_callback=None, trajectory_callback=None,
-               source_trajectory=False, per_scale_seed=False):
+               source_trajectory=False, per_scale_seed=False,
+               write_min_coverage=0.05, reject_full_grid_write=False):
     """Return an edited image and sampled bit labels for one source image.
 
     The image must be in [-1, 1]; given_mask is the given edit anchor.
@@ -450,6 +453,8 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
         raise ValueError('clear_threshold must be in (0,1] and retain_weight in [0,1]')
     if match_temperature <= 0:
         raise ValueError('match_temperature must be positive')
+    if not 0 <= write_min_coverage < 1:
+        raise ValueError('write_min_coverage must be in [0, 1)')
     if min(composite_margin_pixels, pixel_feather_pixels) < 0:
         raise ValueError('composite margin and feather pixels must be nonnegative')
     if not isinstance(identity_scales, int) or not 1 <= identity_scales <= len(scale_schedule):
@@ -623,14 +628,16 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
 
             early_global = object_type != 'background' and scale_index < mask_refine_start_scale
             coarse_canvas_active = (coarse_edit_canvas is not None
-                                    and 1 <= scale_index < coarse_canvas_end_scale)
+                                    and identity_scales <= scale_index < coarse_canvas_end_scale)
             if early_global:
                 target_queries = torch.ones(1, height * width, device=image.device)
             elif coarse_canvas_active:
-                target_queries = mask_at_scale(coarse_edit_canvas, height, width)
+                target_queries = mask_at_scale(coarse_edit_canvas, height, width,
+                                               min_coverage=write_min_coverage)
             else:
                 target_queries = mask_at_scale(target_mask, height, width,
-                                               fully_inside=object_type == 'background')
+                                               fully_inside=object_type == 'background',
+                                               min_coverage=write_min_coverage)
             if coarse_canvas_active:
                 write_region = coarse_edit_canvas
             elif early_global or object_type == 'background':
@@ -639,7 +646,8 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
                 write_region = torch.maximum(target_mask, clear_mask)
             ever_write_region = torch.maximum(ever_write_region, write_region)
             write_mask = mask_at_scale(write_region, height, width,
-                                       fully_inside=object_type == 'background')
+                                       fully_inside=object_type == 'background',
+                                       min_coverage=write_min_coverage)
             source_anchor_at_scale = mask_at_scale(given_mask, height, width)
             write_mask_history.append(write_mask)
             source_anchor_history.append(source_anchor_at_scale)
@@ -649,9 +657,18 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
             source_preserve_key_mask = torch.cat(preserve_key_history, dim=1)
 
             keep_source_scale = scale_index == 0 or (retain_object and scale_index < identity_scales)
+            if reject_full_grid_write and not keep_source_scale and bool(write_mask.bool().all()):
+                raise RuntimeError(
+                    f'Full-grid write at scale {scale_index + 1} ({height}x{width}); '
+                    'reduce the canvas or raise write_min_coverage'
+                )
+            # The ablation adds weak source KV only before the ordinary retain
+            # schedule begins, so canvas and staged runs match from that point on.
             weak_retain = (coarse_canvas_active and coarse_retain_weight is not None
-                           and scale_index + 1 >= coarse_retain_start_scale)
-            retain_anchor = (mask_at_scale(given_mask, height, width)
+                           and coarse_retain_start_scale <= scale_index + 1
+                           and scale_index < retain_start_scale)
+            retain_anchor = (mask_at_scale(given_mask, height, width,
+                                          min_coverage=write_min_coverage)
                              if weak_retain else None)
             controller.edit_step(target_queries, key_mask, source_object_key_mask,
                                  source_preserve_key_mask, scale_index,
@@ -695,7 +712,14 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
                     raise ValueError(f'Sampled bits {sampled.shape} do not match source bits {source_code.shape}')
                 code_height, code_width = source_code.shape[2:4]
                 code_mask = mask_at_scale(write_region, code_height, code_width,
-                                          fully_inside=object_type == 'background')
+                                          fully_inside=object_type == 'background',
+                                          min_coverage=write_min_coverage)
+                if reject_full_grid_write and bool(code_mask.bool().all()):
+                    raise RuntimeError(
+                        f'Full code-grid write at scale {scale_index + 1} '
+                        f'({code_height}x{code_width}); reduce the canvas or '
+                        'raise write_min_coverage'
+                    )
                 if diagnostic_callback is not None:
                     actual_write_region = F.interpolate(
                         code_mask.reshape(1, 1, code_height, code_width),

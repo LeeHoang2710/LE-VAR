@@ -1,7 +1,6 @@
-"""Ablate retained-object scale schedules with attention blocks fixed.
+"""Compare a bounded early canvas and early source KV with blocks 4..12 fixed.
 
-All four variants use zero-based cross-attention blocks 4..12 and the same per-scale random
-draws. Each variant adds one change to the preceding schedule.
+All variants copy source bits at scales 1-2 and use the same per-scale random draws.
 """
 
 import argparse
@@ -18,16 +17,14 @@ from compare_levar_attention import (Diagnostics, load_annotation,
 @dataclass(frozen=True)
 class ScheduleVariant:
     name: str
-    identity_scales: int
     use_coarse_canvas: bool
     coarse_retain_weight: float | None = None
 
 
 VARIANTS = (
-    ScheduleVariant('baseline', 2, False),
-    ScheduleVariant('no_scale2_copy', 1, False),
-    ScheduleVariant('coarse_canvas', 1, True),
-    ScheduleVariant('staged_source_kv', 1, True, 0.10),
+    ScheduleVariant('baseline', False),
+    ScheduleVariant('coarse_canvas', True),
+    ScheduleVariant('staged_source_kv', True, 0.10),
 )
 SALIENCY_BLOCKS = tuple(range(4, 13))
 
@@ -76,7 +73,9 @@ def save_trajectory_sheet(output: Path, index: int, seed: int,
 def save_schedule_report(output: Path, rows: list[dict]):
     fields = ('variant', 'index', 'seed', 'given_fraction', 'canvas_fraction',
               'target_fraction', 'target_outside_given_fraction',
-              'all_write_fraction', 'coarse_end_write_fraction', 'comparison')
+              'all_write_fraction', 'coarse_end_write_fraction',
+              'coarse_max_write_fraction', 'coarse_max_projection_excess',
+              'comparison')
     with (output / 'schedule_metrics.csv').open('w', newline='') as stream:
         writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()
@@ -88,7 +87,7 @@ def main():
     parser.add_argument('--indices', type=int, nargs='+', default=[1, 9, 17, 40])
     parser.add_argument('--seeds', type=int, nargs='+', default=[0])
     parser.add_argument('--dataset', type=Path, default=Path('datasets/final_dataset_IMBA'))
-    parser.add_argument('--output', type=Path, default=Path('results/levar_retained_scale_study_b4_12'))
+    parser.add_argument('--output', type=Path, default=Path('results/levar_retained_scale_corrected_b4_12'))
     parser.add_argument('--model-path', type=Path, default=Path('weights/infinity_2b_reg.pth'))
     parser.add_argument('--vae-path', type=Path, default=Path('weights/infinity_vae_d32reg.pth'))
     parser.add_argument('--t5-path', type=Path, default=Path('weights/flan-t5-xl'))
@@ -98,6 +97,8 @@ def main():
                         help='Dilation radius as a fraction of the shorter image side')
     parser.add_argument('--coarse-end-scale', type=int, default=7,
                         help='Last one-based scale written in the coarse canvas')
+    parser.add_argument('--write-min-coverage', type=float, default=0.5,
+                        help='Minimum mask area within a token cell before writing it')
     parser.add_argument('--annotation-dir', type=Path, default=None)
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()
@@ -110,6 +111,8 @@ def main():
         parser.error('--canvas-margin-fraction must be in (0, 0.5]')
     if not 5 <= args.coarse_end_scale <= 12:
         parser.error('--coarse-end-scale must be between 5 and 12')
+    if not 0 < args.write_min_coverage < 1:
+        parser.error('--write-min-coverage must be in (0, 1)')
     records_path = args.dataset / 'data.json'
     if not records_path.is_file():
         parser.error(f'Missing {records_path}')
@@ -126,6 +129,12 @@ def main():
         'dataset': str(args.dataset), 'pn': args.pn, 'ratio': args.ratio,
         'canvas_margin_fraction': args.canvas_margin_fraction,
         'coarse_end_scale': args.coarse_end_scale,
+        'write_min_coverage': args.write_min_coverage,
+        'identity_scales': 2,
+        'source_kv_start_scale': 5,
+        'source_kv_weight': 0.3,
+        'early_source_kv_scales': [3, 4],
+        'reject_full_grid_write': True,
         'per_scale_seed': True,
         'annotation_dir': None if args.annotation_dir is None else str(args.annotation_dir),
         'model_path': str(args.model_path), 'vae_path': str(args.vae_path),
@@ -218,16 +227,19 @@ def main():
                     result, _ = edit_image(
                         model, vae, image, given_mask, schedule, null_text, edit_text,
                         retain_object=True, object_type='foreground',
-                        object_token_indices=tokens, identity_scales=variant.identity_scales,
+                        object_token_indices=tokens, identity_scales=2,
                         coarse_edit_canvas=(canvas if variant.use_coarse_canvas else None),
                         coarse_canvas_end_scale=args.coarse_end_scale,
                         coarse_retain_weight=variant.coarse_retain_weight,
                         coarse_retain_start_scale=3,
+                        retain_start_scale=4, retain_weight=0.3,
                         saliency_block_indices=SALIENCY_BLOCKS,
                         diagnostic_callback=diagnostics,
                         trajectory_callback=trajectory,
                         source_trajectory=needs_source,
                         per_scale_seed=True, seed=index + seed,
+                        write_min_coverage=args.write_min_coverage,
+                        reject_full_grid_write=True,
                     )
                 edited = to_pil_image(result[0].float().add(1).div(2).clamp(0, 1).cpu())
                 edited.save(run_dir / 'edited.png')
@@ -236,6 +248,8 @@ def main():
                 scores = score_diagnostics(diagnostics, annotations,
                                            write_mask=diagnostics.all_write_union)
                 target_outside = diagnostics.final_target & ~given_mask[0, 0].bool().cpu().numpy()
+                coarse_steps = [step for step in diagnostics.steps
+                                if 3 <= step['scale'] <= args.coarse_end_scale]
                 row = {
                     'variant': variant.name, 'index': index, 'seed': seed,
                     'retain_object': True, **scores,
@@ -249,6 +263,11 @@ def main():
                     'coarse_end_write_fraction': next(
                         (step['write_fraction'] for step in diagnostics.steps
                          if step['scale'] == args.coarse_end_scale), None),
+                    'coarse_max_write_fraction': max(
+                        step['write_fraction'] for step in coarse_steps),
+                    'coarse_max_projection_excess': max(
+                        0.0, max(step['write_fraction'] - step['planned_write_fraction']
+                                 for step in coarse_steps)),
                     'comparison': str(run_dir / 'comparison.png'),
                     'scale_steps': diagnostics.steps,
                 }

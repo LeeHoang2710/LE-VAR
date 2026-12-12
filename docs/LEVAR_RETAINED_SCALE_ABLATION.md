@@ -1,41 +1,42 @@
-# Retained-object scale ablation
+# Retained-object scale ablation: corrected coarse writes
 
-This experiment asks **when a new pose first appears**, whether a wider coarse
-write region helps it form, and whether source-object self-attention preserves
-identity without restoring the old pose. It uses only the source image, its
-given mask, the target prompt, and IMBA's `retain_object=true` flag. Every run
-uses Infinity-2B, the same seed, and **zero-based cross-attention blocks 4–12
-(inclusive), all heads**
-for the adaptive-mask signal.
+The first ablation generated the desired pose in several cases but often changed
+the animal's identity. Its canvas variants wrote **all four scale-2 tokens**:
+the 5% cell-overlap rule turned a 61–75% image canvas into a full-grid coarse
+write. This experiment tests the canvas again without that confounder.
 
-The four variants are cumulative:
+Inputs remain the source image, given mask, target prompt, and
+`retain_object=true`. Every variant uses the same Infinity-2B weights, seed,
+and zero-based cross-attention blocks **4–12**, averaged over all heads for
+adaptive-mask evidence. All variants copy source bits and KV history at scales
+**1–2**. The three variants differ only at later scales:
 
-| Variant | Scale 2 bits | Scales 2–7 write region | Source-object KV in latter half of transformer layers |
-| --- | --- | --- | --- |
-| `baseline` | Copy source | Given mask through scale 4; adaptive target/clear mask from scale 5 | Matched, weight up to 0.30 from scale 5 |
-| `no_scale2_copy` | Generate inside given mask | Same as baseline | Same as baseline |
-| `coarse_canvas` | Generate inside canvas | Given mask dilated by 15% of the shorter image side | Same as baseline |
-| `staged_source_kv` | Generate inside canvas | Same canvas | Matched, weight up to 0.10 **inside the given mask** from scales 3–7; weight up to 0.30 in the adaptive target region from scale 8 |
+| Variant | Scales 3–7 write region | Source-object self-attention KV |
+| --- | --- | --- |
+| `baseline` | Given mask through scale 4; adaptive target/clear region from scale 5 | Matched source-object KV, weight up to 0.30 from scale 5 |
+| `coarse_canvas` | Given mask dilated by 15% of the shorter image side | Same as baseline |
+| `staged_source_kv` | Same canvas | Adds matched source-object KV inside the given mask, weight up to 0.10 at scales 3–4; then identical to `coarse_canvas` from scale 5 |
 
-At scales 2–4, the target prompt still conditions the full image, while sampled
-bits are written only inside the variant's write region. At scales 5–7, the two
-canvas variants also route target text and edited self-attention through the
-canvas. Outside it, source bits are copied. From scale 8, all variants return to
-the current target/clear mask. The canvas is a **temporary test of early
-geometry**, not a final object mask. This run does not implement a draft replay
-or guarantee that new pose bits survive later refinement.
+The canvas is temporary room for new geometry, not the final object mask. At
+scales 3–4, the target prompt conditions the whole transformer grid; at scales
+5–7, canvas variants route target text and edited self-attention inside the
+projected canvas. From scale 8, all variants use the adaptive target/clear
+region. The source-object KV weights are upper bounds: feature matching can
+make the actual mixture weaker.
 
-The staged-KV variant keeps identity cues early. It does not wait until scale 8
-to introduce source-object KV. Its early 0.10 weight is intentionally weaker and
-limited to the given object region, so new pixels outside that region can form
-without direct source-object fusion. The 0.10/0.30 weights are hypotheses to
-compare, not learned or validated settings.
+For a mask cell with area coverage \(p\), this run writes the corresponding
+code token only when \(p>0.5\). The same projection controls target routing
+from scale 5 onward and edited/source KV selection at every generated scale.
+At scales 3–4, target text still conditions the whole grid. The old editor
+default of 5% remains available outside this ablation. The experiment
+**stops with an error** if any generated
+scale would write every token. Diagnostics record both planned pixel area and
+actual token-cell write area; they can differ at low resolution.
 
 ## Run on Vast
 
-Use the CUDA, FlashAttention, and weight setup in [Vast setup](VASTAI_SETUP.md)
-or [the attention experiment guide](LEVAR_ATTENTION_ABLATION.md). Pull the
-updated `test-query` branch before running:
+Use the CUDA, FlashAttention, package, and weight setup in [Vast setup](VASTAI_SETUP.md).
+Pull `test-query`, then run a one-case GPU pilot before the four-case study:
 
 ```bash
 cd /workspace/LE-VAR
@@ -44,74 +45,44 @@ git pull --ff-only origin test-query
 python scripts/compare_levar_retained_scales.py --dry-run
 python scripts/compare_levar_retained_scales.py \
   --indices 1 --seeds 0 \
-  --output results/levar_retained_scale_pilot_b4_12
+  --output results/levar_retained_scale_corrected_pilot_b4_12
 python scripts/compare_levar_retained_scales.py \
   --indices 1 9 17 40 --seeds 0 \
-  --output results/levar_retained_scale_study_b4_12
+  --output results/levar_retained_scale_corrected_b4_12
 ```
 
-The pilot runs four variants on the dog to check the GPU path. The full command
-runs jumping dog, wing-spreading bird, yawning cat, and sleeping cat: 16 edits
-with one model load. The script decodes
-the partial source path once and the partial edited path after **every scale**.
-These extra decodes make the diagnostic run slower than ordinary inference.
-Completed runs are skipped on resume. Use a new output directory if you change
-the case list, seeds, canvas radius, or coarse-stage endpoint.
+Indices 1, 9, 17, and 40 are jumping dog, wing-spreading bird, yawning cat,
+and sleeping cat. The full run makes **12 edits**. It decodes an intermediate
+image after each of 13 scales, so it is slower than ordinary inference. A run
+with matching `experiment.json` resumes completed cases; use a new output
+directory whenever settings change. The old `levar_retained_scale_study_b4_12`
+directory is intentionally separate because its scale-2 writes are invalid
+for this comparison.
 
-To test how far the object can move, repeat the complete four-variant plan with
-one radius change and a different output directory:
+## Decide whether the canvas helps
 
-```bash
-python scripts/compare_levar_retained_scales.py \
-  --indices 1 9 17 40 --seeds 0 \
-  --canvas-margin-fraction 0.25 \
-  --output results/levar_retained_scale_study_b4_12_margin25
-```
+Open `review_001_seed0.png` and the other three `review_XXX_seed0.png` sheets
+first. Then inspect `trajectory_XXX_seed0.png`: each row shows source replay
+or one of the three variants, with columns for scales 1–13. The images
+`write_scale_XX.png` show actual bit-code writes; `mask_scale_XX.png` shows
+the adaptive target and clear regions.
 
-The default `0.15` means a 154-pixel dilation radius at 1024 pixels. It is
-smaller than the old `--target-mask-envelope 0.75` dilation, which covered nearly
-the whole image for these objects. This canvas is deliberately bounded; a
-large pose move may still reach its edge.
+Check `schedule_metrics.csv` and each run's `metrics.json`:
 
-## Inspect the outputs
+1. Scales 1–2 must have `write_fraction=0`; no later scale should have 1.0.
+2. At scales 3–7, compare `planned_write_fraction` with `write_fraction`.
+   `coarse_max_projection_excess` reports the largest expansion caused by
+   projection in that interval.
+3. At scales 6–7, ask whether the new pose is already present. If it is, then
+   compare final object appearance and background preservation against the
+   baseline. A better pose with a different coat or breed is **not** a win for
+   retained-object editing.
+4. Compare `coarse_canvas` with `staged_source_kv` to isolate the effect of
+   early source-object KV. If both still replace the object's identity,
+   investigate spatially aligned appearance transfer rather than increasing
+   the canvas radius or blindly raising the KV weight.
 
-For each case, open `trajectory_001_seed0.png` (substitute the case number).
-It has five rows: source replay, then the four variants. Columns are scales
-1–13. The individual 1024-pixel decodes are under each run as `stage_01.png`
-through `stage_13.png`; the final result is `edited.png`. The root also contains
-`review_001_seed0.png`, `canvas_001.png`, `runs.csv`,
-`schedule_metrics.csv`, and `review_template.csv`.
-
-Each run's `metrics.json` records the write area, target area, disagreement
-95th percentile, selected target token positions, and configured source-object
-KV weight upper bound per scale. `mask_scale_XX.png` uses red for target and
-blue for clear; `write_scale_XX.png` shows bit-code cells actually written.
-`schedule_metrics.csv` includes final target area outside the given mask and
-the union of cells actually written across all 13 scales. Each run saves
-`all_write_union.png` and `late_write_union.png` (scales 5–13). These are diagnostic
-areas, not image-quality scores. Without hand-drawn annotations, the F1 fields
-in `summary.csv` are empty.
-
-Look for these causal patterns:
-
-1. If `no_scale2_copy` forms the pose but baseline does not, copied scale 2 is
-   the first obstacle.
-2. If only `coarse_canvas` creates the new paw, wing, or head position by scale
-   7, the original mask prevented early geometry. Check `canvas_XXX.png` for
-   unwanted background coverage.
-3. If `coarse_canvas` creates a pose but `staged_source_kv` preserves the
-   individual better, early weak KV is useful. If the staged version restores
-   the old pose or duplicates anatomy, the source fusion still conflicts with
-   geometry.
-4. If a good scale-7 pose degrades by scale 13, the next method needs a stable
-   target support or a draft-and-replay pass. A late mask update cannot undo
-   bits already committed at coarse scales.
-
-This experiment does not compare source and target prompts. Empty text remains
-a reference condition, not a source description. The run uses independent
-per-scale random draws with the same seed across variants. Its baseline is not
-directly comparable with the previous block study's `early` image: that study
-used blocks 0–7 and a different random-number schedule. The stale-clear-mask
-case found in that study is also corrected
-for this run: a clear proposal does not persist to a scale without reliable
-disagreement evidence.
+`target_fraction`, `all_write_fraction`, and mask F1 (when annotations exist)
+measure mask behavior, not image quality. The default run has one seed and no
+ground-truth quality annotation, so final identity and pose require visual
+review before any larger sweep.
