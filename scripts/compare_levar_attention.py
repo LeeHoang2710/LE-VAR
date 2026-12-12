@@ -95,7 +95,8 @@ class Diagnostics:
                  actual_write_region, block_attention, disagreement_p95=None,
                  selected_token_positions=(), coarse_canvas_active=False,
                  source_object_weight=0.0, source_bit_replay_fraction=0.0,
-                 source_bit_replay_coverage=0.0, source_bit_replay_map=None):
+                 source_bit_replay_coverage=0.0, source_bit_replay_map=None,
+                 source_delta_flip_fraction=0.0, source_delta_flip_map=None):
         import numpy as np
         import torch.nn.functional as F
         from PIL import Image
@@ -124,6 +125,7 @@ class Diagnostics:
             'source_object_weight': float(source_object_weight),
             'source_bit_replay_fraction': float(source_bit_replay_fraction),
             'source_bit_replay_coverage': float(source_bit_replay_coverage),
+            'source_delta_flip_fraction': float(source_delta_flip_fraction),
             'mean_confidence': float(confidence.mean().item()),
         })
         rgb = np.zeros((*target_cpu.shape, 3), dtype=np.uint8)
@@ -139,6 +141,11 @@ class Diagnostics:
             Image.fromarray((replay_pixels * 255).astype(np.uint8)).resize(
                 (256, 256), Image.Resampling.NEAREST).save(
                 self.output / f'source_bit_replay_scale_{scale_index + 1:02d}.png')
+        if source_delta_flip_map is not None:
+            flip_pixels = source_delta_flip_map[0, 0].detach().float().cpu().numpy()
+            Image.fromarray((flip_pixels * 255).astype(np.uint8)).resize(
+                (256, 256), Image.Resampling.NEAREST).save(
+                self.output / f'source_delta_flip_scale_{scale_index + 1:02d}.png')
         if attention is not None:
             maps = {'attention_raw': attention}
             if disagreement is not None:

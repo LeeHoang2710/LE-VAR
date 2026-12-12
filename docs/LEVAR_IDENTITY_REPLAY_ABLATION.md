@@ -78,6 +78,10 @@ Compare `staged_replay` directly with `staged_source_kv` in each
    scale 6. It is the fraction of eligible source-object bits copied. A value
    of zero means the replay rule had no effect, regardless of visual outcome.
 
-The rule is a hypothesis, not a guaranteed fix. If it cannot preserve identity
-in the new object regions, the next step is an aligned source-appearance
-reference, rather than copying source bits at mismatched positions.
+The rule is a hypothesis, not a guaranteed fix. It cannot directly transfer
+source appearance to new object regions outside the original mask; that would
+require an aligned appearance reference.
+
+The first dog pilot showed little identity improvement: the object had already
+drifted before replay started. See the [source-centric ablation](LEVAR_SOURCE_DELTA_ABLATION.md)
+for a test that anchors bits from scale 3.

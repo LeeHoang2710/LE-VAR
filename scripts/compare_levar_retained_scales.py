@@ -20,6 +20,7 @@ class ScheduleVariant:
     use_coarse_canvas: bool
     coarse_retain_weight: float | None = None
     source_bit_replay_threshold: float | None = None
+    source_delta_min_log_odds: float | None = None
 
 
 VARIANTS = (
@@ -77,6 +78,7 @@ def save_schedule_report(output: Path, rows: list[dict]):
               'all_write_fraction', 'coarse_end_write_fraction',
               'coarse_max_write_fraction', 'coarse_max_projection_excess',
               'mean_source_bit_replay_fraction',
+              'mean_source_delta_flip_fraction',
               'comparison')
     with (output / 'schedule_metrics.csv').open('w', newline='') as stream:
         writer = csv.DictWriter(stream, fieldnames=fields)
@@ -126,7 +128,8 @@ def main(*, variants=VARIANTS,
 
     plan = {
         'variants': [{key: value for key, value in asdict(v).items()
-                      if key != 'source_bit_replay_threshold' or value is not None}
+                      if key not in ('source_bit_replay_threshold', 'source_delta_min_log_odds')
+                      or value is not None}
                      for v in variants],
         'saliency_blocks': list(SALIENCY_BLOCKS),
         'saliency_heads': 'all',
@@ -147,6 +150,9 @@ def main(*, variants=VARIANTS,
     }
     if any(v.source_bit_replay_threshold is not None for v in variants):
         plan['source_bit_replay_start_scale'] = 6
+    if any(v.source_delta_min_log_odds is not None for v in variants):
+        plan['source_delta_start_scale'] = 3
+        plan['source_delta_min_target_probability'] = 0.6
     if args.dry_run:
         print(json.dumps(plan, indent=2))
         print(f'{len(args.indices) * len(args.seeds) * len(variants)} edits planned')
@@ -249,6 +255,8 @@ def main(*, variants=VARIANTS,
                         reject_full_grid_write=True,
                         source_bit_replay_threshold=variant.source_bit_replay_threshold,
                         source_bit_replay_start_scale=6,
+                        source_delta_min_log_odds=variant.source_delta_min_log_odds,
+                        source_delta_min_target_probability=0.6,
                     )
                 edited = to_pil_image(result[0].float().add(1).div(2).clamp(0, 1).cpu())
                 edited.save(run_dir / 'edited.png')
@@ -281,6 +289,9 @@ def main(*, variants=VARIANTS,
                     'mean_source_bit_replay_fraction': sum(
                         step['source_bit_replay_fraction'] for step in replay_steps
                     ) / len(replay_steps),
+                    'mean_source_delta_flip_fraction': sum(
+                        step['source_delta_flip_fraction'] for step in coarse_steps
+                    ) / len(coarse_steps),
                     'comparison': str(run_dir / 'comparison.png'),
                     'scale_steps': diagnostics.steps,
                 }

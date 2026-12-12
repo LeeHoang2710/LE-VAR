@@ -438,7 +438,9 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
                diagnostic_callback=None, trajectory_callback=None,
                source_trajectory=False, per_scale_seed=False,
                write_min_coverage=0.05, reject_full_grid_write=False,
-               source_bit_replay_threshold=None, source_bit_replay_start_scale=6):
+               source_bit_replay_threshold=None, source_bit_replay_start_scale=6,
+               source_delta_min_log_odds=None,
+               source_delta_min_target_probability=0.6):
     """Return an edited image and sampled bit labels for one source image.
 
     The image must be in [-1, 1]; given_mask is the given edit anchor.
@@ -463,6 +465,13 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
             raise ValueError('source_bit_replay_threshold must be in [0.5, 1)')
         if not isinstance(source_bit_replay_start_scale, int) or not 3 <= source_bit_replay_start_scale <= len(scale_schedule):
             raise ValueError('source_bit_replay_start_scale must be within scales 3..K')
+    if source_delta_min_log_odds is not None:
+        if not retain_object or object_type != 'foreground':
+            raise ValueError('source-delta editing requires a retained foreground object')
+        if source_bit_replay_threshold is not None:
+            raise ValueError('source-delta editing and source bit replay are separate ablations')
+        if source_delta_min_log_odds < 0 or not 0.5 < source_delta_min_target_probability < 1:
+            raise ValueError('source-delta thresholds must be nonnegative and target probability in (0.5, 1)')
     if min(composite_margin_pixels, pixel_feather_pixels) < 0:
         raise ValueError('composite margin and feather pixels must be nonnegative')
     if not isinstance(identity_scales, int) or not 1 <= identity_scales <= len(scale_schedule):
@@ -556,6 +565,7 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
             reliable_disagreement = False
             disagreement_p95 = None
             selected_token_positions = ()
+            target_probe_logits = null_probe_logits = None
             # A clear proposal is valid only at the scale where it was measured.
             clear_mask = torch.zeros_like(clear_mask)
             source_code = source_bits[scale_index]
@@ -570,12 +580,14 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
 
             # Probe the *current* scale before its routed edit pass. Standard SA in
             # probe mode uses edited history; finish_probe restores that history.
-            if object_type != 'background' and scale_index >= mask_refine_start_scale:
+            probe_for_mask = object_type != 'background' and scale_index >= mask_refine_start_scale
+            probe_for_delta = source_delta_min_log_odds is not None and scale_index >= 2
+            if probe_for_mask or probe_for_delta:
                 anchor = mask_at_scale(source_edit_mask, height, width)
                 envelope_at_scale = mask_at_scale(target_envelope, height, width)
-                collect_block_maps = (diagnostic_callback is not None
+                collect_block_maps = (probe_for_mask and diagnostic_callback is not None
                                       and scale_index == len(scale_schedule) - 1)
-                controller.probe_step(anchor, envelope_at_scale, edit_kv, True,
+                controller.probe_step(anchor, envelope_at_scale, edit_kv, probe_for_mask,
                                       collect_block_maps=collect_block_maps)
                 try:
                     probe_hidden = model.add_lvl_embeding(edited_stage.clone(), scale_index, scale_schedule)
@@ -584,8 +596,8 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
                                              scale_schedule=scale_schedule,
                                              rope2d_freqs_grid=model.rope2d_freqs_grid,
                                              scale_ind=scale_index)
-                    saliency = controller.target_saliency(height, width)
-                    if controller.selected_token_indices is not None:
+                    saliency = controller.target_saliency(height, width) if probe_for_mask else None
+                    if probe_for_mask and controller.selected_token_indices is not None:
                         valid_token_positions = [i for i in object_token_indices
                                                  if i < edit_kv[0].shape[0]]
                         selected_token_positions = tuple(
@@ -596,7 +608,7 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
                         block_attention = controller.block_attention_maps(height, width)
                 finally:
                     controller.finish_probe()
-                if saliency is not None:
+                if saliency is not None or probe_for_delta:
                     controller.probe_step(anchor, envelope_at_scale, null_kv, False)
                     try:
                         null_hidden = model.add_lvl_embeding(edited_stage.clone(), scale_index, scale_schedule)
@@ -607,32 +619,35 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
                                                 scale_ind=scale_index)
                     finally:
                         controller.finish_probe()
-                    labels = _source_labels_at_transformer_scale(
-                        source_code, height, width, model.apply_spatial_patchify)
-                    null_logits = model.get_logits(null_hidden, null_cond.float().unsqueeze(1))
-                    probe_logits = model.get_logits(probe_hidden, edit_cond.float().unsqueeze(1))
-                    null_prob = null_logits.float().reshape(*labels.shape[:-1], 2).softmax(-1)
-                    target_prob = probe_logits.float().reshape(*labels.shape[:-1], 2).softmax(-1)
-                    disagreement = (null_prob.gather(-1, labels) -
-                                    target_prob.gather(-1, labels)).clamp_min(0).mean(-2)
-                    disagreement = disagreement.reshape(1, 1, height, width)
-                    disagreement = F.interpolate(disagreement, size=target_mask.shape[-2:],
+                    null_probe_logits = model.get_logits(
+                        null_hidden, null_cond.float().unsqueeze(1)).float().reshape(1, height * width, -1, 2)
+                    target_probe_logits = model.get_logits(
+                        probe_hidden, edit_cond.float().unsqueeze(1)).float().reshape(1, height * width, -1, 2)
+                    if saliency is not None:
+                        labels = _source_labels_at_transformer_scale(
+                            source_code, height, width, model.apply_spatial_patchify)
+                        null_prob = null_probe_logits.softmax(-1)
+                        target_prob = target_probe_logits.softmax(-1)
+                        disagreement = (null_prob.gather(-1, labels) -
+                                        target_prob.gather(-1, labels)).clamp_min(0).mean(-2)
+                        disagreement = disagreement.reshape(1, 1, height, width)
+                        disagreement = F.interpolate(disagreement, size=target_mask.shape[-2:],
+                                                     mode='bilinear', align_corners=False)
+                        reference = disagreement[target_envelope > 0.5]
+                        scale = torch.quantile(reference, 0.95) if reference.numel() else disagreement.new_tensor(0.)
+                        disagreement_p95 = float(scale.item())
+                        reliable_disagreement = bool(scale > 0.05)
+                        if reliable_disagreement:
+                            disagreement = (disagreement / scale).clamp(0, 1)
+                        else:
+                            disagreement = torch.zeros_like(disagreement)
+                        saliency = F.interpolate(saliency, size=target_mask.shape[-2:],
                                                  mode='bilinear', align_corners=False)
-                    reference = disagreement[target_envelope > 0.5]
-                    scale = torch.quantile(reference, 0.95) if reference.numel() else disagreement.new_tensor(0.)
-                    disagreement_p95 = float(scale.item())
-                    reliable_disagreement = bool(scale > 0.05)
-                    if reliable_disagreement:
-                        disagreement = (disagreement / scale).clamp(0, 1)
-                    else:
-                        disagreement = torch.zeros_like(disagreement)
-                    saliency = F.interpolate(saliency, size=target_mask.shape[-2:],
-                                             mode='bilinear', align_corners=False)
-                    mask_confidence, target_mask, clear_mask = _adaptive_regions(
-                        saliency, disagreement, mask_confidence, target_mask,
-                        source_edit_mask, target_envelope, mask_momentum,
-                        mask_threshold, mask_off_threshold, clear_threshold,
-                        reliable_disagreement)
+                        mask_confidence, target_mask, clear_mask = _adaptive_regions(
+                            saliency, disagreement, mask_confidence, target_mask,
+                            source_edit_mask, target_envelope, mask_momentum,
+                            mask_threshold, mask_off_threshold, clear_threshold,
+                            reliable_disagreement)
 
             early_global = object_type != 'background' and scale_index < mask_refine_start_scale
             coarse_canvas_active = (coarse_edit_canvas is not None
@@ -702,46 +717,70 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
             replay_fraction = 0.0
             replay_coverage = 0.0
             replay_map = None
+            delta_flip_fraction = 0.0
+            delta_flip_map = None
             if keep_source_scale:
                 sampled = source_code
                 edited_up = source_up
                 output_code = source_code
             else:
-                spatial_cond = null_cond.float().unsqueeze(1).lerp(
-                    edit_cond.float().unsqueeze(1), target_queries.unsqueeze(-1).float()
-                )
-                logits = model.get_logits(edited_hidden, spatial_cond).div(temperature).reshape(1, height * width, -1, 2)
-                if per_scale_seed and seed is not None:
-                    rng.manual_seed(seed + 104729 * scale_index)
-                replay_bits = None
-                if (source_bit_replay_threshold is not None
-                        and scale_index + 1 >= source_bit_replay_start_scale):
-                    # Preserve source appearance only when the target-conditioned
-                    # model already considers that exact bit plausible. The pose
-                    # scales are sampled freely before this rule becomes active.
+                if source_delta_min_log_odds is not None:
+                    if target_probe_logits is None or null_probe_logits is None:
+                        raise RuntimeError('Source-delta editing requires shared-context text probes')
                     source_labels = _source_labels_at_transformer_scale(
                         source_code, height, width, model.apply_spatial_patchify
                     ).squeeze(-1)
-                    if source_labels.shape != logits.shape[:-1]:
-                        raise ValueError('Source bit labels and target bit logits are misaligned')
-                    eligible = (mask_at_scale(given_mask, height, width,
-                                              min_coverage=write_min_coverage).bool()
-                                & write_mask.bool() & target_queries.bool())
-                    if bool(eligible.any()):
-                        source_probability = logits.float().softmax(-1).gather(
-                            -1, source_labels.unsqueeze(-1)).squeeze(-1)
-                        replay_bits = eligible.unsqueeze(-1) & (
-                            source_probability >= source_bit_replay_threshold)
-                        replay_fraction = float(
-                            replay_bits.sum().item() / (eligible.sum().item() * source_labels.shape[-1]))
-                        replay_coverage = float(replay_bits.float().mean().item())
-                        if diagnostic_callback is not None:
-                            replay_map = replay_bits.float().mean(-1).reshape(1, 1, height, width)
-                sampled = sample_with_top_k_top_p_also_inplace_modifying_logits_(
-                    logits.reshape(1, -1, 2), top_k=min(top_k, 2), top_p=top_p, rng=rng, num_samples=1
-                )[:, :, 0].reshape(1, height * width, -1)
-                if replay_bits is not None:
-                    sampled = torch.where(replay_bits, source_labels, sampled)
+                    if source_labels.shape != target_probe_logits.shape[:-1]:
+                        raise ValueError('Source bit labels and text probes are misaligned')
+                    # Shared edited prefix: text-induced log-odds movement away
+                    # from a source bit is the only reason to flip that bit.
+                    log_odds_shift = ((target_probe_logits[..., 1] - target_probe_logits[..., 0])
+                                      - (null_probe_logits[..., 1] - null_probe_logits[..., 0]))
+                    toward_opposite = log_odds_shift * (1 - 2 * source_labels)
+                    opposite_probability = target_probe_logits.softmax(-1).gather(
+                        -1, (1 - source_labels).unsqueeze(-1)).squeeze(-1)
+                    flip_bits = (write_mask.bool().unsqueeze(-1)
+                                 & (toward_opposite >= source_delta_min_log_odds)
+                                 & (opposite_probability >= source_delta_min_target_probability))
+                    sampled = torch.bitwise_xor(source_labels, flip_bits.long())
+                    delta_flip_fraction = float(flip_bits.float().mean().item())
+                    if diagnostic_callback is not None:
+                        delta_flip_map = flip_bits.float().mean(-1).reshape(1, 1, height, width)
+                else:
+                    spatial_cond = null_cond.float().unsqueeze(1).lerp(
+                        edit_cond.float().unsqueeze(1), target_queries.unsqueeze(-1).float()
+                    )
+                    logits = model.get_logits(edited_hidden, spatial_cond).div(temperature).reshape(1, height * width, -1, 2)
+                    if per_scale_seed and seed is not None:
+                        rng.manual_seed(seed + 104729 * scale_index)
+                    replay_bits = None
+                    if (source_bit_replay_threshold is not None
+                            and scale_index + 1 >= source_bit_replay_start_scale):
+                        # Preserve source appearance only when the target-conditioned
+                        # model already considers that exact bit plausible.
+                        source_labels = _source_labels_at_transformer_scale(
+                            source_code, height, width, model.apply_spatial_patchify
+                        ).squeeze(-1)
+                        if source_labels.shape != logits.shape[:-1]:
+                            raise ValueError('Source bit labels and target bit logits are misaligned')
+                        eligible = (mask_at_scale(given_mask, height, width,
+                                                  min_coverage=write_min_coverage).bool()
+                                    & write_mask.bool() & target_queries.bool())
+                        if bool(eligible.any()):
+                            source_probability = logits.float().softmax(-1).gather(
+                                -1, source_labels.unsqueeze(-1)).squeeze(-1)
+                            replay_bits = eligible.unsqueeze(-1) & (
+                                source_probability >= source_bit_replay_threshold)
+                            replay_fraction = float(
+                                replay_bits.sum().item() / (eligible.sum().item() * source_labels.shape[-1]))
+                            replay_coverage = float(replay_bits.float().mean().item())
+                            if diagnostic_callback is not None:
+                                replay_map = replay_bits.float().mean(-1).reshape(1, 1, height, width)
+                    sampled = sample_with_top_k_top_p_also_inplace_modifying_logits_(
+                        logits.reshape(1, -1, 2), top_k=min(top_k, 2), top_p=top_p, rng=rng, num_samples=1
+                    )[:, :, 0].reshape(1, height * width, -1)
+                    if replay_bits is not None:
+                        sampled = torch.where(replay_bits, source_labels, sampled)
                 sampled = sampled.reshape(1, height, width, -1)
                 if model.apply_spatial_patchify:
                     sampled = F.pixel_shuffle(sampled.permute(0, 3, 1, 2), 2).permute(0, 2, 3, 1)
@@ -785,6 +824,8 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
                     source_bit_replay_fraction=replay_fraction,
                     source_bit_replay_coverage=replay_coverage,
                     source_bit_replay_map=replay_map,
+                    source_delta_flip_fraction=delta_flip_fraction,
+                    source_delta_flip_map=delta_flip_map,
                 )
             source_sum = source_up if source_sum is None else source_sum + source_up
             edited_sum = edited_up if edited_sum is None else edited_sum + edited_up
