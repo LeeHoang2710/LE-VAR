@@ -70,8 +70,10 @@ class ObjectCorrespondenceProbe:
             }
         for block, result in sorted(matches.items()):
             index = result['source_index'].numpy().reshape(height, width)
-            object_similarity = result['object_similarity'].numpy().reshape(height, width)
-            background_similarity = result['background_similarity'].numpy().reshape(height, width)
+            # CUDA autocast can return bf16 from the similarity matmul; NumPy
+            # cannot read bf16 tensors directly.
+            object_similarity = result['object_similarity'].float().numpy().reshape(height, width)
+            background_similarity = result['background_similarity'].float().numpy().reshape(height, width)
             margin = object_similarity - background_similarity
             yy, xx = np.indices((height, width))
             match_distance = np.sqrt(((index // width - yy) / height) ** 2

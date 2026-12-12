@@ -368,8 +368,8 @@ class LEVARController:
         best_background_score = background_scores.max(dim=-1).values
         self.match_probe_maps[block] = {
             'source_index': best_object_index.detach().cpu(),
-            'object_similarity': best_object_score.detach().cpu(),
-            'background_similarity': best_background_score.detach().cpu(),
+            'object_similarity': best_object_score.detach().float().cpu(),
+            'background_similarity': best_background_score.detach().float().cpu(),
         }
 
     def visual_attention(self, module, q, edited_k, edited_v):
