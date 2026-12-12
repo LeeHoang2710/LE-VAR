@@ -437,7 +437,8 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
                saliency_block_indices=None, saliency_head_indices=None,
                diagnostic_callback=None, trajectory_callback=None,
                source_trajectory=False, per_scale_seed=False,
-               write_min_coverage=0.05, reject_full_grid_write=False):
+               write_min_coverage=0.05, reject_full_grid_write=False,
+               source_bit_replay_threshold=None, source_bit_replay_start_scale=6):
     """Return an edited image and sampled bit labels for one source image.
 
     The image must be in [-1, 1]; given_mask is the given edit anchor.
@@ -455,6 +456,13 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
         raise ValueError('match_temperature must be positive')
     if not 0 <= write_min_coverage < 1:
         raise ValueError('write_min_coverage must be in [0, 1)')
+    if source_bit_replay_threshold is not None:
+        if not retain_object or object_type != 'foreground':
+            raise ValueError('source bit replay requires a retained foreground object')
+        if not 0.5 <= source_bit_replay_threshold < 1:
+            raise ValueError('source_bit_replay_threshold must be in [0.5, 1)')
+        if not isinstance(source_bit_replay_start_scale, int) or not 3 <= source_bit_replay_start_scale <= len(scale_schedule):
+            raise ValueError('source_bit_replay_start_scale must be within scales 3..K')
     if min(composite_margin_pixels, pixel_feather_pixels) < 0:
         raise ValueError('composite margin and feather pixels must be nonnegative')
     if not isinstance(identity_scales, int) or not 1 <= identity_scales <= len(scale_schedule):
@@ -691,6 +699,9 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
             source_up = F.interpolate(source_codes, size=target_shape, mode=vae.quantizer.z_interplote_up)
             actual_write_region = (torch.zeros_like(write_region)
                                    if diagnostic_callback is not None else None)
+            replay_fraction = 0.0
+            replay_coverage = 0.0
+            replay_map = None
             if keep_source_scale:
                 sampled = source_code
                 edited_up = source_up
@@ -702,9 +713,36 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
                 logits = model.get_logits(edited_hidden, spatial_cond).div(temperature).reshape(1, height * width, -1, 2)
                 if per_scale_seed and seed is not None:
                     rng.manual_seed(seed + 104729 * scale_index)
+                replay_bits = None
+                if (source_bit_replay_threshold is not None
+                        and scale_index + 1 >= source_bit_replay_start_scale):
+                    # Preserve source appearance only when the target-conditioned
+                    # model already considers that exact bit plausible. The pose
+                    # scales are sampled freely before this rule becomes active.
+                    source_labels = _source_labels_at_transformer_scale(
+                        source_code, height, width, model.apply_spatial_patchify
+                    ).squeeze(-1)
+                    if source_labels.shape != logits.shape[:-1]:
+                        raise ValueError('Source bit labels and target bit logits are misaligned')
+                    eligible = (mask_at_scale(given_mask, height, width,
+                                              min_coverage=write_min_coverage).bool()
+                                & write_mask.bool() & target_queries.bool())
+                    if bool(eligible.any()):
+                        source_probability = logits.float().softmax(-1).gather(
+                            -1, source_labels.unsqueeze(-1)).squeeze(-1)
+                        replay_bits = eligible.unsqueeze(-1) & (
+                            source_probability >= source_bit_replay_threshold)
+                        replay_fraction = float(
+                            replay_bits.sum().item() / (eligible.sum().item() * source_labels.shape[-1]))
+                        replay_coverage = float(replay_bits.float().mean().item())
+                        if diagnostic_callback is not None:
+                            replay_map = replay_bits.float().mean(-1).reshape(1, 1, height, width)
                 sampled = sample_with_top_k_top_p_also_inplace_modifying_logits_(
                     logits.reshape(1, -1, 2), top_k=min(top_k, 2), top_p=top_p, rng=rng, num_samples=1
-                )[:, :, 0].reshape(1, height, width, -1)
+                )[:, :, 0].reshape(1, height * width, -1)
+                if replay_bits is not None:
+                    sampled = torch.where(replay_bits, source_labels, sampled)
+                sampled = sampled.reshape(1, height, width, -1)
                 if model.apply_spatial_patchify:
                     sampled = F.pixel_shuffle(sampled.permute(0, 3, 1, 2), 2).permute(0, 2, 3, 1)
                 sampled = sampled.unsqueeze(1)
@@ -744,6 +782,9 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
                     selected_token_positions=selected_token_positions,
                     coarse_canvas_active=coarse_canvas_active,
                     source_object_weight=controller.retain_weight,
+                    source_bit_replay_fraction=replay_fraction,
+                    source_bit_replay_coverage=replay_coverage,
+                    source_bit_replay_map=replay_map,
                 )
             source_sum = source_up if source_sum is None else source_sum + source_up
             edited_sum = edited_up if edited_sum is None else edited_sum + edited_up

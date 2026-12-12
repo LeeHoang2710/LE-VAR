@@ -94,7 +94,8 @@ class Diagnostics:
                  disagreement_reliable, confidence, target, clear, write_region,
                  actual_write_region, block_attention, disagreement_p95=None,
                  selected_token_positions=(), coarse_canvas_active=False,
-                 source_object_weight=0.0):
+                 source_object_weight=0.0, source_bit_replay_fraction=0.0,
+                 source_bit_replay_coverage=0.0, source_bit_replay_map=None):
         import numpy as np
         import torch.nn.functional as F
         from PIL import Image
@@ -121,6 +122,8 @@ class Diagnostics:
             'selected_token_positions': list(selected_token_positions),
             'coarse_canvas_active': bool(coarse_canvas_active),
             'source_object_weight': float(source_object_weight),
+            'source_bit_replay_fraction': float(source_bit_replay_fraction),
+            'source_bit_replay_coverage': float(source_bit_replay_coverage),
             'mean_confidence': float(confidence.mean().item()),
         })
         rgb = np.zeros((*target_cpu.shape, 3), dtype=np.uint8)
@@ -131,6 +134,11 @@ class Diagnostics:
         Image.fromarray(write_cpu.astype(np.uint8) * 255).resize(
             (256, 256), Image.Resampling.NEAREST).save(
                 self.output / f'write_scale_{scale_index + 1:02d}.png')
+        if source_bit_replay_map is not None:
+            replay_pixels = source_bit_replay_map[0, 0].detach().float().cpu().numpy()
+            Image.fromarray((replay_pixels * 255).astype(np.uint8)).resize(
+                (256, 256), Image.Resampling.NEAREST).save(
+                self.output / f'source_bit_replay_scale_{scale_index + 1:02d}.png')
         if attention is not None:
             maps = {'attention_raw': attention}
             if disagreement is not None:

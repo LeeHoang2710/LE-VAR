@@ -86,3 +86,6 @@ Check `schedule_metrics.csv` and each run's `metrics.json`:
 measure mask behavior, not image quality. The default run has one seed and no
 ground-truth quality annotation, so final identity and pose require visual
 review before any larger sweep.
+
+For a controlled test of source-appearance preservation after pose formation,
+see [identity replay ablation](LEVAR_IDENTITY_REPLAY_ABLATION.md).

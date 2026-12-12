@@ -19,6 +19,7 @@ class ScheduleVariant:
     name: str
     use_coarse_canvas: bool
     coarse_retain_weight: float | None = None
+    source_bit_replay_threshold: float | None = None
 
 
 VARIANTS = (
@@ -75,6 +76,7 @@ def save_schedule_report(output: Path, rows: list[dict]):
               'target_fraction', 'target_outside_given_fraction',
               'all_write_fraction', 'coarse_end_write_fraction',
               'coarse_max_write_fraction', 'coarse_max_projection_excess',
+              'mean_source_bit_replay_fraction',
               'comparison')
     with (output / 'schedule_metrics.csv').open('w', newline='') as stream:
         writer = csv.DictWriter(stream, fieldnames=fields)
@@ -82,12 +84,13 @@ def save_schedule_report(output: Path, rows: list[dict]):
         writer.writerows({key: row.get(key) for key in fields} for row in rows)
 
 
-def main():
+def main(*, variants=VARIANTS,
+         default_output=Path('results/levar_retained_scale_corrected_b4_12')):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--indices', type=int, nargs='+', default=[1, 9, 17, 40])
     parser.add_argument('--seeds', type=int, nargs='+', default=[0])
     parser.add_argument('--dataset', type=Path, default=Path('datasets/final_dataset_IMBA'))
-    parser.add_argument('--output', type=Path, default=Path('results/levar_retained_scale_corrected_b4_12'))
+    parser.add_argument('--output', type=Path, default=default_output)
     parser.add_argument('--model-path', type=Path, default=Path('weights/infinity_2b_reg.pth'))
     parser.add_argument('--vae-path', type=Path, default=Path('weights/infinity_vae_d32reg.pth'))
     parser.add_argument('--t5-path', type=Path, default=Path('weights/flan-t5-xl'))
@@ -122,7 +125,9 @@ def main():
             parser.error(f'Index {index} must be a foreground retain_object=true record')
 
     plan = {
-        'variants': [asdict(v) for v in VARIANTS],
+        'variants': [{key: value for key, value in asdict(v).items()
+                      if key != 'source_bit_replay_threshold' or value is not None}
+                     for v in variants],
         'saliency_blocks': list(SALIENCY_BLOCKS),
         'saliency_heads': 'all',
         'indices': args.indices, 'seeds': args.seeds,
@@ -140,9 +145,11 @@ def main():
         'model_path': str(args.model_path), 'vae_path': str(args.vae_path),
         't5_path': str(args.t5_path),
     }
+    if any(v.source_bit_replay_threshold is not None for v in variants):
+        plan['source_bit_replay_start_scale'] = 6
     if args.dry_run:
         print(json.dumps(plan, indent=2))
-        print(f'{len(args.indices) * len(args.seeds) * len(VARIANTS)} edits planned')
+        print(f'{len(args.indices) * len(args.seeds) * len(variants)} edits planned')
         return
 
     import numpy as np
@@ -202,7 +209,7 @@ def main():
         for seed in args.seeds:
             source_dir = args.output / 'source' / f'{index:03d}'
             source_dir.mkdir(parents=True, exist_ok=True)
-            for variant in VARIANTS:
+            for variant in variants:
                 run_dir = args.output / variant.name / f'{index:03d}_seed{seed}'
                 run_dir.mkdir(parents=True, exist_ok=True)
                 metrics_path = run_dir / 'metrics.json'
@@ -240,6 +247,8 @@ def main():
                         per_scale_seed=True, seed=index + seed,
                         write_min_coverage=args.write_min_coverage,
                         reject_full_grid_write=True,
+                        source_bit_replay_threshold=variant.source_bit_replay_threshold,
+                        source_bit_replay_start_scale=6,
                     )
                 edited = to_pil_image(result[0].float().add(1).div(2).clamp(0, 1).cpu())
                 edited.save(run_dir / 'edited.png')
@@ -250,6 +259,7 @@ def main():
                 target_outside = diagnostics.final_target & ~given_mask[0, 0].bool().cpu().numpy()
                 coarse_steps = [step for step in diagnostics.steps
                                 if 3 <= step['scale'] <= args.coarse_end_scale]
+                replay_steps = [step for step in diagnostics.steps if step['scale'] >= 6]
                 row = {
                     'variant': variant.name, 'index': index, 'seed': seed,
                     'retain_object': True, **scores,
@@ -268,15 +278,18 @@ def main():
                     'coarse_max_projection_excess': max(
                         0.0, max(step['write_fraction'] - step['planned_write_fraction']
                                  for step in coarse_steps)),
+                    'mean_source_bit_replay_fraction': sum(
+                        step['source_bit_replay_fraction'] for step in replay_steps
+                    ) / len(replay_steps),
                     'comparison': str(run_dir / 'comparison.png'),
                     'scale_steps': diagnostics.steps,
                 }
                 metrics_path.write_text(json.dumps(row, indent=2))
                 rows.append(row)
                 print(f'Finished {variant.name} case {index} seed {seed}', flush=True)
-            save_review_sheet(args.output, source_pil, index, seed, VARIANTS)
-            save_trajectory_sheet(args.output, index, seed, VARIANTS, len(schedule))
-    write_reports(args.output, rows, VARIANTS)
+            save_review_sheet(args.output, source_pil, index, seed, variants)
+            save_trajectory_sheet(args.output, index, seed, variants, len(schedule))
+    write_reports(args.output, rows, variants)
     save_schedule_report(args.output, rows)
     print(f'Saved {len(rows)} runs to {args.output}')
 
