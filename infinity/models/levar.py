@@ -161,6 +161,10 @@ class LEVARController:
         self.retain_weight = 0.0
         self.record_retain_gate = False
         self.retain_gate_by_layer = {}
+        self.match_probe_blocks = frozenset()
+        self.match_probe_scales = frozenset()
+        self.match_probe_maps = {}
+        self.match_probe_scale = None
         self.saliency_maps = []
         self.probe_block_maps = {}
         self.selected_token_indices = None
@@ -201,6 +205,8 @@ class LEVARController:
         if retain_weight_override is not None:
             self.retain_weight = retain_weight_override
         self.retain_gate_by_layer = {}
+        self.match_probe_maps = {}
+        self.match_probe_scale = scale_index + 1
         self.saliency_maps = []
         self._swap(self.edited_cache)
 
@@ -338,6 +344,34 @@ class LEVARController:
         similarity = torch.cat(best, dim=-2)
         return torch.sigmoid((similarity - self.match_threshold) / self.match_temperature)
 
+    def _record_match_probe(self, module, q, source_k):
+        """Measure current-scale source matches without changing attention output."""
+        block = self.block_index[module]
+        if (self.match_probe_scale not in self.match_probe_scales
+                or block not in self.match_probe_blocks):
+            return
+        length = q.shape[-2]
+        if length > 1024:
+            raise ValueError('Match probe is limited to scales with at most 1024 tokens')
+        if source_k.shape[-2] < length:
+            raise ValueError('Source KV is shorter than the current scale')
+        object_mask = self.source_object_key_mask[0, -length:] > 0.5
+        if not object_mask.any() or object_mask.all():
+            return
+        # Cosine per head, then average: heads have different projected spaces.
+        query = F.normalize(q[0].float(), dim=-1)
+        keys = F.normalize(source_k[0, :, -length:].float(), dim=-1)
+        similarity = torch.matmul(query, keys.transpose(-2, -1)).mean(0)
+        object_scores = similarity.masked_fill(~object_mask[None], -float('inf'))
+        background_scores = similarity.masked_fill(object_mask[None], -float('inf'))
+        best_object_score, best_object_index = object_scores.max(dim=-1)
+        best_background_score = background_scores.max(dim=-1).values
+        self.match_probe_maps[block] = {
+            'source_index': best_object_index.detach().cpu(),
+            'object_similarity': best_object_score.detach().cpu(),
+            'background_similarity': best_background_score.detach().cpu(),
+        }
+
     def visual_attention(self, module, q, edited_k, edited_v):
         """Query-wise preserve/background attention and mixed-context target attention."""
         source_k, source_v = self.source_cache[module]
@@ -351,6 +385,7 @@ class LEVARController:
         q = q.to(edited_v.dtype)
         source_k, source_v = source_k.to(edited_v.dtype), source_v.to(edited_v.dtype)
         edited_k = edited_k.to(edited_v.dtype)
+        self._record_match_probe(module, q, source_k)
         key_mask = (self.key_mask > 0.5)[:, None, :, None]
         mixed_k = torch.where(key_mask, edited_k, source_k)
         mixed_v = torch.where(key_mask, edited_v, source_v)
@@ -451,7 +486,9 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
                source_bit_replay_threshold=None, source_bit_replay_start_scale=6,
                source_delta_min_log_odds=None,
                source_delta_min_target_probability=0.6,
-               source_delta_start_scale=3):
+               source_delta_start_scale=3,
+               match_probe_scales=(), match_probe_blocks=(),
+               match_probe_callback=None):
     """Return an edited image and sampled bit labels for one source image.
 
     The image must be in [-1, 1]; given_mask is the given edit anchor.
@@ -572,6 +609,13 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
         saliency_head_indices=saliency_head_indices,
     )
     controller.record_retain_gate = diagnostic_callback is not None
+    if match_probe_callback is not None:
+        controller.match_probe_scales = frozenset(match_probe_scales)
+        controller.match_probe_blocks = frozenset(match_probe_blocks)
+        if any(not 1 <= scale <= len(scale_schedule) for scale in match_probe_scales):
+            raise ValueError('Match probe scale is outside the schedule')
+        if any(not 0 <= block < len(controller.blocks) for block in match_probe_blocks):
+            raise ValueError('Match probe block is outside the model depth')
     try:
         for scale_index, (_, height, width) in enumerate(scale_schedule):
             saliency = None
@@ -720,6 +764,18 @@ def edit_image(model, vae, image: torch.Tensor, given_mask: torch.Tensor, scale_
                 edited_hidden = block(edited_hidden, spatial_ada, edit_kv, None, scale_schedule=scale_schedule,
                                       rope2d_freqs_grid=model.rope2d_freqs_grid, scale_ind=scale_index)
             controller.finish_edit()
+
+            if match_probe_callback is not None and controller.match_probe_maps:
+                match_probe_callback(
+                    scale_index=scale_index, height=height, width=width,
+                    matches=controller.match_probe_maps,
+                    source_object_mask=source_anchor_at_scale,
+                    target_change_mask=target_mask,
+                    attention=saliency,
+                    write_region=write_region,
+                    candidate_envelope=(coarse_edit_canvas if coarse_edit_canvas is not None
+                                        else target_envelope),
+                )
 
             # A retained source scale must also have an identical KV prefix.
             if keep_source_scale:

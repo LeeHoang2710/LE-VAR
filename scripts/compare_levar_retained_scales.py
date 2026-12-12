@@ -88,7 +88,8 @@ def save_schedule_report(output: Path, rows: list[dict]):
 
 
 def main(*, variants=VARIANTS,
-         default_output=Path('results/levar_retained_scale_corrected_b4_12')):
+         default_output=Path('results/levar_retained_scale_corrected_b4_12'),
+         match_probe_factory=None, match_probe_scales=(), match_probe_blocks=()):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--indices', type=int, nargs='+', default=[1, 9, 17, 40])
     parser.add_argument('--seeds', type=int, nargs='+', default=[0])
@@ -149,6 +150,8 @@ def main(*, variants=VARIANTS,
         'annotation_dir': None if args.annotation_dir is None else str(args.annotation_dir),
         'model_path': str(args.model_path), 'vae_path': str(args.vae_path),
         't5_path': str(args.t5_path),
+        'match_probe_scales': list(match_probe_scales),
+        'match_probe_blocks': list(match_probe_blocks),
     }
     if any(v.source_bit_replay_threshold is not None for v in variants):
         plan['source_bit_replay_start_scale'] = 6
@@ -231,18 +234,22 @@ def main(*, variants=VARIANTS,
                 source_paths = [source_dir / f'stage_{scale:02d}.png'
                                 for scale in range(1, len(schedule) + 1)]
                 needs_source = variant == variants[0] and not all(p.is_file() for p in source_paths)
+                probe_done = (match_probe_factory is None
+                              or (run_dir / 'match_probe_summary.json').is_file())
                 if (metrics_path.is_file() and (run_dir / 'edited.png').is_file()
                         and (run_dir / 'comparison.png').is_file()
                         and all((run_dir / f'{name}.png').is_file()
                                 for name in ('target_final', 'clear_final',
                                              'all_write_union', 'late_write_union'))
-                        and all(p.is_file() for p in stage_paths)
+                        and all(p.is_file() for p in stage_paths) and probe_done
                         and not needs_source):
                     rows.append(json.loads(metrics_path.read_text()))
                     print(f'Skipped {variant.name} case {index} seed {seed}', flush=True)
                     continue
                 diagnostics = Diagnostics(run_dir, 0)
                 trajectory = TrajectoryRecorder(run_dir, source_dir if needs_source else None)
+                match_probe = (match_probe_factory(run_dir) if match_probe_factory is not None
+                               else None)
                 with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16):
                     result, _ = edit_image(
                         model, vae, image, given_mask, schedule, null_text, edit_text,
@@ -265,7 +272,12 @@ def main(*, variants=VARIANTS,
                         source_delta_min_log_odds=variant.source_delta_min_log_odds,
                         source_delta_min_target_probability=0.6,
                         source_delta_start_scale=variant.source_delta_start_scale or 3,
+                        match_probe_scales=match_probe_scales,
+                        match_probe_blocks=match_probe_blocks,
+                        match_probe_callback=match_probe,
                     )
+                if match_probe is not None:
+                    match_probe.finish()
                 edited = to_pil_image(result[0].float().add(1).div(2).clamp(0, 1).cpu())
                 edited.save(run_dir / 'edited.png')
                 save_comparison(source_pil, edited, record.prompt, run_dir / 'comparison.png')
