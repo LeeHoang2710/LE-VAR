@@ -44,6 +44,7 @@ Run from the LE-VAR root while the CPAM environment is active:
 
 ```bash
 cd /workspace/LE-VAR
+mkdir -p results
 python scripts/run_official_cpam_sd15.py --cpam-root /workspace/CPAM \
   --chunk-size 8 --limit 1 --dry-run
 python scripts/run_official_cpam_sd15.py --cpam-root /workspace/CPAM \
