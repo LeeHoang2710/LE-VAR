@@ -1,14 +1,18 @@
-"""Encode official CPAM SD1.5 source/edit pairs into Infinity's 13 VAE scales."""
+"""Encode official CPAM SD1.5 or SDXL pairs into Infinity's 13 VAE scales."""
 
 import argparse
 import json
 from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--cpam-output', type=Path,
-                        default=Path('results/official_cpam_sd15_imba'))
+    parser.add_argument('--version', choices=('sd15', 'sdxl'), default='sd15')
+    parser.add_argument('--cpam-output', type=Path, default=None)
     parser.add_argument('--output', type=Path, default=None,
                         help='Defaults to <cpam-output>/reencoded')
     parser.add_argument('--dataset', type=Path, default=Path('datasets/final_dataset_IMBA'))
@@ -20,6 +24,8 @@ def main():
     parser.add_argument('--resume', action='store_true')
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()
+    if args.cpam_output is None:
+        args.cpam_output = Path(f'results/official_cpam_{args.version}_imba')
     if args.output is None:
         args.output = args.cpam_output / 'reencoded'
 
@@ -61,11 +67,12 @@ def main():
     def load_pair_image(path: Path):
         with Image.open(path) as opened:
             image = opened.convert('RGB')
-        if image.size != (512, 512):
-            raise ValueError(f'Expected a 512x512 CPAM image at {path}, got {image.size}')
-        # CPAM-SD1.5 is 512 square. Upsample *both* members identically to the
-        # 1024 square input required for Infinity's 13-scale 1M schedule.
-        image = image.resize((image_size, image_size), Image.Resampling.BICUBIC)
+        expected_size = (1024, 1024) if args.version == 'sdxl' else (512, 512)
+        if image.size != expected_size:
+            raise ValueError(f'Expected a {expected_size} CPAM image at {path}, got {image.size}')
+        # SDXL already matches Infinity's 1M canvas; only SD1.5 needs upsampling.
+        if image.size != (image_size, image_size):
+            image = image.resize((image_size, image_size), Image.Resampling.BICUBIC)
         pixels = torch.from_numpy(np.asarray(image).copy()).permute(2, 0, 1)
         return pixels.float().div(127.5).sub(1).unsqueeze(0).to('cuda')
 
@@ -86,8 +93,8 @@ def main():
             stem = Path(records[index]['img_name']).stem
             case_name = f'{index:03d}_{stem}'
             cpam_dir = args.cpam_output / 'cases' / case_name
-            source_path = cpam_dir / 'source_sd15.png'
-            target_path = cpam_dir / 'target_sd15.png'
+            source_path = cpam_dir / f'source_{args.version}.png'
+            target_path = cpam_dir / f'target_{args.version}.png'
             cpam_marker = cpam_dir / 'cpam_complete.json'
             output_dir = args.output / case_name
             marker = output_dir / 'reencode_complete.json'
@@ -97,6 +104,9 @@ def main():
             for path in (source_path, target_path, cpam_marker):
                 if not path.is_file():
                     raise FileNotFoundError(f'Case {index}: missing CPAM output {path}')
+            cpam_metadata = json.loads(cpam_marker.read_text())
+            if cpam_metadata.get('cpam_version') != args.version:
+                raise ValueError(f'Case {index}: CPAM version mismatch in {cpam_marker}')
             mask_stem = records[index].get('alter_mask') or stem
             mask_path = args.dataset / 'masks' / f'{mask_stem}.png'
             if not mask_path.is_file():
@@ -114,7 +124,9 @@ def main():
                 'index': index, 'cpam_source': str(source_path),
                 'cpam_target': str(target_path),
                 'given_mask': str(mask_path), 'prompt': records[index]['target_text'],
-                'preprocessing': 'Both 512x512 CPAM images resized bicubic to 1024x1024',
+                'cpam_version': args.version,
+                'preprocessing': ('Both 512x512 CPAM images resized bicubic to 1024x1024'
+                                  if args.version == 'sd15' else 'Both 1024x1024 images used directly'),
                 'vae_checkpoint': str(args.vae_path),
                 'sheet': str(output_dir / 'reencoded_scales.png'),
             }, indent=2))
