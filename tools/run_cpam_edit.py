@@ -1,7 +1,20 @@
 """
 Run masked editing with Infinity over the CPAM dataset (data.json): coarse-to-fine editing by default,
 the original CPAM port with --route 1 --retain_mode hard --retain_start_scale 2 --retain_src_min_scale 0
---keep_scales 0 --blend_bg 0 (scripts/edit_cpam.sh: METHOD=cpam).
+--blend_bg 0 (scripts/edit_cpam.sh: METHOD=cpam).
+
+Variants per record:
+    fixed   mask M_0 only (no refinement)
+    refine  mask refinement R on (skipped for background edits); 'expand' is accepted as an alias
+
+Outputs (one folder per record, <out_dir>/<idx>_<stem>/):
+    source.png  recon.png  mask_input.png                 source image, its VAE reconstruction, M_0
+    <variant>_edited.png                                   edited image
+    <variant>_mask_pred.png                                final mask M (binary, pixel grid)
+    <variant>_grid.png                                     source | recon | M_0 overlay | M overlay | edited
+    <variant>_maps.png                                     refine: per-scale C / D / E / R / M; all: blend masks m_i
+    <variant>_maps.npz                                     the same maps as arrays
+<out_dir>/results.jsonl                                    one line per (record, variant)
 
 Design: docs/CPAM_VAR_EDITING.md
 Example: scripts/edit_cpam.sh
@@ -19,13 +32,17 @@ sys.path.insert(0, osp.join(ROOT, 'tools'))
 
 import numpy as np
 import torch
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from run_infinity import (add_common_arguments, load_tokenizer, load_visual_tokenizer, load_transformer,
                           encode_prompt, transform)
 from infinity.utils.dynamic_resolution import dynamic_resolution_h_w, h_div_w_templates
 from infinity.models.cpam_editor import (EditConfig, cpam_edit, load_cpam_mask, transform_mask, dilate_mask,
                                          find_object_token_ids)
+
+
+def _floats(s):
+    return [float(x) for x in str(s).split(',') if x.strip() != '']
 
 
 def parse_args():
@@ -37,56 +54,134 @@ def parse_args():
     parser.add_argument('--out_dir', type=str, default='outputs/cpam_edit')
     parser.add_argument('--start', type=int, default=0, help='first record index')
     parser.add_argument('--limit', type=int, default=-1, help='number of records (-1 = all)')
-    parser.add_argument('--variants', type=str, default='fixed,expand', help='comma list of fixed / expand')
+    parser.add_argument('--names', type=str, default='', help='comma list of img_name stems to run (empty = all)')
+    parser.add_argument('--variants', type=str, default='fixed,refine', help='comma list of fixed / refine')
     parser.add_argument('--overwrite', type=int, default=0, choices=[0, 1])
     # sampling
     parser.add_argument('--top_k', type=int, default=900)
     parser.add_argument('--top_p', type=float, default=0.97)
-    # editing (defaults: coarse-to-fine; see EditConfig in infinity/models/cpam_editor.py)
+    # mask
     parser.add_argument('--mask_dilate', type=float, default=0.1, help='CPAM mask_scale: kernel = mask_dilate * sqrt(area)')
+    # P: prompt
     parser.add_argument('--route', type=int, default=0, choices=[0, 1],
                         help='0: target prompt on every token; 1 (CPAM): per-token prompt + background -> source attention')
-    parser.add_argument('--retain_mode', type=str, default='soft', choices=['soft', 'hard'],
-                        help='soft: own K/V + source object K/V; hard (CPAM): source object K/V only')
+    # B: blend
+    parser.add_argument('--blend_bg', type=int, default=1, choices=[0, 1])
+    parser.add_argument('--keep_scales', type=int, default=0, help='copy the source residual for the first n scales')
+    parser.add_argument('--feather', type=float, default=0.5, help='inward feather, in tokens of each scale (0 = hard)')
+    parser.add_argument('--feather_cap', type=float, default=0.15, help='feather sigma <= cap * sqrt(mask area)')
+    # L: soft source bias
+    parser.add_argument('--src_bias', type=str, default='0',
+                        help='comma list, one logit bias per scale from scale 0 (e.g. 1,0.5,0.25); 0 = off')
+    parser.add_argument('--src_bias_retain_only', type=int, default=1, choices=[0, 1],
+                        help='apply src_bias only to retain_object records')
+    # R: refinement
+    parser.add_argument('--refine_start_scale', type=int, default=4)
+    parser.add_argument('--refine_end_scale', type=int, default=8, help='mask frozen from this scale on')
+    parser.add_argument('--refine_layer_start_frac', type=float, default=0.25, help='CA cue blocks: [start, end) / depth')
+    parser.add_argument('--refine_layer_end_frac', type=float, default=0.75)
+    parser.add_argument('--refine_alpha', type=float, default=0.5, help='weight of the CA cue vs the prompt-contrast cue')
+    parser.add_argument('--refine_beta', type=str, default='0.3,0.4,0.5,0.6', help='accumulation weights over the window')
+    parser.add_argument('--refine_quantile', type=float, default=0.99)
+    parser.add_argument('--refine_thresh', type=float, default=-1.0, help='< 0: Otsu inside the bound')
+    parser.add_argument('--refine_bound', type=float, default=0.3, help='growth bound: dilate M_0 by bound * sqrt(area)')
+    # S: retain
+    parser.add_argument('--retain_mode', type=str, default='soft', choices=['soft', 'hard'])
     parser.add_argument('--retain_start_scale', type=int, default=8)
     parser.add_argument('--retain_start_layer_frac', type=float, default=0.45, help='first retain block / depth')
-    parser.add_argument('--retain_src_min_scale', type=int, default=8,
-                        help='retain attends only to source object keys of scales >= this (0 = all)')
+    parser.add_argument('--retain_src_min_scale', type=int, default=8)
     parser.add_argument('--q_fg_thresh', type=float, default=0.0)
     parser.add_argument('--k_obj_thresh', type=float, default=0.5)
     parser.add_argument('--k_bg_thresh', type=float, default=0.0)
-    parser.add_argument('--keep_scales', type=int, default=2, help='copy the source residual for the first n scales')
-    parser.add_argument('--blend_bg', type=int, default=1, choices=[0, 1],
-                        help='background from the source: blend each residual on the finest grid with the mask')
-    parser.add_argument('--refine_start_scale', type=int, default=3)
-    parser.add_argument('--refine_thresh', type=float, default=0.45)
     args = parser.parse_args()
-    args.cfg = [float(x) for x in str(args.cfg).split(',')]
+    args.cfg = _floats(args.cfg)
+    args.src_bias = _floats(args.src_bias)
+    args.refine_beta = _floats(args.refine_beta)
     return args
 
 
-def to_pil(arr_uint8: np.ndarray) -> Image.Image:
-    return Image.fromarray(arr_uint8)
+# ---------------------------------------------------------------------------------------------------------------------
+# saving
+# ---------------------------------------------------------------------------------------------------------------------
+def save_png(path, arr):
+    Image.fromarray(arr).save(path)
 
 
-def mask_overlay(src: np.ndarray, mask: np.ndarray) -> np.ndarray:
-    m = np.array(Image.fromarray((mask > 0.5).astype(np.uint8) * 255).resize((src.shape[1], src.shape[0]), Image.NEAREST)) > 127
+def mask_png(mask: np.ndarray) -> np.ndarray:
+    return ((mask > 0.5).astype(np.uint8) * 255)
+
+
+def mask_overlay(src: np.ndarray, mask: np.ndarray, color=(255, 0, 0)) -> np.ndarray:
+    m = np.array(Image.fromarray(mask_png(mask)).resize((src.shape[1], src.shape[0]), Image.NEAREST)) > 127
     out = src.astype(np.float32).copy()
-    out[m] = 0.5 * out[m] + 0.5 * np.array([255, 0, 0], dtype=np.float32)
+    out[m] = 0.5 * out[m] + 0.5 * np.array(color, dtype=np.float32)
     return out.clip(0, 255).astype(np.uint8)
 
 
-def save_grid(path, images):
+def hstack(images, pad=4):
     h = max(im.shape[0] for im in images)
-    w = sum(im.shape[1] for im in images)
-    grid = np.zeros((h, w, 3), dtype=np.uint8)
+    w = sum(im.shape[1] for im in images) + pad * (len(images) - 1)
+    grid = np.full((h, w, 3), 255, dtype=np.uint8)
     x = 0
     for im in images:
         grid[:im.shape[0], x:x + im.shape[1]] = im
-        x += im.shape[1]
-    to_pil(grid).save(path)
+        x += im.shape[1] + pad
+    return grid
 
 
+def vstack(images, pad=4):
+    w = max(im.shape[1] for im in images)
+    h = sum(im.shape[0] for im in images) + pad * (len(images) - 1)
+    grid = np.full((h, w, 3), 255, dtype=np.uint8)
+    y = 0
+    for im in images:
+        grid[y:y + im.shape[0], :im.shape[1]] = im
+        y += im.shape[0] + pad
+    return grid
+
+
+def heat(a: np.ndarray, size: int, label: str) -> np.ndarray:
+    """[h, w] float -> labelled size x size RGB tile (values scaled to [0, 1] by max)."""
+    a = np.asarray(a, dtype=np.float32)
+    a = a / max(float(a.max()), 1e-8)
+    g = (a.clip(0, 1) * 255).astype(np.uint8)
+    rgb = np.stack([g, (0.6 * g).astype(np.uint8), 255 - g], -1)        # blue (low) -> orange (high)
+    im = Image.fromarray(rgb).resize((size, size), Image.NEAREST)
+    d = ImageDraw.Draw(im)
+    d.rectangle([0, 0, 7 * len(label) + 4, 12], fill=(0, 0, 0))
+    d.text((2, 0), label, fill=(255, 255, 255))
+    return np.array(im)
+
+
+def save_maps(prefix, out, scale_schedule, size=160):
+    rows = []
+    ref = out['refine']
+    for j, si in enumerate(ref['scales']):
+        _, h, w = scale_schedule[si]
+        tag = f's{si} {h}x{w}'
+        rows.append(hstack([heat(ref['C'][j], size, f'{tag} C (CA)'), heat(ref['D'][j], size, 'D (contrast)'),
+                            heat(ref['E'][j], size, 'E'), heat(ref['R'][j], size, f'R thr={ref["thresh"][j]:.2f}'),
+                            heat(ref['M'][j], size, 'M after')]))
+    if out['blend']:
+        k0 = len(scale_schedule) - len(out['blend'])
+        tiles = [heat(m, size // 2 + 16, f'm{k0 + i}') for i, m in enumerate(out['blend'])]
+        per_row = 7
+        for i in range(0, len(tiles), per_row):
+            rows.append(hstack(tiles[i:i + per_row]))
+    if rows:
+        save_png(prefix + '_maps.png', vstack(rows))
+    arrays = {f'blend_{i}': m for i, m in enumerate(out['blend'])}
+    for key in ('C', 'D', 'E', 'R', 'M'):
+        for j, si in enumerate(ref['scales']):
+            arrays[f'{key}_s{si}'] = ref[key][j]
+    arrays['mask_pred'] = out['mask'].astype(np.float32)
+    arrays['mask_input'] = out['mask0'].astype(np.float32)
+    np.savez_compressed(prefix + '_maps.npz', **arrays)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# main
+# ---------------------------------------------------------------------------------------------------------------------
 def main():
     args = parse_args()
     device = 'cuda'
@@ -96,15 +191,22 @@ def main():
         records = json.load(f)
     end = len(records) if args.limit < 0 else min(len(records), args.start + args.limit)
     todo = list(enumerate(records))[args.start:end]
-    variants = [v.strip() for v in args.variants.split(',') if v.strip()]
-    assert all(v in ('fixed', 'expand') for v in variants), variants
+    if args.names:
+        names = {x.strip() for x in args.names.split(',') if x.strip()}
+        todo = [(i, r) for i, r in todo if osp.splitext(r['img_name'])[0] in names]
+    variants = [('refine' if v.strip() == 'expand' else v.strip()) for v in args.variants.split(',') if v.strip()]
+    assert all(v in ('fixed', 'refine') for v in variants), variants
 
     text_tokenizer, text_encoder = load_tokenizer(t5_path=args.text_encoder_ckpt)
     vae = load_visual_tokenizer(args)
     infinity = load_transformer(vae, args)
     depth = len(infinity.unregistered_blocks)
     retain_start_layer = int(round(args.retain_start_layer_frac * depth))
-    print(f'[cpam-edit] depth={depth}, retain_start_layer={retain_start_layer}, variants={variants}, records={len(todo)}')
+    refine_layers = (int(round(args.refine_layer_start_frac * depth)), int(round(args.refine_layer_end_frac * depth)))
+    print(f'[edit] depth={depth} retain_start_layer={retain_start_layer} refine_layers={refine_layers} '
+          f'variants={variants} records={len(todo)}')
+    with open(osp.join(args.out_dir, 'args.json'), 'w') as f:
+        json.dump(vars(args), f, indent=2, default=str)
 
     log_path = osp.join(args.out_dir, 'results.jsonl')
     for idx, rec in todo:
@@ -113,6 +215,8 @@ def main():
         kind = rec.get('object', 'foreground')
         retain = bool(rec.get('retain_object'))
         prompt = rec['target_text']
+        rec_dir = osp.join(args.out_dir, f'{idx:03d}_{stem}')
+        os.makedirs(rec_dir, exist_ok=True)
         print(f'[{idx + 1}/{len(records)}] {rec["img_name"]} | {kind} | retain={retain} | mask={mask_stem} | {prompt}')
 
         try:
@@ -127,7 +231,7 @@ def main():
             else:
                 vae_scale_schedule = scale_schedule
 
-            # ---- mask (same crop as the image; CPAM's inversion for background edits and dilation)
+            # ---- mask M_0 (same crop as the image; CPAM's inversion for background edits and dilation)
             mask_np = load_cpam_mask(osp.join(args.data_root, 'masks', f'{mask_stem}.png'))
             if kind == 'background':
                 mask_np = ~mask_np
@@ -136,46 +240,66 @@ def main():
             mask_t = dilate_mask(mask_t, 0.001 if kind == 'background' else args.mask_dilate)
 
             obj_ids = find_object_token_ids(text_tokenizer, prompt, rec.get('object_prompt'))
+            src_bias = args.src_bias if (retain or not args.src_bias_retain_only) else [0.0]
 
             with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16, cache_enabled=True):
-                # ---- source bits (teacher-forcing input of row S)
                 inp = transform(pil_img, tgt_h, tgt_w).unsqueeze(0).to(device)
                 src_bits = vae.encode(inp, scale_schedule=vae_scale_schedule)[3]
                 src_np = ((inp[0] + 1) / 2).permute(1, 2, 0).mul(255).clamp(0, 255).to(torch.uint8).cpu().numpy()
+                if not osp.exists(osp.join(rec_dir, 'source.png')):
+                    save_png(osp.join(rec_dir, 'source.png'), src_np)
+                    save_png(osp.join(rec_dir, 'mask_input.png'), mask_png(mask_t.float().cpu().numpy()))
 
                 text_cond = encode_prompt(text_tokenizer, text_encoder, prompt)
 
                 for variant in variants:
-                    out_png = osp.join(args.out_dir, f'{idx:03d}_{stem}_{variant}.png')
-                    if osp.exists(out_png) and not args.overwrite:
-                        print(f'  skip {out_png}')
+                    refine = variant == 'refine'
+                    if refine and kind == 'background':
+                        print('  skip refine (background edit)')
+                        continue
+                    prefix = osp.join(rec_dir, variant)
+                    if osp.exists(prefix + '_edited.png') and not args.overwrite:
+                        print(f'  skip {prefix}_edited.png')
                         continue
                     cfg = EditConfig(
                         cfg=args.cfg, tau=args.tau, top_k=args.top_k, top_p=args.top_p, seed=args.seed,
                         route=bool(args.route),
+                        blend_bg=bool(args.blend_bg), keep_scales=args.keep_scales,
+                        feather=args.feather, feather_cap=args.feather_cap,
+                        src_bias=src_bias,
+                        refine=refine, refine_start_scale=args.refine_start_scale,
+                        refine_end_scale=args.refine_end_scale,
+                        refine_layer_start=refine_layers[0], refine_layer_end=refine_layers[1],
+                        refine_alpha=args.refine_alpha, refine_beta=args.refine_beta,
+                        refine_quantile=args.refine_quantile, refine_thresh=args.refine_thresh,
+                        refine_bound=args.refine_bound,
                         retain_object=retain, retain_mode=args.retain_mode, retain_start_scale=args.retain_start_scale,
                         retain_start_layer=retain_start_layer, retain_src_min_scale=args.retain_src_min_scale,
                         q_fg_thresh=args.q_fg_thresh, k_obj_thresh=args.k_obj_thresh, k_bg_thresh=args.k_bg_thresh,
-                        keep_scales=args.keep_scales, blend_bg=bool(args.blend_bg),
-                        expand=(variant == 'expand'),
-                        refine_start_scale=args.refine_start_scale, refine_thresh=args.refine_thresh,
                     )
                     out = cpam_edit(infinity, vae, scale_schedule, src_bits, text_cond, mask_t, cfg, obj_token_ids=obj_ids)
 
-                    to_pil(out['edited']).save(out_png)
-                    save_grid(out_png.replace('.png', '_grid.png'),
-                              [src_np, out['recon'], mask_overlay(src_np, out['mask']), out['edited']])
+                    save_png(prefix + '_edited.png', out['edited'])
+                    save_png(prefix + '_mask_pred.png', mask_png(out['mask']))
+                    if not osp.exists(osp.join(rec_dir, 'recon.png')):
+                        save_png(osp.join(rec_dir, 'recon.png'), out['recon'])
+                    save_png(prefix + '_grid.png', hstack([
+                        src_np, out['recon'], mask_overlay(src_np, out['mask0']),
+                        mask_overlay(src_np, out['mask'], color=(0, 200, 0)), out['edited']]))
+                    save_maps(prefix, out, scale_schedule)
+
+                    area0 = float((out['mask0'] > 0.5).mean())
+                    area = float((out['mask'] > 0.5).mean())
                     with open(log_path, 'a') as f:
                         f.write(json.dumps(dict(
                             idx=idx, img_name=rec['img_name'], mask=mask_stem, kind=kind, retain_object=retain,
                             target_text=prompt, object_prompt=rec.get('object_prompt'), variant=variant,
                             obj_token_ids=obj_ids, h_div_w_template=float(h_div_w_template), pixel=[tgt_h, tgt_w],
-                            cfg=args.cfg, tau=args.tau, seed=args.seed, route=args.route,
-                            keep_scales=args.keep_scales, blend_bg=args.blend_bg, retain_mode=args.retain_mode,
-                            retain_start_scale=args.retain_start_scale, retain_start_layer=retain_start_layer,
-                            retain_src_min_scale=args.retain_src_min_scale, output=out_png,
+                            mask_area_input=area0, mask_area_pred=area,
+                            refine_thresh=out['refine']['thresh'], src_bias=src_bias,
+                            edited=prefix + '_edited.png', mask_pred=prefix + '_mask_pred.png',
                         )) + '\n')
-                    print(f'  saved {out_png}')
+                    print(f'  saved {prefix}_edited.png  (mask area {area0:.3f} -> {area:.3f})')
         except Exception:
             traceback.print_exc()
             print(f'  FAILED record {idx} ({rec["img_name"]})')

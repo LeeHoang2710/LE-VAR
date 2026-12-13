@@ -85,12 +85,32 @@ Coarse scales decide the global layout, pose and colours; fine scales add detail
 1×1, 2×2 or 4×4 grid: one token covers the whole image or a quarter of it. So the edit is split by scale, and the
 mask is applied where it can be resolved: on the finest grid.
 
-| Part | Scales | What it does | Where in the code |
+Five modules, each active where it can work (2B: 32 blocks):
+
+```
+scale   0    1    2    3    4    5     6     7     8     9     10    11    12
+grid    1²   2²   4²   6²   8²   12²   16²   20²   24²   32²   40²   48²   64²
+P       ●    ●    ●    ●    ●    ●     ●     ●     ●     ●     ●     ●     ●      prompt + CFG
+B       ●    ●    ●    ●    ●    ●     ●     ●     ●     ●     ●     ●     ●      background blend, inward feather
+L       ○    ○    ○                                                               soft source bias (optional, off)
+R                           ●    ●     ●     ●     frozen ...                     mask refinement
+S                                                  ●     ●     ●     ●     ●      soft retain (blocks ≥ 14)
+```
+
+Scales 0–3: the prompt alone decides layout and pose. Scales 4–7: the mask adapts to the new shape.
+Scales 8–12: the mask is frozen and retain pulls appearance back to the source.
+
+| Module | Scales | What it does | Where in the code |
 |---|---|---|---|
-| **Semantics from the prompt** | all (decisive at coarse scales) | Row E gets the **target prompt on every token**, through every text path: SOS, AdaLN in every block, cross-attention, head AdaLN. CFG against row E∅ (null prompt) amplifies it. No per-token routing. | `route=False`; `edited_block`, `edited_logits` |
-| **Background from the source** | every scale | Each sampled residual is upsampled to the finest VAE grid (64×64) and blended there with the full-resolution mask before it joins the running sum. The background of the running sum is **exactly** the source's at every scale. | `blend_bg=True`; main loop in `cpam_edit` |
-| **Coarse layout from the source** | 0, 1 | The 1×1 and 2×2 residuals are copied from the source (global colour / light). | `keep_scales=2` |
-| **Identity from the source** | ≥ 8 (24×24), blocks ≥ 14 | Object tokens attend to their **own** K/V **plus** the source object's K/V (soft retain), only from fine-scale source tokens. Starts after the new pose is fixed. Only for records with `retain_object`. | `retain_mode='soft'`, `retain_start_scale=8`, `retain_start_layer=14`, `retain_src_min_scale=8` |
+| **P** prompt | all | Row E gets the **target prompt on every token** through SOS, AdaLN, cross-attention and head AdaLN; CFG against row E∅. | `route=False`; `edited_block`, `edited_logits` |
+| **B** background blend | all (`keep_scales=0`) | Each residual is upsampled to the finest VAE grid and blended with a per-scale mask `m_i` feathered **inward**: background exactly the source's at every scale. Coarse scales are **not** copied from the source: they shape the edit. | `blend_bg`, `feather`, `feather_cap`; `MaskPyramid.blend_mask` |
+| **L** soft source bias | 0–2, off | Logit bonus for the source bit on object tokens: nudges colour, never copies. | `src_bias` |
+| **R** mask refinement | after 4–7, frozen from 8 | Two cues → accumulated → Otsu → bounded by `Dil(M_0)` → growth-only. | `refine*`; main loop in `cpam_edit` |
+| **S** soft retain | 8–12, blocks ≥ 14 | Object queries attend to own K/V + source object K/V, located with `M_0`. `retain_object` records only. | `retain_*`; `edited_self_attention` |
+
+Two masks: **`M_0`** (input mask, where the object is in the source) locates source keys for retain and routing;
+**`M`** (`M_0` grown by R) drives the edit queries and the blend. Row S (source stream) is only built when retain or
+routing reads it; the blend takes the source residuals directly from the source bits.
 
 ### Background blend
 
@@ -115,6 +135,47 @@ The edit is **inpainting, not pasting**: the next scale reads a running image wh
 so the generated object is conditioned on the actual scene (ground line, light, scale). The background bits the
 model samples are discarded.
 
+### Per-scale inward feather
+
+A hard composite pastes the object's low frequencies onto the scene with a sharp edge. The residual stack is a
+Laplacian-like pyramid, so the blend uses multi-band blending: wide transitions for coarse residuals, sharp ones for
+fine residuals, all **inside** `M` so the background stays exact:
+
+```
+σ_i = min( feather · (one token of scale i, in finest-grid cells),  feather_cap · √area(M) )   # feather=0.5, cap=0.15
+m_i = blur_σi( erode_σi(M) ) · M                                                              # m_i = 0 outside M
+```
+
+The cap keeps small masks from vanishing at coarse scales (σ at scale 0 would otherwise be half the image).
+
+### Mask refinement (R)
+
+After each scale `i` in the window `[4, 8)`, for the next scales:
+
+```
+C_i = mean over blocks 8–23, heads of Σ_object-tokens softmax CA_E(p → t)      # where the object words land
+D_i = mean over bits of |σ(ℓ_E) − σ(ℓ_E∅)|                                    # where the prompt changes the prediction
+E_i = α·Ĉ_i + (1−α)·D̂_i                 x̂ = clip(x / q_0.99(x), 0, 1),  α = 0.5
+R_i = (1−β_i)·R_{i−1} + β_i·E_i          β = 0.3, 0.4, 0.5, 0.6            (R on the finest grid)
+M_i = M_{i−1} ∪ ( [R_i > θ] ∩ Dil(M_0, r) )     θ = Otsu inside the bound,  r = 0.3·√area(M_0)
+```
+
+- **Growth-only** keeps the residual stack consistent: a pixel added at scale k holds source residuals below k, and
+  the edit stream's input there *was* the source sum, so its later residuals are predicted on top of it. A shrinking
+  mask would leave edited coarse + source fine residuals, which do not belong together.
+- **Bounded** by a dilation of `M_0`, so refinement cannot regenerate the scene (the old Expand's failure).
+- **Frozen from scale 8**, before retain starts, so the object does not move while retain reads it.
+- `D` is the VAR form of DiffEdit's cue and is free: the logits are computed for CFG anyway.
+- A pixel added late only changes detail (its coarse layers are the source's): keep the window early-to-mid.
+
+Background edits (`1 − object mask`) do not refine.
+
+### Soft source bias (L, optional)
+
+`logit[p, d, src_bit] += λ_i` on object tokens at scales `0..len(src_bias)−1` (after CFG and temperature). λ = 0
+leaves the scale free; a large λ copies. Off by default; for `retain_object` records whose object colour drifts, try
+`SRC_BIAS=1,0.5,0.25`.
+
 ### Prompt paths (row E, every token)
 
 | Path | What the target prompt provides |
@@ -133,7 +194,7 @@ For object query tokens `p` (scale `i ≥ s_q`, block `≥ l_q`), rows E and E�
 
 ```
 SA(q_p) = softmax( q_p · [K_own ; K_S[κ_obj]]ᵀ ) · [V_own ; V_S[κ_obj]]
-κ_obj   = source tokens with mask fraction > 0.5, from scales ≥ retain_src_min_scale
+κ_obj   = source tokens with M_0 fraction > 0.5, from scales ≥ retain_src_min_scale
 ```
 
 The source object is an **extra reference** next to the row's own K/V, not a replacement (CPAM's hard retain).
@@ -147,7 +208,7 @@ Keys keep their 2D RoPE.
 |---|---|---|---|
 | Target prompt | foreground tokens only; null on background (AdaLN, CA, head) | **every token** | The foreground/background split is made on each scale's own grid. At 1×1 / 2×2 / 4×4 every token touches the mask, so the split is meaningless where layout is decided, and on finer grids it only affects tokens the blend discards. |
 | Background preservation | background queries attend to the source background K/V | **running-sum blend on the finest grid, every scale** | Source attention cannot keep the background in a scale-wise model (drift, below). The blend keeps it exactly. |
-| Coarse scales | sampled | **copied from the source** (`keep_scales=2`) | Keeps global colour; lowers background error further. |
+| Coarse scales | sampled | **sampled** (`keep_scales=0`; earlier runs used 2) | Scales 0–1 shape the whole edit; copying them removes control. Copying lowered background error (decoder spill-over), so `src_bias` is the soft alternative. |
 | Identity | **hard** retain from scale 2: object queries attend **only** to the source object | **soft** retain from scale 8, source keys from scale 8 | Hard retain copies the source layout (pose never changes, ghost limbs). Soft retain started after the pose is fixed changes appearance, not pose. |
 | Batch rows, CFG, sampling, SOS, Expand | E / E∅ / S, CFG on logits | unchanged | |
 
@@ -234,14 +295,14 @@ differences (0–255). One image only: treat the conclusions as hypotheses to co
 
 ## 6. Settings per edit kind (CPAM dataset, 104 records)
 
-| Kind | Count | Mask | Retain | Expand |
-|---|---|---|---|---|
-| Pose / attribute, same identity (`foreground`, `retain_object`) | 42 | object mask, dilated | soft, scale ≥ 8, block ≥ 14 | yes |
-| Replace an object (`foreground`, not retain; + 1 `object`) | 42 | object mask, dilated | off | yes |
-| Add something (`alter_mask`) | 14 | alter mask, dilated | off | yes |
-| Replace the background (`background`) | 6 | `1 − object mask` | off | optional |
+| Kind | Count | Mask `M_0` | P | B | L | R | S |
+|---|---|---|---|---|---|---|---|
+| Pose / attribute, same identity (`foreground`, `retain_object`) | 42 | object mask, dilated 0.1 | ● | ● | off (optional) | ● | ● |
+| Replace an object (`foreground`, not retain; + 1 `object`) | 42 | object mask, dilated | ● | ● | off | ● | – |
+| Add something (`alter_mask`) | 14 | alter mask, dilated | ● | ● | off | ● | – |
+| Replace the background (`background`) | 6 | `1 − object mask` | ● | ● | off | – | – |
 
-The driver runs both **fixed** and **expand** variants, like CPAM. Only pose edits of one record have been tuned so
+The driver runs a **fixed** variant (R off) and a **refine** variant (R on; skipped for background edits). Only pose edits of one record have been tuned so
 far (§9).
 
 ## 7. Hyper-parameters
@@ -252,7 +313,9 @@ Defaults are the coarse-to-fine method; the CPAM column is what `METHOD=cpam` se
 |---|---|---|---|
 | `--route` (`ROUTE`) | 0 | 1 | 1: per-token prompt (target on foreground, null on background) + background queries → source K/V |
 | `--blend_bg` (`BLEND_BG`) | 1 | 0 | background from the source, blended on the finest grid at every scale |
-| `--keep_scales` (`KEEP_SCALES`) | 2 | 0 | copy the source residual for the first `n` scales |
+| `--keep_scales` (`KEEP_SCALES`) | 0 | 0 | copy the source residual for the first `n` scales (0: coarse scales stay free) |
+| `--feather`, `--feather_cap` (`FEATHER`, `FEATHER_CAP`) | 0.5, 0.15 | 0 | inward feather of `m_i` (in tokens of scale i), capped by √area |
+| `--src_bias` (`SRC_BIAS`) | 0 | 0 | L: comma list, one logit bias per scale from 0; `SRC_BIAS_RETAIN_ONLY=1` limits it to retain records |
 | `--retain_mode` (`RETAIN_MODE`) | soft | hard | soft: own + source object K/V; hard: source object K/V only |
 | `--retain_start_scale` (`RETAIN_START_SCALE`) | 8 | 2 | first scale of retain (`s_q`) |
 | `--retain_start_layer_frac` (`RETAIN_START_LAYER_FRAC`) | 0.45 | 0.45 | first retain block as a fraction of depth (`l_q`; 14 of 32 for 2B) |
@@ -261,23 +324,41 @@ Defaults are the coarse-to-fine method; the CPAM column is what `METHOD=cpam` se
 | `--tau` (`TAU`) | 0.5 (2B) / 1.0 (8B) | same | sampling temperature |
 | `--mask_dilate` (`MASK_DILATE`) | 0.1 | same | dilation kernel = `mask_dilate · √area` |
 | `--k_obj_thresh` (`K_OBJ_THRESH`) | 0.5 | same | source key is "object" if mask fraction > this |
-| `--refine_start_scale`, `--refine_thresh` | 3, 0.45 | same | Expand: CA maps collected from this scale, threshold on the normalised map |
+| `--refine_start_scale`, `--refine_end_scale` | 4, 8 | same | R window: maps of scales [start, end) refine M; frozen from end |
+| `--refine_layer_start_frac`, `--refine_layer_end_frac` | 0.25, 0.75 | same | blocks of the CA cue (8–23 of 32) |
+| `--refine_alpha` | 0.5 | same | weight of the CA cue vs the prompt-contrast cue |
+| `--refine_beta` | 0.3,0.4,0.5,0.6 | same | accumulation weights over the window (linear if the length differs) |
+| `--refine_thresh` | −1 | same | < 0: Otsu inside the bound; else a fixed threshold |
+| `--refine_bound` | 0.3 | same | growth bound: dilation of `M_0` by `bound · √area(M_0)` |
 
 Tuning levers for c2f: `RETAIN_START_SCALE` (earlier = more identity, less pose change), `RETAIN_START_LAYER_FRAC`
-(between blocks 14 and 24 the identity effect fades), `KEEP_SCALES` (more = closer layout, less freedom), `CFG`.
+(between blocks 14 and 24 the identity effect fades), `CFG` (comma list: e.g. stronger at scales 0–3),
+`REFINE_BOUND` / `REFINE_ALPHA` (how far and on which cue the mask grows), `FEATHER`, `SRC_BIAS`.
+All R / feather numbers are reasoned starting points, not yet tuned.
 
 ## 8. Running it
 
 ```bash
 bash scripts/download_weights.sh 2b weights          # Infinity-2B + VAE d32 + flan-t5-xl
-LIMIT=5 VARIANTS=fixed bash scripts/edit_cpam.sh     # quick check, coarse-to-fine
-bash scripts/edit_cpam.sh                            # all 104 records, fixed + expand
+LIMIT=5 VARIANTS=refine bash scripts/edit_cpam.sh    # quick check, coarse-to-fine
+bash scripts/edit_cpam.sh                            # all 104 records, fixed + refine
+bash scripts/vast_run.sh                             # on a vast.ai instance: setup + weights + run + tarball
 METHOD=cpam LIMIT=5 bash scripts/edit_cpam.sh        # original CPAM port, for comparison
 ```
 
-Outputs in `outputs/c2f_edit_2b/` (or `outputs/cpam_edit_2b/`, `_8b`): `{idx}_{stem}_{variant}.png` (edited image),
-`{idx}_{stem}_{variant}_grid.png` (source | source reconstruction | final mask | edited), and `results.jsonl` with
-the settings of each record. Existing outputs are skipped: use a new `OUT_DIR` to re-run.
+Outputs in `outputs/c2f_edit_2b/` (or `OUT_DIR`; `vast_run.sh` uses `outputs/<RUN_NAME>/`), one folder per record
+`{idx}_{stem}/`:
+
+| File | Content |
+|---|---|
+| `source.png`, `recon.png`, `mask_input.png` | source image, its VAE reconstruction, `M_0` |
+| `{variant}_edited.png` | edited image |
+| `{variant}_mask_pred.png` | final mask `M` (binary, pixel grid): the predicted edit region |
+| `{variant}_grid.png` | source \| recon \| `M_0` (red) \| `M` (green) \| edited |
+| `{variant}_maps.png`, `_maps.npz` | refine: per scale `C`, `D`, `E`, `R` (with θ), `M`; every variant: blend masks `m_i` |
+
+`results.jsonl` holds one line per (record, variant) with mask areas before/after and the Otsu thresholds;
+`args.json` the run settings. Existing outputs are skipped (`OVERWRITE=1` to redo).
 
 Requirements are the same as Infinity inference: CUDA, `flash_attn` (cross-attention uses
 `flash_attn_varlen_kvpacked_func`; install it after torch with `pip install flash-attn --no-build-isolation`),
@@ -293,14 +374,13 @@ source bits or the row-S path are wrong and nothing else will work.
 - **Principled fix for identity under pose change:** match each edited token to the most similar source token
   (correspondence) and give that source key the edited token's position, so retain reads the matching body part
   wherever it moved. Not implemented.
-- **Expand changes the background with c2f.** Expand replaces the mask with one grown from cross-attention maps,
-  and the blend then regenerates whatever that mask covers; on `dog2_standing` the bushes and lawn changed.
-  Needs a bound (e.g. intersect with a dilation of the original mask) before Expand is usable with c2f.
+- **Refinement (R) untested.** Replaces the old Expand (which regenerated the bushes and lawn on `dog2_standing`)
+  with a bounded, growth-only mask. Check `_maps.png` first: `C` and `D` should light up on the new object.
 - **The mask limits large pose changes.** Outside the dilated silhouette everything is source, so a jumping or
   lying dog must fit inside the standing dog's outline.
 - **Evaluated on one record.** Add metrics (identity: DINO similarity of masked crops, source vs edit; prompt:
   CLIP score of the edited region) and run on representative records of every edit kind before trusting defaults.
-- **Wasted compute.** Row S is only needed when retain is active; for non-retain records it could be dropped.
+- **Row S** is now built only when retain or routing reads it.
 
 ---
 

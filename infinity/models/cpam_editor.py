@@ -3,21 +3,31 @@ Masked image editing for Infinity (scale-wise text-to-image VAR): coarse-to-fine
 
 Design and findings: docs/CPAM_VAR_EDITING.md
 
-Coarse-to-fine editing (default EditConfig):
-    coarse scales  target prompt on every token (the mask cannot be resolved on a 1x1 / 2x2 / 4x4 grid)
-    every scale    background from the source: each residual is upsampled to the finest VAE grid and blended there
-                   with the full-resolution mask, so the background of the running sum is exactly the source's
-    later scales   identity: object tokens also attend to the source object's K/V (soft retain), once the new
-                   pose is fixed (retain_start_scale) and only in blocks >= retain_start_layer
-Original CPAM port: route=True, retain_mode='hard', retain_start_scale=2, blend_bg=False, keep_scales=0.
+Modules and scale schedule (13 scales at 1M px, 32 blocks for 2B; defaults of EditConfig):
+
+    scale   0   1   2   3   4   5    6    7    8    9    10   11   12
+    grid    1   2   4   6   8   12   16   20   24   32   40   48   64
+
+    P  prompt + CFG         all scales   target prompt on every token of row E (SOS, AdaLN, CA, head); CFG on logits
+    B  background blend     all scales   each residual upsampled to the finest VAE grid, blended with a per-scale
+                                         mask m_i feathered INWARD (support inside M) -> background exactly the source
+    L  soft source bias     0-2, off     logit bonus for the source bit on object tokens (nudges colour, never copies)
+    R  mask refinement      after 4-7    two cues (cross-attention on object words, E-vs-null prompt contrast),
+                                         accumulated over scales, thresholded (Otsu), bounded by a dilation of M_0,
+                                         growth-only; frozen from scale 8
+    S  soft retain          8-12         object queries attend to own K/V + source object K/V (blocks >= 14),
+                                         source keys located with the ORIGINAL mask M_0
+
+Two masks:  M_0 = the input mask (where the object is in the source): source keys for retain / routing.
+            M   = the current mask (M_0, grown by R): edit queries, prompt routing and the blend.
 
 Batch rows (B = 1 image):
-    row 0  E   edit stream, target prompt (route=True: target on foreground tokens, null on background tokens)
+    row 0  E   edit stream, target prompt
     row 1  U   edit stream, null prompt (unconditional half of CFG)
-    row 2  S   source stream, null prompt, teacher-forced with the source bits; never sampled, provides K/V
+    row 2  S   source stream, null prompt, teacher-forced with the source bits; provides K/V.
+               Only present when retain or routing needs it (blend residuals come from the source bits directly).
 
-Rows E and U always receive the same image tokens (the shared edited running sum F').
-Row S always receives the source running sum F_src.
+Original CPAM port: route=True, retain_mode='hard', retain_start_scale=2, retain_src_min_scale=0, blend_bg=False.
 
 The model's own modules are not modified: the block / self-attention / head computations are re-implemented
 here (inference path only) so the original Infinity code keeps its behaviour.
@@ -42,38 +52,52 @@ EDIT_ROWS = slice(0, 2)      # rows E and U
 # ---------------------------------------------------------------------------------------------------------------------
 @dataclass
 class EditConfig:
+    # ---- P: prompt + sampling
     cfg: Union[float, Sequence[float]] = 3.0        # CFG scale w (one value or one per scale)
     tau: Union[float, Sequence[float]] = 1.0        # temperature (one value or one per scale)
     top_k: int = 900
     top_p: float = 0.97
     seed: Optional[int] = 0
-
-    # Prompt routing. False (coarse-to-fine): target prompt on every token of row E, through all paths (SOS, AdaLN,
-    # cross-attention, head); the mask acts only through the background blend and retain. True (original CPAM):
-    # target prompt on foreground tokens, null on background tokens, background queries attend to the source
-    # background K/V. Routing uses each scale's own grid, where coarse scales cannot resolve the mask.
+    # Prompt routing. False: target prompt on every token of row E. True (original CPAM): target on foreground
+    # tokens, null on background tokens, background queries attend to the source background K/V.
     route: bool = False
 
-    # Identity (self-attention to the source object), for records with retain_object.
+    # ---- B: background blend
+    blend_bg: bool = True               # blend each upsampled residual with the source on the finest grid
+    keep_scales: int = 0                # copy the source residual for scales < keep_scales (0: coarse scales stay free)
+    feather: float = 0.5                # inward feather sigma_i = feather * (one token of scale i, in finest-grid cells)
+    feather_cap: float = 0.15           # sigma_i <= feather_cap * sqrt(mask area in finest-grid cells)
+
+    # ---- L: soft source bias on the logits (one value per scale from scale 0; missing scales = 0)
+    src_bias: Sequence[float] = (0.0,)
+
+    # ---- R: mask refinement
+    refine: bool = False
+    refine_start_scale: int = 4         # first scale whose maps refine the mask (used from the next scale)
+    refine_end_scale: int = 8           # mask frozen from this scale on (should be <= retain_start_scale)
+    refine_layer_start: int = 8         # blocks [start, end) give the cross-attention cue
+    refine_layer_end: int = 24
+    refine_alpha: float = 0.5           # E = alpha * CA cue + (1 - alpha) * prompt-contrast cue
+    refine_beta: Sequence[float] = (0.3, 0.4, 0.5, 0.6)   # R_i = (1 - b_i) R_{i-1} + b_i E_i over the window
+    refine_quantile: float = 0.99       # cue normalisation: x / quantile(x)
+    refine_thresh: float = -1.0         # < 0: Otsu inside the bound; else a fixed threshold on R
+    refine_bound: float = 0.3           # growth bound: dilation of M_0 by refine_bound * sqrt(area(M_0))
+
+    # ---- S: identity (self-attention to the source object), for records with retain_object
     retain_object: bool = False
     retain_mode: str = 'soft'           # 'soft': own K/V + source object K/V; 'hard' (CPAM): source object K/V only
-    retain_start_scale: int = 8         # s_q: first scale (8 = 24x24 at 1M px, after the new pose is fixed)
-    retain_start_layer: int = 14        # l_q: first block (blocks 24+ alone have almost no effect)
+    retain_start_scale: int = 8
+    retain_start_layer: int = 14
     retain_src_min_scale: int = 8       # attend only to source object keys of scales >= this (0 = all scales)
 
     # mask -> token thresholds (on each scale's own grid)
-    q_fg_thresh: float = 0.0            # query is foreground if frac > q_fg_thresh
-    k_obj_thresh: float = 0.5           # key is object if frac > k_obj_thresh
-    k_bg_thresh: float = 0.0            # key is background if frac <= k_bg_thresh (route=True only)
+    q_fg_thresh: float = 0.0            # query is foreground if frac(M) > q_fg_thresh
+    k_obj_thresh: float = 0.5           # source key is object if frac(M_0) > k_obj_thresh
+    k_bg_thresh: float = 0.0            # source key is background if frac(M_0) <= k_bg_thresh (route=True only)
 
-    # Background preservation (VAR only, not in CPAM)
-    keep_scales: int = 2                # copy the source residual for scales < keep_scales (global colour / layout)
-    blend_bg: bool = True               # blend each upsampled residual with the source on the finest grid
-
-    # Expand variant (CPAM mask refinement from cross-attention maps)
-    expand: bool = False
-    refine_start_scale: int = 3
-    refine_thresh: float = 0.45
+    @property
+    def needs_source_row(self) -> bool:
+        return self.route or self.retain_object
 
 
 def _per_scale(v, n) -> List[float]:
@@ -86,8 +110,19 @@ def _per_scale(v, n) -> List[float]:
     return [float(x) for x in v[:n]]
 
 
+def _window_betas(beta: Sequence[float], n: int) -> List[float]:
+    beta = [float(b) for b in beta]
+    if n <= 0:
+        return []
+    if len(beta) == n:
+        return beta
+    if len(beta) == 1:
+        return beta * n
+    return list(np.linspace(beta[0], beta[-1], n))
+
+
 # ---------------------------------------------------------------------------------------------------------------------
-# masks
+# mask helpers
 # ---------------------------------------------------------------------------------------------------------------------
 def load_cpam_mask(path: str) -> np.ndarray:
     """Read a CPAM mask exactly like cpam_script/image_utils.read_mask: channel 1 if RGBA, else channel 0, > 0."""
@@ -119,6 +154,14 @@ def transform_mask(mask: np.ndarray, tgt_h: int, tgt_w: int) -> np.ndarray:
     return arr[crop_y: crop_y + tgt_h, crop_x: crop_x + tgt_w] > 127
 
 
+def _box_max(m: torch.Tensor, k: int) -> torch.Tensor:
+    """Square max filter (dilation) of [H, W] with an odd kernel k, separable."""
+    x = m.float()[None, None]
+    x = F.max_pool2d(x, kernel_size=(k, 1), stride=1, padding=(k // 2, 0))
+    x = F.max_pool2d(x, kernel_size=(1, k), stride=1, padding=(0, k // 2))
+    return x[0, 0]
+
+
 def dilate_mask(mask: torch.Tensor, scale: float) -> torch.Tensor:
     """CPAM's expand_mask: square dilation with kernel = int(sqrt(area) * scale)."""
     k = int(torch.sqrt(mask.float().sum()).item() * scale)
@@ -126,39 +169,76 @@ def dilate_mask(mask: torch.Tensor, scale: float) -> torch.Tensor:
         return mask.float()
     if k % 2 == 0:
         k += 1
-    m = F.max_pool2d(mask.float()[None, None], kernel_size=k, stride=1, padding=k // 2)
-    return m[0, 0]
+    return _box_max(mask, k)
+
+
+def _erode(m: torch.Tensor, rad: int) -> torch.Tensor:
+    if rad <= 0:
+        return m
+    return -_box_max(-m, 2 * rad + 1)
+
+
+def _gaussian_blur(m: torch.Tensor, sigma: float) -> torch.Tensor:
+    """Separable Gaussian blur of [H, W], replicate padding."""
+    r = max(1, int(np.ceil(3 * sigma)))
+    t = torch.arange(-r, r + 1, device=m.device, dtype=torch.float32)
+    g = torch.exp(-0.5 * (t / sigma) ** 2)
+    g = g / g.sum()
+    x = m.float()[None, None]
+    x = F.conv2d(F.pad(x, (r, r, 0, 0), mode='replicate'), g.view(1, 1, 1, -1))
+    x = F.conv2d(F.pad(x, (0, 0, r, r), mode='replicate'), g.view(1, 1, -1, 1))
+    return x[0, 0]
+
+
+def _otsu(x: torch.Tensor, bins: int = 64) -> float:
+    """Otsu threshold of values in [0, 1]."""
+    x = x.float().clamp(0, 1)
+    hist = torch.histc(x, bins=bins, min=0.0, max=1.0)
+    p = hist / hist.sum().clamp_min(1)
+    centers = (torch.arange(bins, device=x.device, dtype=torch.float32) + 0.5) / bins
+    w0 = p.cumsum(0)
+    mu = (p * centers).cumsum(0)
+    var = (mu[-1] * w0 - mu) ** 2 / (w0 * (1 - w0)).clamp_min(1e-12)
+    return float((var.argmax() + 1).item()) / bins
+
+
+def _qnorm(x: torch.Tensor, q: float) -> torch.Tensor:
+    x = x.float()
+    return (x / torch.quantile(x.flatten(), q).clamp_min(1e-8)).clamp(0, 1)
 
 
 class MaskPyramid:
     """
-    Holds the pixel mask M (H x W, float {0,1}) and derives, for each scale, the query masks (current scale) and the
-    key masks (concatenated over every cached scale). Masks of past scales are frozen once computed, so a refined M
-    (Expand variant) only affects later scales. The background blend reads M on the finest grid (soft_on_grid).
+    base0: M_0 on the pixel grid (H x W, float {0,1}): where the object is in the source; fixed.
+    base:  M, the current mask (M_0 grown by refinement); edit queries, routing and the blend.
+    Per-scale query masks come from M; source key masks (concatenated over cached scales) come from M_0.
     """
 
-    def __init__(self, mask_hw: torch.Tensor, scale_schedule, cfg: EditConfig):
-        self.base = mask_hw.float()
+    def __init__(self, mask_hw: torch.Tensor, scale_schedule, vae_scale_schedule, cfg: EditConfig):
+        self.base0 = mask_hw.float().clone()
+        self.base = mask_hw.float().clone()
         self.scale_schedule = scale_schedule
+        self.vae_scale_schedule = vae_scale_schedule
         self.cfg = cfg
         self.k_obj: List[torch.Tensor] = []
         self.k_bg: List[torch.Tensor] = []
-        # filled by prepare()
         self.si = -1
         self.q_fg_idx = self.q_bg_idx = None
         self.q_fg_bool = None
         self.key_obj = self.key_bg = None
 
-    def frac(self, h: int, w: int) -> torch.Tensor:
-        return F.interpolate(self.base[None, None], size=(h, w), mode='area')[0, 0]
+    @staticmethod
+    def frac(m: torch.Tensor, h: int, w: int) -> torch.Tensor:
+        return F.interpolate(m[None, None], size=(h, w), mode='area')[0, 0]
 
     def prepare(self, si: int):
         assert si == len(self.k_obj), 'scales must be prepared in order'
         _, h, w = self.scale_schedule[si]
-        frac = self.frac(h, w).flatten()
-        q_fg = frac > self.cfg.q_fg_thresh
-        self.k_obj.append(frac > self.cfg.k_obj_thresh)
-        self.k_bg.append(frac <= self.cfg.k_bg_thresh)
+        q_frac = self.frac(self.base, h, w).flatten()
+        k_frac = self.frac(self.base0, h, w).flatten()
+        q_fg = q_frac > self.cfg.q_fg_thresh
+        self.k_obj.append(k_frac > self.cfg.k_obj_thresh)
+        self.k_bg.append(k_frac <= self.cfg.k_bg_thresh)
 
         self.si = si
         self.q_fg_idx = q_fg.nonzero(as_tuple=True)[0]
@@ -171,9 +251,19 @@ class MaskPyramid:
         key_bg[0] = True
         self.key_obj, self.key_bg = key_obj, key_bg
 
-    def soft_on_grid(self, h: int, w: int) -> torch.Tensor:
-        """Fraction of each cell covered by the (current) mask, in [0, 1] (used for the background blend)."""
-        return self.frac(h, w)
+    def blend_mask(self, si: int) -> torch.Tensor:
+        """m_i on the finest VAE grid: M feathered inward by about one token of scale i; support inside M."""
+        _, fh, fw = self.vae_scale_schedule[-1]
+        m = self.frac(self.base, fh, fw)
+        if self.cfg.feather <= 0:
+            return m
+        _, h, w = self.vae_scale_schedule[si]
+        cell = 0.5 * (fh / h + fw / w)
+        sigma = min(self.cfg.feather * cell, self.cfg.feather_cap * float(m.sum().sqrt()))
+        if sigma < 0.5:
+            return m
+        soft = _gaussian_blur(_erode(m, int(round(sigma))), sigma)
+        return (soft * m).clamp(0, 1)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -181,20 +271,19 @@ class MaskPyramid:
 # ---------------------------------------------------------------------------------------------------------------------
 class EditContext:
     def __init__(self, cfg: EditConfig, masks: MaskPyramid, scale_schedule, rope2d_freqs_grid,
-                 gss3, cond3, ca_kv_rows, ca_kv_null1, kv_tgt_proj, obj_token_ids, ref_hw):
+                 gss, cond, ca_kv_rows, ca_kv_null1, kv_tgt_proj, obj_token_ids):
         self.cfg = cfg
         self.masks = masks
         self.scale_schedule = scale_schedule
         self.rope2d_freqs_grid = rope2d_freqs_grid
-        self.gss3 = gss3                    # [3, 1, 6, C]: shared_ada_lin(cond) for rows (tgt, null, null)
-        self.cond3 = cond3                  # [3, D]:       pooled text for rows (tgt, null, null)
-        self.ca_kv_rows = ca_kv_rows        # packed text K/V for rows (tgt, null, null)
+        self.gss = gss                      # [R, 1, 6, C]: shared_ada_lin(cond) for rows (tgt, null[, null])
+        self.cond = cond                    # [R, D]:       pooled text for rows (tgt, null[, null])
+        self.ca_kv_rows = ca_kv_rows        # packed text K/V for rows (tgt, null[, null])
         self.ca_kv_null1 = ca_kv_null1      # packed text K/V, a single null row
         self.kv_tgt_proj = kv_tgt_proj      # [Lt, D] projected target text, for CA maps
         self.obj_token_ids = obj_token_ids
         self.si = 0
-        # Expand: accumulated cross-attention object map on the pixel grid
-        self.ref_hw = ref_hw
+        # refinement: cross-attention object map of the current scale, on its token grid
         self.ca_map_sum = None
         self.ca_map_cnt = 0
 
@@ -207,20 +296,25 @@ class EditContext:
         c = self.cfg
         return c.retain_object and self.si >= c.retain_start_scale and layer_idx >= c.retain_start_layer
 
-    def collect_ca(self) -> bool:
-        return self.cfg.expand and self.si >= self.cfg.refine_start_scale
+    def refine_scale(self) -> bool:
+        c = self.cfg
+        return c.refine and c.refine_start_scale <= self.si < c.refine_end_scale
+
+    def collect_ca(self, layer_idx: int) -> bool:
+        c = self.cfg
+        return self.refine_scale() and c.refine_layer_start <= layer_idx < c.refine_layer_end
 
 
 # ---------------------------------------------------------------------------------------------------------------------
 # re-implemented modules
 # ---------------------------------------------------------------------------------------------------------------------
-def _row_e_and_rest(t3: torch.Tensor, fg: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+def _row_e_and_rest(t: torch.Tensor, fg: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
     """
-    t3: [3, 1, C] values for rows (tgt, null, null).
-    Returns row E's per-token value [1, L, C] (tgt on foreground, null on background) and rows U, S: [2, 1, C].
+    t: [R, 1, C] values for rows (tgt, null[, null]).
+    Returns row E's per-token value [1, L, C] (tgt on foreground, null on background) and the other rows [R-1, 1, C].
     """
-    e = torch.where(fg, t3[0:1], t3[1:2])
-    return e, t3[1:3]
+    e = torch.where(fg, t[0:1], t[1:2])
+    return e, t[1:]
 
 
 def _modulate(xn: torch.Tensor, scale_e, shift_e, scale_r, shift_r) -> torch.Tensor:
@@ -286,18 +380,17 @@ def edited_self_attention(sa, x: torch.Tensor, ctx: EditContext, layer_idx: int)
 
 
 def _accumulate_ca_map(blk, xn_e: torch.Tensor, ctx: EditContext):
-    """Expand variant: row E's cross-attention probability on the object tokens, accumulated on the pixel grid."""
+    """Refinement cue C: row E's cross-attention probability on the object tokens, on the current token grid."""
     ca = blk.ca
     N = ctx.kv_tgt_proj.shape[0]
-    kv = F.linear(ctx.kv_tgt_proj, weight=ca.mat_kv.weight, bias=torch.cat((ca.zero_k_bias, ca.v_bias))).view(N, 2, ca.num_heads, ca.head_dim)
-    k = kv[:, 0].float()                                                    # [N, H, c]
-    L = xn_e.shape[1]
-    q = ca.mat_q(xn_e[0]).view(L, ca.num_heads, ca.head_dim).float()       # [L, H, c]
-    attn = torch.einsum('lhc,nhc->hln', q, k).mul(ca.scale).softmax(-1)     # [H, L, N]
-    a = attn[..., ctx.obj_token_ids].mean(-1).mean(0)                       # [L]
-    a = a / a.max().clamp_min(1e-8)
-    _, h, w = ctx.scale_schedule[ctx.si]
-    a = F.interpolate(a.view(1, 1, h, w), size=ctx.ref_hw, mode='bilinear', align_corners=False)[0, 0]
+    with torch.autocast('cuda', enabled=False):
+        kv = F.linear(ctx.kv_tgt_proj.float(), weight=ca.mat_kv.weight.float(),
+                      bias=torch.cat((ca.zero_k_bias, ca.v_bias)).float()).view(N, 2, ca.num_heads, ca.head_dim)
+        k = kv[:, 0]                                                            # [N, H, c]
+        L = xn_e.shape[1]
+        q = F.linear(xn_e[0].float(), ca.mat_q.weight.float(), ca.mat_q.bias.float()).view(L, ca.num_heads, ca.head_dim)
+        attn = torch.einsum('lhc,nhc->hln', q, k).mul(ca.scale).softmax(-1)     # [H, L, N]
+        a = attn[..., ctx.obj_token_ids].sum(-1).mean(0)                        # [L]
     ctx.ca_map_sum = a if ctx.ca_map_sum is None else ctx.ca_map_sum + a
     ctx.ca_map_cnt += 1
 
@@ -307,8 +400,8 @@ def edited_block(blk, x: torch.Tensor, ctx: EditContext, layer_idx: int) -> torc
     assert blk.shared_aln, 'editor expects shared_aln=True (Infinity default)'
     fg = ctx.prompt_fg()
     with torch.autocast('cuda', enabled=False):
-        g = (blk.ada_gss + ctx.gss3).float()                                 # [3, 1, 6, C]
-        gamma1, gamma2, scale1, scale2, shift1, shift2 = g.unbind(2)        # each [3, 1, C]
+        g = (blk.ada_gss + ctx.gss).float()                                  # [R, 1, 6, C]
+        gamma1, gamma2, scale1, scale2, shift1, shift2 = g.unbind(2)        # each [R, 1, C]
     gamma1_e, gamma1_r = _row_e_and_rest(gamma1, fg)
     gamma2_e, gamma2_r = _row_e_and_rest(gamma2, fg)
     scale1_e, scale1_r = _row_e_and_rest(scale1, fg)
@@ -321,14 +414,14 @@ def edited_block(blk, x: torch.Tensor, ctx: EditContext, layer_idx: int) -> torc
     x_sa = edited_self_attention(blk.sa, x_sa, ctx, layer_idx)
     x = x + blk.drop_path(_rowmul(x_sa.float(), gamma1_e, gamma1_r))
 
-    # cross-attention: rows (tgt, null, null); with route, row E's background tokens use the null prompt
+    # cross-attention: rows (tgt, null[, null]); with route, row E's background tokens use the null prompt
     xn = blk.ca_norm(x)
     ca_out = blk.ca(xn, ctx.ca_kv_rows).float()
     bg_idx = ctx.masks.q_bg_idx
     if ctx.cfg.route and bg_idx.numel():
         ca_out[ROW_E, bg_idx] = blk.ca(xn[ROW_E:ROW_E + 1, bg_idx], ctx.ca_kv_null1).float()[0]
     x = x + ca_out.mul_(blk.ca_gamma)
-    if ctx.collect_ca():
+    if ctx.collect_ca(layer_idx):
         _accumulate_ca_map(blk, xn[ROW_E:ROW_E + 1], ctx)
 
     # AdaLN -> FFN
@@ -343,7 +436,7 @@ def edited_logits(model, h_edit: torch.Tensor, ctx: EditContext) -> torch.Tensor
     assert isinstance(head_nm, AdaLNBeforeHead), 'editor expects head_aln=True (Infinity default)'
     fg = ctx.prompt_fg()
     with torch.autocast('cuda', enabled=False):
-        ss = head_nm.ada_lin(ctx.cond3.float()).view(-1, 1, 2, head_nm.C)   # [3, 1, 2, C]
+        ss = head_nm.ada_lin(ctx.cond[:2].float()).view(-1, 1, 2, head_nm.C)    # [2, 1, 2, C]
         scale, shift = ss.unbind(2)
         scale_e = torch.where(fg, scale[0:1], scale[1:2])
         shift_e = torch.where(fg, shift[0:1], shift[1:2])
@@ -384,6 +477,18 @@ def _bits_to_tokens(model, summed: torch.Tensor, size, up_mode: str) -> torch.Te
     return model.word_embed(model.norm0_ve(x))
 
 
+def _src_token_bits(model, bits_src: torch.Tensor) -> torch.Tensor:
+    """Source bits [1, 1, h', w', d] (VAE grid) -> token layout [L, d'] (long), matching the sampled idx."""
+    b = bits_src[:, 0].float()                                   # [1, h', w', d]
+    if model.apply_spatial_patchify:
+        b = F.pixel_unshuffle(b.permute(0, 3, 1, 2), 2).permute(0, 2, 3, 1)    # [1, h, w, 4d]
+    return b.reshape(-1, b.shape[-1]).round().long()
+
+
+def _to_np(t: torch.Tensor) -> np.ndarray:
+    return t.detach().float().cpu().numpy()
+
+
 @torch.no_grad()
 def cpam_edit(
     model,
@@ -399,8 +504,9 @@ def cpam_edit(
     :param scale_schedule: [(1, h_i, w_i)] token grid of each scale (Infinity's scale_schedule)
     :param src_bits: vae.encode(...)[3], the source bit labels per scale, each [1, 1, h', w', d] on the VAE grid
     :param tgt_text_cond: encode_prompt(target_text) = (kv_compact, lens, cu_seqlens_k, Ltext), batch of 1
-    :param mask_hw: [H, W] float {0,1} edit mask on the pixel grid of the encoded image
-    :return: dict(edited=uint8 HxWx3 RGB, recon=uint8 RGB, mask=final [H, W] mask)
+    :param mask_hw: [H, W] float {0,1} edit mask M_0 on the pixel grid of the encoded image
+    :return: dict(edited, recon: uint8 HxWx3 RGB; mask: final M [H, W]; mask0: M_0 [H, W];
+                  blend: per-scale m_i on the finest grid; refine: per-scale maps of the refinement window)
     """
     device = mask_hw.device
     n = len(scale_schedule)
@@ -409,7 +515,10 @@ def cpam_edit(
         vae_scale_schedule = [(pt, 2 * ph, 2 * pw) for pt, ph, pw in scale_schedule]
     else:
         vae_scale_schedule = list(scale_schedule)
+    _, fh, fw = vae_scale_schedule[-1]
     cfg_list, tau_list = _per_scale(cfg.cfg, n), _per_scale(cfg.tau, n)
+    src_bias = [float(b) for b in cfg.src_bias] + [0.0] * n
+    n_rows = 3 if cfg.needs_source_row else 2
 
     # ---- text: target and Infinity's null (cfg_uncond cut to the target's length)
     kv_tgt_raw, lens = tgt_text_cond[0], tgt_text_cond[1]
@@ -418,27 +527,37 @@ def cpam_edit(
     kv_null_raw = model.cfg_uncond[:lt].to(device=kv_tgt_raw.device, dtype=kv_tgt_raw.dtype)
     cond_tgt, kvp_tgt = _encode_text(model, kv_tgt_raw)
     cond_null, kvp_null = _encode_text(model, kv_null_raw)
-    cond3 = torch.cat((cond_tgt, cond_null, cond_null), dim=0).float()          # rows (E: tgt, U: null, S: null)
+    cond = torch.cat([cond_tgt] + [cond_null] * (n_rows - 1), dim=0).float()   # rows (E: tgt, U: null[, S: null])
     with torch.autocast('cuda', enabled=False):
-        gss3 = model.shared_ada_lin(cond3.float()).float().contiguous()          # [3, 1, 6, C]
-    ca_kv_rows = _pack([kvp_tgt, kvp_null, kvp_null])
+        gss = model.shared_ada_lin(cond.float()).float().contiguous()           # [R, 1, 6, C]
+    ca_kv_rows = _pack([kvp_tgt] + [kvp_null] * (n_rows - 1))
     ca_kv_null1 = _pack([kvp_null])
 
     if obj_token_ids is None or len(obj_token_ids) == 0:
         obj_token_ids = list(range(max(lt - 1, 1)))                              # all tokens except </s>
     obj_token_ids = [i for i in obj_token_ids if i < lt]
 
-    masks = MaskPyramid(mask_hw, scale_schedule, cfg)
-    ctx = EditContext(cfg, masks, scale_schedule, model.rope2d_freqs_grid, gss3, cond3, ca_kv_rows, ca_kv_null1,
-                      kvp_tgt, obj_token_ids, ref_hw=tuple(mask_hw.shape))
+    masks = MaskPyramid(mask_hw, scale_schedule, vae_scale_schedule, cfg)
+    ctx = EditContext(cfg, masks, scale_schedule, model.rope2d_freqs_grid, gss, cond, ca_kv_rows, ca_kv_null1,
+                      kvp_tgt, obj_token_ids)
+
+    # ---- refinement state
+    win = [i for i in range(cfg.refine_start_scale, min(cfg.refine_end_scale, n - 1))] if cfg.refine else []
+    betas = dict(zip(win, _window_betas(cfg.refine_beta, len(win))))
+    bound = None
+    if win:
+        bound = dilate_mask(masks.base0, 2 * cfg.refine_bound).clamp(0, 1) > 0.5        # [H, W] bool
+    R = None
+    log_refine = dict(scales=[], C=[], D=[], E=[], R=[], M=[], thresh=[])
+    log_blend = []
 
     rng = None
     if cfg.seed is not None:
         model.rng.manual_seed(cfg.seed)
         rng = model.rng
 
-    # ---- SOS: E <- SOS_target, U and S <- SOS_null
-    last_stage = cond3.unsqueeze(1) + model.pos_start.expand(3, 1, -1)          # [3, 1, C]
+    # ---- SOS: E <- SOS_target, U (and S) <- SOS_null
+    last_stage = cond.unsqueeze(1) + model.pos_start.expand(n_rows, 1, -1)      # [R, 1, C]
 
     if model.num_block_chunks > 1:
         chunks = [list(c.module) for c in model.block_chunks]
@@ -451,6 +570,7 @@ def cpam_edit(
     try:
         for si, pn in enumerate(scale_schedule):
             ctx.si = si
+            ctx.ca_map_sum, ctx.ca_map_cnt = None, 0
             masks.prepare(si)
 
             layer_idx = 0
@@ -461,51 +581,89 @@ def cpam_edit(
                     last_stage = edited_block(blk, last_stage, ctx, layer_idx)
                     layer_idx += 1
 
-            # ---- CFG merge on logits (Infinity's add_cfg_on_logits), rows E and U only
-            logits = edited_logits(model, last_stage[EDIT_ROWS], ctx).mul(1 / tau_list[si])
+            # ---- P: CFG merge on logits (Infinity's add_cfg_on_logits), rows E and U only
+            logits_eu = edited_logits(model, last_stage[EDIT_ROWS], ctx).float()          # [2, L, V]
+            L = logits_eu.shape[1]
+            D_cue = None
+            if si in betas:                       # R: prompt-contrast cue, before temperature
+                p = logits_eu.view(2, L, -1, 2).softmax(-1)[..., 1]                       # [2, L, d']
+                D_cue = (p[0] - p[1]).abs().mean(-1)                                       # [L]
+            logits_eu = logits_eu.mul(1 / tau_list[si])
             w = cfg_list[si]
-            logits = w * logits[ROW_E:ROW_E + 1] + (1 - w) * logits[ROW_U:ROW_U + 1]     # [1, L, V]
+            logits = w * logits_eu[ROW_E:ROW_E + 1] + (1 - w) * logits_eu[ROW_U:ROW_U + 1]   # [1, L, V]
+
+            _, vh, vw = vae_scale_schedule[si]
+            bits_src = src_bits[si].to(device=device).reshape(1, 1, vh, vw, -1)
+
+            # ---- L: soft source bias on object tokens
+            lam = src_bias[si]
+            if lam > 0:
+                b_tok = _src_token_bits(model, bits_src)                                  # [L, d']
+                fgw = masks.q_fg_bool.view(L, 1, 1).float()
+                logits = (logits.view(L, -1, 2) + lam * fgw * F.one_hot(b_tok, 2).float()).view(1, L, -1)
 
             # ---- sample bits once
-            L = logits.shape[1]
             idx = sample_with_top_k_top_p_also_inplace_modifying_logits_(
                 logits.reshape(1, -1, 2), rng=rng, top_k=cfg.top_k, top_p=cfg.top_p, num_samples=1)[:, :, 0]
             idx = idx.reshape(1, pn[1], pn[2], -1)                                      # [1, h, w, d']
             if model.apply_spatial_patchify:
                 idx = F.pixel_shuffle(idx.permute(0, 3, 1, 2), 2).permute(0, 2, 3, 1)  # [1, 2h, 2w, d]
             bits_edit = idx.unsqueeze(1)                                                # [1, 1, h', w', d]
-            bits_src = src_bits[si].to(device=device).reshape(bits_edit.shape).to(bits_edit.dtype)
+            bits_src = bits_src.reshape(bits_edit.shape).to(bits_edit.dtype)
 
             # ---- edited residual of this scale
             bits = bits_src if si < cfg.keep_scales else bits_edit
-
             codes_e = vae.quantizer.lfq.indices_to_codes(bits, label_type='bit_label')      # [1, d, 1, h', w']
             codes_s = vae.quantizer.lfq.indices_to_codes(bits_src, label_type='bit_label')
 
-            # ---- running sums (on the finest VAE grid)
+            # ---- B: running sums on the finest VAE grid, blended with the per-scale mask m_i
             if si != n - 1:
                 up_e = F.interpolate(codes_e, size=vae_scale_schedule[-1], mode=up_mode)
                 up_s = F.interpolate(codes_s, size=vae_scale_schedule[-1], mode=up_mode)
             else:
                 up_e, up_s = codes_e, codes_s
-            if cfg.blend_bg and si >= cfg.keep_scales:   # background from the source, mask at full VAE resolution
-                _, fh, fw = vae_scale_schedule[-1]
-                m_fine = masks.soft_on_grid(fh, fw).to(up_e.dtype).view(1, 1, 1, fh, fw)
-                up_e = m_fine * up_e + (1 - m_fine) * up_s
+            if cfg.blend_bg and si >= cfg.keep_scales:
+                with torch.autocast('cuda', enabled=False):
+                    m_i = masks.blend_mask(si)
+                log_blend.append(_to_np(m_i))
+                m_i = m_i.to(up_e.dtype).view(1, 1, 1, fh, fw)
+                up_e = m_i * up_e + (1 - m_i) * up_s
             summed_e = up_e if summed_e is None else summed_e + up_e
             summed_s = up_s if summed_s is None else summed_s + up_s
             if si != n - 1:
                 tok_e = _bits_to_tokens(model, summed_e, vae_scale_schedule[si + 1], up_mode)
-                tok_s = _bits_to_tokens(model, summed_s, vae_scale_schedule[si + 1], up_mode)
-                last_stage = torch.cat((tok_e, tok_e, tok_s), dim=0)                    # E and U share tokens
+                if n_rows == 3:
+                    tok_s = _bits_to_tokens(model, summed_s, vae_scale_schedule[si + 1], up_mode)
+                    last_stage = torch.cat((tok_e, tok_e, tok_s), dim=0)                # E and U share tokens
+                else:
+                    last_stage = torch.cat((tok_e, tok_e), dim=0)
 
-            # ---- Expand: refine the mask for the remaining scales
-            if ctx.collect_ca() and ctx.ca_map_cnt > 0 and si != n - 1:
-                a = ctx.ca_map_sum / ctx.ca_map_cnt
-                a = (a - a.min()) / (a.max() - a.min()).clamp_min(1e-8)
-                refined = (a >= cfg.refine_thresh).float()
-                if refined.sum() > 0:
-                    masks.base = refined
+            # ---- R: refine M for the next scales (growth-only, bounded by Dil(M_0))
+            if si in betas and ctx.ca_map_cnt > 0:
+                with torch.autocast('cuda', enabled=False):
+                    _, h, w_ = pn
+                    C_cue = (ctx.ca_map_sum / ctx.ca_map_cnt).view(h, w_)
+                    Dm = D_cue.view(h, w_)
+                    E_cue = cfg.refine_alpha * _qnorm(C_cue, cfg.refine_quantile) + \
+                        (1 - cfg.refine_alpha) * _qnorm(Dm, cfg.refine_quantile)
+                    E_f = F.interpolate(E_cue[None, None], size=(fh, fw), mode='bilinear', align_corners=False)[0, 0]
+                    beta = betas[si]
+                    R = E_f if R is None else (1 - beta) * R + beta * E_f
+                    R_pix = F.interpolate(R[None, None], size=masks.base.shape, mode='bilinear', align_corners=False)[0, 0]
+                    vals = R_pix[bound]
+                    if cfg.refine_thresh >= 0:
+                        thr = float(cfg.refine_thresh)
+                    else:
+                        thr = _otsu(vals) if vals.numel() else 1.0
+                    grow = ((R_pix > thr) & bound).float()
+                    masks.base = torch.maximum(masks.base, grow)
+                log_refine['scales'].append(si)
+                log_refine['C'].append(_to_np(C_cue))
+                log_refine['D'].append(_to_np(Dm))
+                log_refine['E'].append(_to_np(E_cue))
+                log_refine['R'].append(_to_np(R))
+                log_refine['M'].append(_to_np(MaskPyramid.frac(masks.base, fh, fw)))
+                log_refine['thresh'].append(thr)
     finally:
         for b in model.unregistered_blocks:
             b.sa.kv_caching(False)
@@ -515,11 +673,13 @@ def cpam_edit(
         img = (img + 1) / 2
         return img[0].permute(1, 2, 0).mul(255).clamp(0, 255).to(torch.uint8).cpu().numpy()
 
-    return dict(edited=_decode(summed_e), recon=_decode(summed_s), mask=masks.base.detach().cpu().numpy())
+    return dict(edited=_decode(summed_e), recon=_decode(summed_s),
+                mask=_to_np(masks.base), mask0=_to_np(masks.base0),
+                blend=log_blend, refine=log_refine)
 
 
 def find_object_token_ids(tokenizer, target_text: str, object_prompt: Optional[str]) -> List[int]:
-    """Positions of object_prompt's tokens inside target_text's T5 tokens (for the Expand CA map)."""
+    """Positions of object_prompt's tokens inside target_text's T5 tokens (for the cross-attention cue)."""
     tgt = tokenizer(target_text, add_special_tokens=True).input_ids
     if not object_prompt:
         return list(range(max(len(tgt) - 1, 1)))

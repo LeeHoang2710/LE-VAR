@@ -2,18 +2,27 @@
 # Masked editing with Infinity on the CPAM dataset.
 # Design and findings: docs/CPAM_VAR_EDITING.md
 #
-#   METHOD=c2f   (default) coarse-to-fine editing: target prompt on every token, background blended from the source
-#                on the finest grid at every scale, soft identity retain from scale 8  -> outputs/c2f_edit_<model>
+#   METHOD=c2f   (default) coarse-to-fine editing. Schedule (13 scales at 1M px):
+#                  P prompt + CFG on every token           all scales
+#                  B background blend, inward feather      all scales (KEEP_SCALES=0: coarse scales stay free)
+#                  L soft source bias (optional, SRC_BIAS) scales 0-2, retain records only, off by default
+#                  R mask refinement (variant 'refine')    after scales 4-7, frozen from 8, bounded, growth-only
+#                  S soft retain                           scales 8-12, blocks >= 14, retain_object records
+#                                                                                  -> outputs/c2f_edit_<model>
 #   METHOD=cpam  the original CPAM port (per-token prompt routing, background -> source attention, hard retain)
 #                                                                                  -> outputs/cpam_edit_<model>
 #
 # Usage (from the repo root):
 #   bash scripts/download_weights.sh 2b weights      # once
-#   bash scripts/edit_cpam.sh                        # all records, fixed + expand
-#   LIMIT=5 VARIANTS=fixed bash scripts/edit_cpam.sh # quick check
+#   bash scripts/edit_cpam.sh                        # all records, fixed + refine
+#   LIMIT=5 VARIANTS=refine bash scripts/edit_cpam.sh # quick check
+#   NAMES=dog2_standing bash scripts/edit_cpam.sh    # selected records (comma list of image stems)
 #   METHOD=cpam LIMIT=5 bash scripts/edit_cpam.sh    # original CPAM port, for comparison
 #
-# Every option below can be overridden from the environment, e.g. CFG=3 KEEP_SCALES=0 RETAIN_START_SCALE=9.
+# Outputs: <OUT_DIR>/<idx>_<stem>/{source,recon,mask_input}.png and per variant
+#          <variant>_{edited,mask_pred,grid,maps}.png + <variant>_maps.npz; <OUT_DIR>/results.jsonl
+#
+# Every option below can be overridden from the environment, e.g. CFG=3 FEATHER=0 RETAIN_START_SCALE=9.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PYTHONPATH="$(pwd):${PYTHONPATH:-}"
@@ -45,9 +54,11 @@ fi
 
 METHOD="${METHOD:-c2f}"
 if [ "${METHOD}" = "c2f" ]; then
-    D_ROUTE=0; D_RETAIN_MODE=soft; D_RETAIN_START_SCALE=8; D_RETAIN_SRC_MIN_SCALE=8; D_KEEP_SCALES=2; D_BLEND_BG=1
+    D_ROUTE=0; D_RETAIN_MODE=soft; D_RETAIN_START_SCALE=8; D_RETAIN_SRC_MIN_SCALE=8; D_KEEP_SCALES=0; D_BLEND_BG=1
+    D_FEATHER=0.5
 elif [ "${METHOD}" = "cpam" ]; then
     D_ROUTE=1; D_RETAIN_MODE=hard; D_RETAIN_START_SCALE=2; D_RETAIN_SRC_MIN_SCALE=0; D_KEEP_SCALES=0; D_BLEND_BG=0
+    D_FEATHER=0
 else
     echo "METHOD must be c2f or cpam" >&2; exit 1
 fi
@@ -79,7 +90,9 @@ python3 tools/run_cpam_edit.py \
     --out_dir "${OUT_DIR:-outputs/${METHOD}_edit_${MODEL}}" \
     --start "${START:-0}" \
     --limit "${LIMIT:--1}" \
-    --variants "${VARIANTS:-fixed,expand}" \
+    --names "${NAMES:-}" \
+    --variants "${VARIANTS:-fixed,refine}" \
+    --overwrite "${OVERWRITE:-0}" \
     --mask_dilate "${MASK_DILATE:-0.1}" \
     --route "${ROUTE:-${D_ROUTE}}" \
     --retain_mode "${RETAIN_MODE:-${D_RETAIN_MODE}}" \
@@ -89,5 +102,16 @@ python3 tools/run_cpam_edit.py \
     --k_obj_thresh "${K_OBJ_THRESH:-0.5}" \
     --keep_scales "${KEEP_SCALES:-${D_KEEP_SCALES}}" \
     --blend_bg "${BLEND_BG:-${D_BLEND_BG}}" \
-    --refine_start_scale "${REFINE_START_SCALE:-3}" \
-    --refine_thresh "${REFINE_THRESH:-0.45}"
+    --feather "${FEATHER:-${D_FEATHER}}" \
+    --feather_cap "${FEATHER_CAP:-0.15}" \
+    --src_bias "${SRC_BIAS:-0}" \
+    --src_bias_retain_only "${SRC_BIAS_RETAIN_ONLY:-1}" \
+    --refine_start_scale "${REFINE_START_SCALE:-4}" \
+    --refine_end_scale "${REFINE_END_SCALE:-8}" \
+    --refine_layer_start_frac "${REFINE_LAYER_START_FRAC:-0.25}" \
+    --refine_layer_end_frac "${REFINE_LAYER_END_FRAC:-0.75}" \
+    --refine_alpha "${REFINE_ALPHA:-0.5}" \
+    --refine_beta "${REFINE_BETA:-0.3,0.4,0.5,0.6}" \
+    --refine_quantile "${REFINE_QUANTILE:-0.99}" \
+    --refine_thresh "${REFINE_THRESH:--1}" \
+    --refine_bound "${REFINE_BOUND:-0.3}"
