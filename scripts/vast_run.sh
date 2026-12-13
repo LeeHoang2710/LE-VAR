@@ -61,11 +61,35 @@ if [ "${SETUP}" = "1" ]; then
     log "torch: $(python3 -c 'import torch; print(torch.__version__, torch.version.cuda)')"
     python3 -m pip install -q transformers huggingface_hub hf_transfer sentencepiece protobuf \
         timm==0.9.6 einops opencv-python-headless easydict typed-argument-parser omegaconf pyyaml pandas pillow
+    # flash-attn: only a prebuilt wheel matching torch / CUDA / python / C++ ABI (compiling from source fails on
+    # recent torch). Without one, the code falls back to PyTorch SDPA (infinity/models/basic.py): same maths, slower.
+    # FLASH_COMPILE=1 forces a source build anyway.
     if ! python3 -c "import flash_attn" 2>/dev/null; then
-        log "installing flash-attn (uses a prebuilt wheel when one matches, else compiles: can take 10-30 min)"
-        MAX_JOBS="${MAX_JOBS:-8}" python3 -m pip install flash-attn --no-build-isolation
+        read -r TV CU PY ABI <<<"$(python3 -c "import torch, sys; v = torch.__version__.split('+')[0].split('.'); \
+print(f'{v[0]}.{v[1]}', (torch.version.cuda or '0').split('.')[0], f'cp{sys.version_info.major}{sys.version_info.minor}', \
+str(torch._C._GLIBCXX_USE_CXX11_ABI).upper())")"
+        log "looking for a flash-attn wheel: torch ${TV}, cu${CU}, ${PY}, cxx11abi${ABI}"
+        ok=0
+        for FV in 2.8.3 2.8.2 2.8.1 2.8.0.post2 2.7.4.post1 2.7.3 2.7.2.post1 2.6.3; do
+            WHL="flash_attn-${FV}+cu${CU}torch${TV}cxx11abi${ABI}-${PY}-${PY}-linux_x86_64.whl"
+            URL="https://github.com/Dao-AILab/flash-attention/releases/download/v${FV}/${WHL}"
+            if curl -sfIL "${URL}" >/dev/null 2>&1; then
+                log "installing ${WHL}"
+                python3 -m pip install -q "${URL}" && ok=1 && break
+            fi
+        done
+        if [ "${ok}" = "0" ]; then
+            if [ "${FLASH_COMPILE:-0}" = "1" ]; then
+                log "no matching wheel; compiling flash-attn (10-30 min)"
+                MAX_JOBS="${MAX_JOBS:-8}" python3 -m pip install flash-attn --no-build-isolation || true
+            else
+                log "no matching flash-attn wheel: continuing with the PyTorch SDPA fallback"
+            fi
+        fi
     fi
-    python3 -c "import torch, flash_attn, transformers; print('[vast_run] ok: flash_attn', flash_attn.__version__, '| transformers', transformers.__version__)"
+    python3 -c "import torch, transformers; print('[vast_run] torch', torch.__version__, '| transformers', transformers.__version__)"
+    python3 -c "import flash_attn; print('[vast_run] flash_attn', flash_attn.__version__)" 2>/dev/null \
+        || echo "[vast_run] flash_attn: not installed (SDPA fallback)"
 fi
 
 # ---------------------------------------------------------------------------------------------------------------------

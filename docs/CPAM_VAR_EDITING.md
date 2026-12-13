@@ -360,9 +360,10 @@ Outputs in `outputs/c2f_edit_2b/` (or `OUT_DIR`; `vast_run.sh` uses `outputs/<RU
 `results.jsonl` holds one line per (record, variant) with mask areas before/after and the Otsu thresholds;
 `args.json` the run settings. Existing outputs are skipped (`OVERWRITE=1` to redo).
 
-Requirements are the same as Infinity inference: CUDA, `flash_attn` (cross-attention uses
-`flash_attn_varlen_kvpacked_func`; install it after torch with `pip install flash-attn --no-build-isolation`),
-`transformers`, `huggingface_hub` for the download.
+Requirements are the same as Infinity inference: CUDA, `transformers`, `huggingface_hub` for the download.
+`flash_attn` is optional: cross-attention uses `flash_attn_varlen_kvpacked_func` when it is installed, else a
+PyTorch SDPA fallback in `infinity/models/basic.py` (same maths, slower). `vast_run.sh` installs a prebuilt wheel
+matching torch / CUDA / python / ABI when one exists (source builds fail on recent torch).
 
 **First check:** the source reconstruction (2nd panel of each grid) must match the source image. If it does not, the
 source bits or the row-S path are wrong and nothing else will work.
