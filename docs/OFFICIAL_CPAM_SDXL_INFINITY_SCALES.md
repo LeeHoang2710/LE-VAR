@@ -87,7 +87,9 @@ steps, guidance scale 7.5, and mask scale 0.1.
 ## 3. Re-encode source/target with Infinity's VAE
 
 Use a separate environment so CPAM is released from GPU memory. The
-Infinity 2B transformer and T5 are unnecessary for VAE re-encoding.
+Infinity 2B transformer, T5, and FlashAttention are unnecessary for VAE
+re-encoding. `infinity.models` now loads transformer dependencies only when
+the transformer itself is requested.
 
 ```bash
 deactivate
