@@ -1,5 +1,9 @@
 # Official CPAM-SDXL on IMBA, then Infinity VAE scales
 
+**For direct CPAM reproduction, use [CPAM_DIRECT_REPRODUCTION.md](CPAM_DIRECT_REPRODUCTION.md).**
+The commands below use LE-VAR's paired-output wrapper for the later Infinity
+VAE analysis. That wrapper is not the repository's exact dataset command.
+
 The SD1.5 archive is not a validated reproduction of CPAM's published
 examples: case 007 has a fragmented background and case 017 does not yawn.
 Run two **SDXL smoke cases first** and inspect CPAM's own debug grids before
