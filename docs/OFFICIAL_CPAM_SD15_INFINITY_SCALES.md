@@ -22,11 +22,19 @@ is released from GPU memory before the next stage:
 
 ```bash
 cd /workspace
-git clone https://github.com/vdkhoi20/CPAM.git
+if [ -e LE-VAR/.git ]; then
+  git -C LE-VAR fetch origin camp-mask
+  git -C LE-VAR switch camp-mask
+  git -C LE-VAR pull --ff-only origin camp-mask
+else
+  git clone --branch camp-mask --single-branch \
+    https://github.com/LeeHoang2710/LE-VAR.git LE-VAR
+fi
+
+if [ ! -e CPAM/.git ]; then
+  git clone https://github.com/vdkhoi20/CPAM.git CPAM
+fi
 git -C CPAM checkout fac0cc3
-git -C LE-VAR fetch origin camp-mask
-git -C LE-VAR switch camp-mask
-git -C LE-VAR pull --ff-only origin camp-mask
 
 python -m venv --system-site-packages /workspace/venv-cpam
 source /workspace/venv-cpam/bin/activate
