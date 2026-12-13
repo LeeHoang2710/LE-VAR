@@ -18,6 +18,7 @@ def _pil_from_model_image(tensor):
 def save_reencoded_scales(vae, source: torch.Tensor, target: torch.Tensor,
                           vae_schedule, output: Path, *, prompt: str,
                           given_mask: Image.Image, case_label: str,
+                          method_label: str = 'CPAM-SD1.5',
                           thumb_size=256):
     """Encode each final image independently; decode cumulative R1..Rk.
 
@@ -69,7 +70,7 @@ def save_reencoded_scales(vae, source: torch.Tensor, target: torch.Tensor,
     sheet = Image.new('RGB', (stage_start + tile * len(vae_schedule),
                               header_height + 2 * tile), 'white')
     draw = ImageDraw.Draw(sheet)
-    draw.text((8, 7), f'{case_label} | CPAM-SD1.5 result re-encoded with Infinity VAE',
+    draw.text((8, 7), f'{case_label} | {method_label} result re-encoded with Infinity VAE',
               fill='black')
     for line, value in enumerate(prompt_lines):
         draw.text((8, 27 + line * 18), value, fill='black')

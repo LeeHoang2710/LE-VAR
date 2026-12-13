@@ -118,6 +118,7 @@ def main():
                     vae, source, target, schedule, output_dir,
                     prompt=records[index]['target_text'], given_mask=given_mask,
                     case_label=f'IMBA {index:03d}',
+                    method_label='CPAM-SDXL' if args.version == 'sdxl' else 'CPAM-SD1.5',
                 )
             tmp = marker.with_suffix('.json.tmp')
             tmp.write_text(json.dumps({
