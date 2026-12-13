@@ -69,6 +69,15 @@ def main():
         pixels = torch.from_numpy(np.asarray(image).copy()).permute(2, 0, 1)
         return pixels.float().div(127.5).sub(1).unsqueeze(0).to('cuda')
 
+    def load_given_mask(path: Path):
+        with Image.open(path) as opened:
+            pixels = np.asarray(opened)
+        # Match CPAM's read_mask channel choice before showing the user mask.
+        if pixels.ndim == 3:
+            pixels = pixels[..., 1 if pixels.shape[-1] > 3 else 0]
+        binary = Image.fromarray((pixels > 0).astype(np.uint8) * 255)
+        return binary.resize((image_size, image_size), Image.Resampling.NEAREST)
+
     for chunk_start in range(0, len(indices), args.chunk_size):
         chunk = indices[chunk_start:chunk_start + args.chunk_size]
         print(f'Re-encode chunk {chunk_start // args.chunk_size + 1}: '
@@ -88,13 +97,23 @@ def main():
             for path in (source_path, target_path, cpam_marker):
                 if not path.is_file():
                     raise FileNotFoundError(f'Case {index}: missing CPAM output {path}')
+            mask_stem = records[index].get('alter_mask') or stem
+            mask_path = args.dataset / 'masks' / f'{mask_stem}.png'
+            if not mask_path.is_file():
+                raise FileNotFoundError(f'Case {index}: missing given mask {mask_path}')
             source, target = load_pair_image(source_path), load_pair_image(target_path)
+            given_mask = load_given_mask(mask_path)
             with torch.inference_mode(), torch.autocast('cuda', dtype=torch.bfloat16):
-                save_reencoded_scales(vae, source, target, schedule, output_dir)
+                save_reencoded_scales(
+                    vae, source, target, schedule, output_dir,
+                    prompt=records[index]['target_text'], given_mask=given_mask,
+                    case_label=f'IMBA {index:03d}',
+                )
             tmp = marker.with_suffix('.json.tmp')
             tmp.write_text(json.dumps({
                 'index': index, 'cpam_source': str(source_path),
                 'cpam_target': str(target_path),
+                'given_mask': str(mask_path), 'prompt': records[index]['target_text'],
                 'preprocessing': 'Both 512x512 CPAM images resized bicubic to 1024x1024',
                 'vae_checkpoint': str(args.vae_path),
                 'sheet': str(output_dir / 'reencoded_scales.png'),

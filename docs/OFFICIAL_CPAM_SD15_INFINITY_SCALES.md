@@ -68,16 +68,46 @@ It uses CPAM's default 50 steps, guidance scale 7.5, and mask scale 0.1.
 
 ## 3. Re-encode the pairs with Infinity's VAE
 
-Leave the CPAM environment. Use the Infinity environment from the existing
-[Vast setup](VASTAI_SETUP.md). Only
-`weights/infinity_vae_d32reg.pth` is needed for this stage; the Infinity-2B
-transformer and T5 checkpoints are not loaded.
+Leave the CPAM environment. Create a separate environment for the Infinity
+VAE. Use Python 3.10–3.12 on a Linux x86-64 CUDA instance. These are the full
+commands for this stage, including the **VAE checkpoint only**. The
+Infinity-2B transformer, T5, and FlashAttention are not needed.
 
 ```bash
 deactivate
 cd /workspace/LE-VAR
-test -s weights/infinity_vae_d32reg.pth
-/venv/main/bin/python scripts/reencode_official_cpam_pairs.py \
+python3 -m venv /workspace/venv-infinity-vae
+source /workspace/venv-infinity-vae/bin/activate
+python -m pip install --upgrade pip setuptools wheel
+python -m pip install torch==2.5.1 torchvision==0.20.1 \
+  --index-url https://download.pytorch.org/whl/cu124
+python -m pip install 'numpy<2' pillow einops safetensors imageio tqdm \
+  'huggingface_hub>=0.25,<1'
+python -m pip check
+python - <<'PY'
+import torch
+assert torch.cuda.is_available(), 'PyTorch cannot see the GPU'
+print(torch.__version__, torch.version.cuda, torch.cuda.get_device_name(0))
+from infinity.models.bsq_vae.vae import vae_model
+from infinity.utils.dynamic_resolution import dynamic_resolution_h_w
+print('Infinity VAE imports OK; scales:',
+      len(dynamic_resolution_h_w[1.0]['1M']['scales']))
+PY
+
+mkdir -p weights
+python - <<'PY'
+from pathlib import Path
+from huggingface_hub import hf_hub_download
+path = Path(hf_hub_download(
+    repo_id='FoundationVision/Infinity',
+    filename='infinity_vae_d32reg.pth',
+    local_dir='weights',
+))
+assert path.stat().st_size > 1_000_000_000, 'Incomplete VAE checkpoint'
+print('Infinity VAE ready:', path, path.stat().st_size, 'bytes')
+PY
+
+python scripts/reencode_official_cpam_pairs.py \
   --chunk-size 8 --limit 1 --resume
 ```
 
@@ -85,16 +115,18 @@ Check `results/official_cpam_sd15_imba/reencoded/000_dog2_standing/reencoded_sca
 Then re-encode all pairs:
 
 ```bash
-/venv/main/bin/python scripts/reencode_official_cpam_pairs.py \
+python scripts/reencode_official_cpam_pairs.py \
   --chunk-size 8 --resume 2>&1 | tee results/cpam_reencode_run.log
 ```
 
 CPAM-SD1.5 outputs 512×512 images. For the requested **13-scale Infinity 1M
 schedule**, both source and edited images are resized identically to 1024×1024
 before VAE encoding. This adds no new image detail. Each sheet has source and
-target rows across scales 1–13, plus individual stage PNGs and full-size final
-VAE reconstructions. These are **re-encodings of the completed images**, not
-CPAM diffusion steps or Infinity generation steps.
+target rows across scales 1–13, the target prompt above them, and the given
+mask at the left. The same folder also contains individual stage PNGs,
+`given_mask.png`, and full-size final VAE reconstructions. These are
+**re-encodings of the completed images**, not CPAM diffusion steps or Infinity
+generation steps.
 
 Verify both stages finished:
 
