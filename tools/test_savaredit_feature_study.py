@@ -7,7 +7,7 @@ from pathlib import Path
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from savaredit_feature_helpers import Injector, blend_feature, parse_indices
+from savaredit_feature_helpers import Injector, blend_feature, mean_attention_rows, parse_indices
 
 
 class FeatureStudyTests(unittest.TestCase):
@@ -44,6 +44,14 @@ class FeatureStudyTests(unittest.TestCase):
             self.assertEqual(injector.calls, 1)
         finally:
             injector.close()
+
+    def test_attention_rows_include_all_keys(self):
+        q = torch.zeros((1, 2, 3, 4))
+        keys = torch.zeros((1, 2, 5, 4))
+        rows = mean_attention_rows(q, keys, scale=1.0, chunk_size=2)
+        self.assertEqual(tuple(rows.shape), (3, 5))
+        self.assertTrue(torch.allclose(rows.float(), torch.full((3, 5), 0.2), atol=1e-3))
+        self.assertTrue(torch.allclose(rows.float().sum(-1), torch.ones(3), atol=1e-3))
 
 
 if __name__ == '__main__':

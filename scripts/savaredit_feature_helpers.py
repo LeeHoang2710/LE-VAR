@@ -32,6 +32,25 @@ def blend_feature(source: torch.Tensor, target: torch.Tensor, weight: float) -> 
     return target.lerp(source.expand_as(target), weight)
 
 
+def mean_attention_rows(q: torch.Tensor, keys: torch.Tensor, scale: float,
+                        chunk_size: int = 128) -> torch.Tensor:
+    """Mean-over-heads attention from every current-scale query to all visible keys.
+
+    Query chunks keep the full attention matrix off the GPU. The returned
+    [query, key] matrix is fp16 on CPU, ready for a three-component PCA view.
+    """
+    if q.ndim != 4 or keys.ndim != 4 or q.shape[:2] != keys.shape[:2] or q.shape[-1] != keys.shape[-1]:
+        raise ValueError(f"Unaligned query/key shapes: {tuple(q.shape)}, {tuple(keys.shape)}")
+    if q.shape[0] != 1 or chunk_size < 1:
+        raise ValueError("Expected one source image and a positive query chunk size")
+    key_t = keys.float().transpose(-1, -2)
+    rows = []
+    for start in range(0, q.shape[2], chunk_size):
+        scores = (q[:, :, start:start + chunk_size].float() @ key_t) * scale
+        rows.append(scores.softmax(-1).mean(1).squeeze(0).to(device="cpu", dtype=torch.float16))
+    return torch.cat(rows, dim=0)
+
+
 class Injector:
     """Replace one module output at one zero-based scale and layer."""
 

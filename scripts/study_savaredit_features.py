@@ -16,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
-from savaredit_feature_helpers import Injector, parse_indices
+from savaredit_feature_helpers import Injector, mean_attention_rows, parse_indices
 
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -78,7 +78,9 @@ class Capture:
     display_layer: int | None = None
     word_indices: list[int] = field(default_factory=list)
     ca_map: torch.Tensor | None = None
-    sa_map: torch.Tensor | None = None
+    sa_distribution: torch.Tensor | None = None
+    sa_center_map: torch.Tensor | None = None
+    sa_current_mass: float | None = None
     schedule: list | None = None
     model: object = None
 
@@ -160,10 +162,10 @@ class Capture:
             q = q_native.transpose(1, 2) if module.using_flash else q_native
             k = k_native.transpose(1, 2) if module.using_flash else k_native
         all_k = k if previous is None else torch.cat((previous, k), dim=2)
-        center = length // 2
-        scores = (q[:, :, center:center + 1].float() @ all_k.float().transpose(-1, -2)) * module.scale
-        attention = scores.softmax(-1)[..., -length:].mean(1).squeeze(0).squeeze(0)
-        self.sa_map = attention.detach().cpu()
+        self.sa_distribution = mean_attention_rows(q, all_k, module.scale)
+        center_current = self.sa_distribution[length // 2, -length:].float()
+        self.sa_current_mass = float(center_current.sum().item())
+        self.sa_center_map = center_current / center_current.sum().clamp_min(1e-12)
 
 
 def source_replay(model, vae, source_bits, source_condition, schedule, capture: Capture):
@@ -257,11 +259,12 @@ def save_feature_panel(source_image, capture, scale, layer, word, out_dir):
     for kind in ("sa", "ca", "ffn"):
         images.append(pca_rgb(capture.features[kind, scale, layer][0], height, width))
         labels.append(f"f{kind.upper()} PCA")
-    if capture.ca_map is None or capture.sa_map is None:
+    if capture.ca_map is None or capture.sa_distribution is None:
         raise RuntimeError("Attention hooks did not capture CA/SA maps")
+    sa_rgb = pca_rgb(capture.sa_distribution, height, width)
     images.extend([heatmap(capture.ca_map, height, width),
-                   heatmap(capture.sa_map, height, width)])
-    labels.extend([f"CA for {word!r}", "SA center-query affinity"])
+                   sa_rgb])
+    labels.extend([f"CA for {word!r}", "SA attention PCA"])
     fig, axes = plt.subplots(1, 6, figsize=(18, 3.5))
     for ax, image, label in zip(axes, images, labels):
         ax.imshow(image, cmap="inferno" if isinstance(image, np.ndarray) and image.ndim == 2 else None)
@@ -274,6 +277,17 @@ def save_feature_panel(source_image, capture, scale, layer, word, out_dir):
     for kind in ("sa", "ca", "ffn"):
         Image.fromarray(pca_rgb(capture.features[kind, scale, layer][0], height, width)).save(
             out_dir / f"f{kind}_pca.png")
+    Image.fromarray(sa_rgb).save(out_dir / "sa_attention_pca.png")
+    plt.imsave(out_dir / "sa_center_query.png",
+               heatmap(capture.sa_center_map, height, width), cmap="inferno")
+    (out_dir / "sa_attention_meta.json").write_text(json.dumps({
+        "query": "center spatial cell",
+        "key_count": int(capture.sa_distribution.shape[1]),
+        "current_scale_key_count": height * width,
+        "center_query_current_scale_mass": capture.sa_current_mass,
+        "main_panel": "PCA of every current-scale query's attention over all visible keys",
+        "secondary_panel": "center-query attention renormalized within current-scale keys",
+    }, indent=2))
 
 
 def save_sweep_grid(source, baseline, entries, scales, layers, out_dir):
@@ -328,7 +342,8 @@ def main():
     parser.add_argument("--source-prompt", required=True)
     parser.add_argument("--target-prompt", help="Required in sweep mode")
     parser.add_argument("--word", help="Source-prompt word to visualize in CA (features mode)")
-    parser.add_argument("--scale", type=int, default=8, help="Zero-based feature-panel scale")
+    parser.add_argument("--scale", type=int, default=None,
+                        help="Zero-based feature-panel scale; defaults to the last scale")
     parser.add_argument("--layer", type=int, default=0, help="Zero-based feature-panel layer")
     parser.add_argument("--scales", default="0,2,4,5,6,7,8,10,12")
     parser.add_argument("--layers", default="0,2,4,6,8,10")
@@ -370,7 +385,8 @@ def main():
         parser.error("--target-prompt is required in sweep mode")
     args.out.mkdir(parents=True, exist_ok=True)
     schedule = [(1, h, w) for _, h, w in dynamic_resolution_h_w[1.0][args.resolution]["scales"]]
-    scales = ([args.scale] if args.mode == "features" else parse_indices(args.scales, len(schedule)))
+    feature_scale = len(schedule) - 1 if args.scale is None else args.scale
+    scales = ([feature_scale] if args.mode == "features" else parse_indices(args.scales, len(schedule)))
     layers = ([args.layer] if args.mode == "features" else parse_indices(args.layers, 32))
     if min(scales) < 0 or max(scales) >= len(schedule) or min(layers) < 0 or max(layers) >= 32:
         parser.error("Scale or layer index out of range")
@@ -409,15 +425,15 @@ def main():
     if args.mode == "features":
         if not args.word:
             parser.error("--word is required in features mode")
-        capture.display_scale, capture.display_layer = args.scale, args.layer
+        capture.display_scale, capture.display_layer = feature_scale, args.layer
         capture.word_indices = word_positions(tokenizer, args.source_prompt, args.word)
     with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
         source_replay(model, vae, source_bits, source_condition, schedule, capture)
     if args.mode == "features":
-        save_feature_panel(source_image, capture, args.scale, args.layer, args.word, args.out)
+        save_feature_panel(source_image, capture, feature_scale, args.layer, args.word, args.out)
         (args.out / "run.json").write_text(json.dumps({
             "source_image": str(args.image), "source_prompt": args.source_prompt,
-            "word": args.word, "scale": args.scale, "layer": args.layer,
+            "word": args.word, "scale": feature_scale, "layer": args.layer,
             "resolution": args.resolution,
             "backbone": "camp-mask Infinity-2B (without CAMP routing)",
             "scope": "feature and attention diagnostic; not full SAVAREdit",

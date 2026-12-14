@@ -6,7 +6,7 @@ These are **new, isolated diagnostics** in the `camp-mask` branch. They use this
 
 | Probe | What happens | Inspect |
 | --- | --- | --- |
-| Figure 4 style | Encode a source image into Infinity residuals, teacher-force them with the source caption, capture the SA, CA, and FFN module outputs at one block and scale | `figure4_probe.png`: three PCA feature maps, one word's CA map, one SA center-query affinity map |
+| Figure 4 style | Encode a source image into Infinity residuals, teacher-force them with the source caption, capture the SA, CA, and FFN module outputs at one block and scale | `figure4_probe.png`: three PCA feature maps, one word's CA map, and an SA attention PCA map |
 | Figure 5 style | Run target-prompt generation repeatedly with the same seed. At one `(scale, layer)`, blend the source feature into the target module output | `figure5_sweep.png` grid, `score_heatmap.png`, per-cell PNGs, and `scores.csv` |
 
 The injection is
@@ -56,13 +56,13 @@ cd /workspace/LE-VAR
 python scripts/study_savaredit_features.py --mode features \
   --image datasets/final_dataset_IMBA/images/cat.jpeg \
   --source-prompt 'A white cat sitting on dry grass' \
-  --word cat --scale 8 --layer 0 \
+  --word cat --scale 12 --layer 0 \
   --model-path weights/infinity_2b_reg.pth \
   --vae-path weights/infinity_vae_d32reg.pth \
   --out results/savaredit_features_cat
 ```
 
-`fSA`, `fCA`, and `fFFN` are the *module output feature maps*, visualized with PCA. The CA panel sums attention to the T5 tokens matching `cat` and averages over heads. The SA panel shows the center spatial query's attention to current-scale keys, averaged over heads. It is one chosen query, not an object mask. PCA colors can flip or rotate between runs; compare spatial boundaries and object/background separation.
+`fSA`, `fCA`, and `fFFN` are the *module output feature maps*, visualized with PCA. The CA panel sums attention to the T5 tokens matching `cat` and averages over heads. The last panel, **SA attention PCA**, compresses each current-scale query's attention over all visible keys (earlier scales plus the current scale) into three colors. A single center-query view is saved separately as `sa_center_query.png`; `sa_attention_meta.json` records how much of that query's attention went to current-scale keys. The previous center-query panel appeared mostly black because it discarded earlier-scale keys. Neither SA view is an object mask. PCA colors can flip or rotate between runs; compare spatial boundaries and object/background separation. With `--resolution 1M`, scale 12 is the final 64×64 grid; omitting `--scale` also selects the final grid.
 
 ## Figure 5 style: scale and layer dependency
 
