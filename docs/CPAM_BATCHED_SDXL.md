@@ -1,5 +1,15 @@
 # CPAM-SDXL with one model and a real image batch
 
+> **Released-code benchmark, not a verified reproduction of the paper images.**
+> At the pinned CPAM commit, the SDXL attention controller returns the ordinary
+> cross-attention output before localized extraction, and the mask-refinement
+> token selector receives the full target prompt rather than IMBA's
+> `object_prompt`. The paper describes localized extraction and places SDXL's
+> preservation schedule around middle layers 30–35, while the released dataset
+> runner selects layer 54 for retained objects. Batching keeps the released
+> behavior; it does not repair these paper/code differences. Validate output
+> quality on a few cases before paying for the full dataset run.
+
 The released CPAM controller assumes one image with three branches: reference,
 unconditional, and conditional. `scripts/run_official_cpam_batch.py` batches
 inversion and SDXL UNet passes while giving each image its **own unchanged

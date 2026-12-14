@@ -1,5 +1,12 @@
 # Run the released CPAM-SDXL benchmark directly
 
+This reproduces the **released runner**, not necessarily the paper's SDXL
+method or figures. At commit `fac0cc3`, the SDXL cross-attention controller
+skips localized extraction, mask refinement selects all target-prompt tokens
+instead of IMBA's `object_prompt`, and retained-object cases use layer 54 even
+though the paper describes SDXL middle layers around 30–35. Check a few raw
+outputs and debug grids before running all 104 cases.
+
 Use CPAM's own `run_cpam.py` and its bundled IMBA dataset. Do not use
 LE-VAR's `scripts/run_official_cpam_sd15.py` when the goal is to reproduce
 the released CPAM runner: that script adds per-case seeding, saves a different
