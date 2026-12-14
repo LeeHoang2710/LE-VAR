@@ -14,7 +14,7 @@
 #   LIMIT=5 bash scripts/vast_run.sh                  # quick check on 5 records
 #   NAMES=dog2_standing VARIANTS=refine bash scripts/vast_run.sh
 #   SETUP=0 DOWNLOAD=0 RUN_NAME=sweep_a REFINE_BOUND=0.2 bash scripts/vast_run.sh   # later runs: skip setup
-#   Any variable of scripts/edit_cpam.sh (CFG, FEATHER, SRC_BIAS, REFINE_*, RETAIN_*, ...) can be set the same way.
+#   Any variable of scripts/edit_cpam.sh (CFG, BLEND_START_SCALE, SRC_BIAS, REFINE_*, RETAIN_*, ...) can be set the same way.
 #
 # ---- Back on your machine ---------------------------------------------------------------------------------------
 #   scp -P <PORT> root@<HOST>:/workspace/LE-VAR/outputs/<RUN_NAME>.tar.gz .

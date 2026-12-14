@@ -4,7 +4,7 @@
 #
 #   METHOD=c2f   (default) coarse-to-fine editing. Schedule (13 scales at 1M px):
 #                  P prompt + CFG on every token           all scales
-#                  B background blend, inward feather      all scales (KEEP_SCALES=0: coarse scales stay free)
+#                  B background blend (hard)               all scales from BLEND_START_SCALE (default 0)
 #                  L soft source bias (optional, SRC_BIAS) scales 0-2, retain records only, off by default
 #                  R mask refinement (variant 'refine')    after scales 4-7, frozen from 8, bounded, growth-only
 #                  S soft retain                           scales 8-12, blocks >= 14, retain_object records
@@ -22,7 +22,7 @@
 # Outputs: <OUT_DIR>/<idx>_<stem>/{source,recon,mask_input}.png and per variant
 #          <variant>_{edited,mask_pred,grid,maps}.png + <variant>_maps.npz; <OUT_DIR>/results.jsonl
 #
-# Every option below can be overridden from the environment, e.g. CFG=3 FEATHER=0 RETAIN_START_SCALE=9.
+# Every option below can be overridden from the environment, e.g. CFG=3 BLEND_START_SCALE=2 RETAIN_START_SCALE=9.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PYTHONPATH="$(pwd):${PYTHONPATH:-}"
@@ -55,10 +55,8 @@ fi
 METHOD="${METHOD:-c2f}"
 if [ "${METHOD}" = "c2f" ]; then
     D_ROUTE=0; D_RETAIN_MODE=soft; D_RETAIN_START_SCALE=8; D_RETAIN_SRC_MIN_SCALE=8; D_KEEP_SCALES=0; D_BLEND_BG=1
-    D_FEATHER=0.5
 elif [ "${METHOD}" = "cpam" ]; then
     D_ROUTE=1; D_RETAIN_MODE=hard; D_RETAIN_START_SCALE=2; D_RETAIN_SRC_MIN_SCALE=0; D_KEEP_SCALES=0; D_BLEND_BG=0
-    D_FEATHER=0
 else
     echo "METHOD must be c2f or cpam" >&2; exit 1
 fi
@@ -102,8 +100,7 @@ python3 tools/run_cpam_edit.py \
     --k_obj_thresh "${K_OBJ_THRESH:-0.5}" \
     --keep_scales "${KEEP_SCALES:-${D_KEEP_SCALES}}" \
     --blend_bg "${BLEND_BG:-${D_BLEND_BG}}" \
-    --feather "${FEATHER:-${D_FEATHER}}" \
-    --feather_cap "${FEATHER_CAP:-0.15}" \
+    --blend_start_scale "${BLEND_START_SCALE:-0}" \
     --src_bias "${SRC_BIAS:-0}" \
     --src_bias_retain_only "${SRC_BIAS_RETAIN_ONLY:-1}" \
     --refine_start_scale "${REFINE_START_SCALE:-4}" \

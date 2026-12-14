@@ -9,8 +9,8 @@ Modules and scale schedule (13 scales at 1M px, 32 blocks for 2B; defaults of Ed
     grid    1   2   4   6   8   12   16   20   24   32   40   48   64
 
     P  prompt + CFG         all scales   target prompt on every token of row E (SOS, AdaLN, CA, head); CFG on logits
-    B  background blend     all scales   each residual upsampled to the finest VAE grid, blended with a per-scale
-                                         mask m_i feathered INWARD (support inside M) -> background exactly the source
+    B  background blend     all scales   each residual upsampled to the finest VAE grid, hard-blended there with M
+                                         (area fraction on edge cells) -> background exactly the source
     L  soft source bias     0-2, off     logit bonus for the source bit on object tokens (nudges colour, never copies)
     R  mask refinement      after 4-7    two cues (cross-attention on object words, E-vs-null prompt contrast),
                                          accumulated over scales, thresholded (Otsu), bounded by a dilation of M_0,
@@ -65,8 +65,10 @@ class EditConfig:
     # ---- B: background blend
     blend_bg: bool = True               # blend each upsampled residual with the source on the finest grid
     keep_scales: int = 0                # copy the source residual for scales < keep_scales (0: coarse scales stay free)
-    feather: float = 0.5                # inward feather sigma_i = feather * (one token of scale i, in finest-grid cells)
-    feather_cap: float = 0.15           # sigma_i <= feather_cap * sqrt(mask area in finest-grid cells)
+    # Scales < blend_start_scale are generated WITHOUT the blend (the edit stream sees only its own running sum: the
+    # prompt alone sets the layout); at blend_start_scale the running sum is rebuilt as M * edit + (1 - M) * source
+    # and the blend continues from there. 0 = blend from scale 0.
+    blend_start_scale: int = 0
 
     # ---- L: soft source bias on the logits (one value per scale from scale 0; missing scales = 0)
     src_bias: Sequence[float] = (0.0,)
@@ -172,24 +174,6 @@ def dilate_mask(mask: torch.Tensor, scale: float) -> torch.Tensor:
     return _box_max(mask, k)
 
 
-def _erode(m: torch.Tensor, rad: int) -> torch.Tensor:
-    if rad <= 0:
-        return m
-    return -_box_max(-m, 2 * rad + 1)
-
-
-def _gaussian_blur(m: torch.Tensor, sigma: float) -> torch.Tensor:
-    """Separable Gaussian blur of [H, W], replicate padding."""
-    r = max(1, int(np.ceil(3 * sigma)))
-    t = torch.arange(-r, r + 1, device=m.device, dtype=torch.float32)
-    g = torch.exp(-0.5 * (t / sigma) ** 2)
-    g = g / g.sum()
-    x = m.float()[None, None]
-    x = F.conv2d(F.pad(x, (r, r, 0, 0), mode='replicate'), g.view(1, 1, 1, -1))
-    x = F.conv2d(F.pad(x, (0, 0, r, r), mode='replicate'), g.view(1, 1, -1, 1))
-    return x[0, 0]
-
-
 def _otsu(x: torch.Tensor, bins: int = 64) -> float:
     """Otsu threshold of values in [0, 1]."""
     x = x.float().clamp(0, 1)
@@ -252,18 +236,9 @@ class MaskPyramid:
         self.key_obj, self.key_bg = key_obj, key_bg
 
     def blend_mask(self, si: int) -> torch.Tensor:
-        """m_i on the finest VAE grid: M feathered inward by about one token of scale i; support inside M."""
+        """Hard blend mask on the finest VAE grid: area fraction of the current M (1 inside, 0 outside)."""
         _, fh, fw = self.vae_scale_schedule[-1]
-        m = self.frac(self.base, fh, fw)
-        if self.cfg.feather <= 0:
-            return m
-        _, h, w = self.vae_scale_schedule[si]
-        cell = 0.5 * (fh / h + fw / w)
-        sigma = min(self.cfg.feather * cell, self.cfg.feather_cap * float(m.sum().sqrt()))
-        if sigma < 0.5:
-            return m
-        soft = _gaussian_blur(_erode(m, int(round(sigma))), sigma)
-        return (soft * m).clamp(0, 1)
+        return self.frac(self.base, fh, fw)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -566,7 +541,7 @@ def cpam_edit(
 
     for b in model.unregistered_blocks:
         b.sa.kv_caching(True)
-    summed_e = summed_s = None
+    summed_e = summed_s = summed_a = None          # summed_a: edit residuals, never blended
     try:
         for si, pn in enumerate(scale_schedule):
             ctx.si = si
@@ -616,16 +591,20 @@ def cpam_edit(
             codes_e = vae.quantizer.lfq.indices_to_codes(bits, label_type='bit_label')      # [1, d, 1, h', w']
             codes_s = vae.quantizer.lfq.indices_to_codes(bits_src, label_type='bit_label')
 
-            # ---- B: running sums on the finest VAE grid, blended with the per-scale mask m_i
+            # ---- B: running sums on the finest VAE grid, hard-blended with M
             if si != n - 1:
                 up_e = F.interpolate(codes_e, size=vae_scale_schedule[-1], mode=up_mode)
                 up_s = F.interpolate(codes_s, size=vae_scale_schedule[-1], mode=up_mode)
             else:
                 up_e, up_s = codes_e, codes_s
-            if cfg.blend_bg and si >= cfg.keep_scales:
+            summed_a = up_e if summed_a is None else summed_a + up_e
+            if cfg.blend_bg and si >= max(cfg.keep_scales, cfg.blend_start_scale):
                 with torch.autocast('cuda', enabled=False):
                     m_i = masks.blend_mask(si)
                 log_blend.append(_to_np(m_i))
+                if si == cfg.blend_start_scale and si > 0 and summed_e is not None:   # late start: rebuild F'
+                    m_h = m_i.to(summed_e.dtype).view(1, 1, 1, fh, fw)
+                    summed_e = m_h * summed_e + (1 - m_h) * summed_s
                 m_i = m_i.to(up_e.dtype).view(1, 1, 1, fh, fw)
                 up_e = m_i * up_e + (1 - m_i) * up_s
             summed_e = up_e if summed_e is None else summed_e + up_e

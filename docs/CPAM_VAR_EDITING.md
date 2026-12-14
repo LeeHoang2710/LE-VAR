@@ -91,7 +91,7 @@ Five modules, each active where it can work (2B: 32 blocks):
 scale   0    1    2    3    4    5     6     7     8     9     10    11    12
 grid    1²   2²   4²   6²   8²   12²   16²   20²   24²   32²   40²   48²   64²
 P       ●    ●    ●    ●    ●    ●     ●     ●     ●     ●     ●     ●     ●      prompt + CFG
-B       ●    ●    ●    ●    ●    ●     ●     ●     ●     ●     ●     ●     ●      background blend, inward feather
+B       ●    ●    ●    ●    ●    ●     ●     ●     ●     ●     ●     ●     ●      background blend (hard)
 L       ○    ○    ○                                                               soft source bias (optional, off)
 R                           ●    ●     ●     ●     frozen ...                     mask refinement
 S                                                  ●     ●     ●     ●     ●      soft retain (blocks ≥ 14)
@@ -103,7 +103,7 @@ Scales 8–12: the mask is frozen and retain pulls appearance back to the source
 | Module | Scales | What it does | Where in the code |
 |---|---|---|---|
 | **P** prompt | all | Row E gets the **target prompt on every token** through SOS, AdaLN, cross-attention and head AdaLN; CFG against row E∅. | `route=False`; `edited_block`, `edited_logits` |
-| **B** background blend | all (`keep_scales=0`) | Each residual is upsampled to the finest VAE grid and blended with a per-scale mask `m_i` feathered **inward**: background exactly the source's at every scale. Coarse scales are **not** copied from the source: they shape the edit. | `blend_bg`, `feather`, `feather_cap`; `MaskPyramid.blend_mask` |
+| **B** background blend | all (`keep_scales=0`) | Each residual is upsampled to the finest VAE grid and hard-blended there with `M` (area fraction on edge cells): background exactly the source's at every scale. Coarse scales are **not** copied from the source: they shape the edit. | `blend_bg`, `blend_start_scale`; `MaskPyramid.blend_mask` |
 | **L** soft source bias | 0–2, off | Logit bonus for the source bit on object tokens: nudges colour, never copies. | `src_bias` |
 | **R** mask refinement | after 4–7, frozen from 8 | Two cues → accumulated → Otsu → bounded by `Dil(M_0)` → growth-only. | `refine*`; main loop in `cpam_edit` |
 | **S** soft retain | 8–12, blocks ≥ 14 | Object queries attend to own K/V + source object K/V, located with `M_0`. `retain_object` records only. | `retain_*`; `edited_self_attention` |
@@ -135,18 +135,13 @@ The edit is **inpainting, not pasting**: the next scale reads a running image wh
 so the generated object is conditioned on the actual scene (ground line, light, scale). The background bits the
 model samples are discarded.
 
-### Per-scale inward feather
+### Hard blend, not a feathered one
 
-A hard composite pastes the object's low frequencies onto the scene with a sharp edge. The residual stack is a
-Laplacian-like pyramid, so the blend uses multi-band blending: wide transitions for coarse residuals, sharp ones for
-fine residuals, all **inside** `M` so the background stays exact:
-
-```
-σ_i = min( feather · (one token of scale i, in finest-grid cells),  feather_cap · √area(M) )   # feather=0.5, cap=0.15
-m_i = blur_σi( erode_σi(M) ) · M                                                              # m_i = 0 outside M
-```
-
-The cap keeps small masks from vanishing at coarse scales (σ at scale 0 would otherwise be half the image).
+A per-scale inward feather (`m_i = blur(erode(M)) · M`, edge width about one token of each scale) was tried to avoid
+seams from cutting coarse residuals at the mask edge. Measured on the 104 CPAM masks, it kept a median of only **30%**
+of the edit inside `M` at scales 0–3 (42–64% at 4–7, ~80% at 8–11): the object's coarse structure stayed the
+source's and edits came out as copies. Removed; the blend is hard. If seams appear, soften only at fine scales and
+only inside the dilation ring (between the undilated and dilated mask), never in the object core.
 
 ### Mask refinement (R)
 
@@ -314,7 +309,7 @@ Defaults are the coarse-to-fine method; the CPAM column is what `METHOD=cpam` se
 | `--route` (`ROUTE`) | 0 | 1 | 1: per-token prompt (target on foreground, null on background) + background queries → source K/V |
 | `--blend_bg` (`BLEND_BG`) | 1 | 0 | background from the source, blended on the finest grid at every scale |
 | `--keep_scales` (`KEEP_SCALES`) | 0 | 0 | copy the source residual for the first `n` scales (0: coarse scales stay free) |
-| `--feather`, `--feather_cap` (`FEATHER`, `FEATHER_CAP`) | 0.5, 0.15 | 0 | inward feather of `m_i` (in tokens of scale i), capped by √area |
+| `--blend_start_scale` (`BLEND_START_SCALE`) | 0 | 0 | scales below it are generated without the blend; the running sum is rebuilt as `M·edit + (1−M)·source` there |
 | `--src_bias` (`SRC_BIAS`) | 0 | 0 | L: comma list, one logit bias per scale from 0; `SRC_BIAS_RETAIN_ONLY=1` limits it to retain records |
 | `--retain_mode` (`RETAIN_MODE`) | soft | hard | soft: own + source object K/V; hard: source object K/V only |
 | `--retain_start_scale` (`RETAIN_START_SCALE`) | 8 | 2 | first scale of retain (`s_q`) |
@@ -333,8 +328,8 @@ Defaults are the coarse-to-fine method; the CPAM column is what `METHOD=cpam` se
 
 Tuning levers for c2f: `RETAIN_START_SCALE` (earlier = more identity, less pose change), `RETAIN_START_LAYER_FRAC`
 (between blocks 14 and 24 the identity effect fades), `CFG` (comma list: e.g. stronger at scales 0–3),
-`REFINE_BOUND` / `REFINE_ALPHA` (how far and on which cue the mask grows), `FEATHER`, `SRC_BIAS`.
-All R / feather numbers are reasoned starting points, not yet tuned.
+`REFINE_BOUND` / `REFINE_ALPHA` (how far and on which cue the mask grows), `BLEND_START_SCALE`, `SRC_BIAS`.
+All R numbers are reasoned starting points, not yet tuned.
 
 ## 8. Running it
 
@@ -343,6 +338,7 @@ bash scripts/download_weights.sh 2b weights          # Infinity-2B + VAE d32 + f
 LIMIT=5 VARIANTS=refine bash scripts/edit_cpam.sh    # quick check, coarse-to-fine
 bash scripts/edit_cpam.sh                            # all 104 records, fixed + refine
 bash scripts/vast_run.sh                             # on a vast.ai instance: setup + weights + run + tarball
+LIMIT=20 bash scripts/sweep_edit.sh                  # ablations + tools/summarize_edits.py (change_in / copy%)
 METHOD=cpam LIMIT=5 bash scripts/edit_cpam.sh        # original CPAM port, for comparison
 ```
 

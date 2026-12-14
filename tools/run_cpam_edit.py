@@ -68,8 +68,8 @@ def parse_args():
     # B: blend
     parser.add_argument('--blend_bg', type=int, default=1, choices=[0, 1])
     parser.add_argument('--keep_scales', type=int, default=0, help='copy the source residual for the first n scales')
-    parser.add_argument('--feather', type=float, default=0.5, help='inward feather, in tokens of each scale (0 = hard)')
-    parser.add_argument('--feather_cap', type=float, default=0.15, help='feather sigma <= cap * sqrt(mask area)')
+    parser.add_argument('--blend_start_scale', type=int, default=0,
+                        help='scales below this are generated without the blend; the running sum is rebuilt there')
     # L: soft source bias
     parser.add_argument('--src_bias', type=str, default='0',
                         help='comma list, one logit bias per scale from scale 0 (e.g. 1,0.5,0.25); 0 = off')
@@ -265,7 +265,7 @@ def main():
                         cfg=args.cfg, tau=args.tau, top_k=args.top_k, top_p=args.top_p, seed=args.seed,
                         route=bool(args.route),
                         blend_bg=bool(args.blend_bg), keep_scales=args.keep_scales,
-                        feather=args.feather, feather_cap=args.feather_cap,
+                        blend_start_scale=args.blend_start_scale,
                         src_bias=src_bias,
                         refine=refine, refine_start_scale=args.refine_start_scale,
                         refine_end_scale=args.refine_end_scale,
@@ -288,6 +288,14 @@ def main():
                         mask_overlay(src_np, out['mask'], color=(0, 200, 0)), out['edited']]))
                     save_maps(prefix, out, scale_schedule)
 
+                    # how much the edit changed the image: mean |edited - source| (0-255) inside / outside M
+                    m_px = np.array(Image.fromarray(mask_png(out['mask'])).resize(
+                        (src_np.shape[1], src_np.shape[0]), Image.NEAREST)) > 127
+                    diff = np.abs(out['edited'].astype(np.float32) - src_np.astype(np.float32)).mean(-1)
+                    change_in = float(diff[m_px].mean()) if m_px.any() else 0.0
+                    change_out = float(diff[~m_px].mean()) if (~m_px).any() else 0.0
+                    rdiff = np.abs(out['recon'].astype(np.float32) - src_np.astype(np.float32)).mean(-1)
+                    recon_in = float(rdiff[m_px].mean()) if m_px.any() else 0.0
                     area0 = float((out['mask0'] > 0.5).mean())
                     area = float((out['mask'] > 0.5).mean())
                     with open(log_path, 'a') as f:
@@ -296,10 +304,12 @@ def main():
                             target_text=prompt, object_prompt=rec.get('object_prompt'), variant=variant,
                             obj_token_ids=obj_ids, h_div_w_template=float(h_div_w_template), pixel=[tgt_h, tgt_w],
                             mask_area_input=area0, mask_area_pred=area,
+                            change_in=change_in, change_out=change_out, recon_err_in=recon_in,
                             refine_thresh=out['refine']['thresh'], src_bias=src_bias,
                             edited=prefix + '_edited.png', mask_pred=prefix + '_mask_pred.png',
                         )) + '\n')
-                    print(f'  saved {prefix}_edited.png  (mask area {area0:.3f} -> {area:.3f})')
+                    print(f'  saved {prefix}_edited.png  (mask area {area0:.3f} -> {area:.3f}; '
+                          f'change in/out {change_in:.1f}/{change_out:.1f}, recon err in {recon_in:.1f})')
         except Exception:
             traceback.print_exc()
             print(f'  FAILED record {idx} ({rec["img_name"]})')
