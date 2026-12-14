@@ -25,6 +25,7 @@ at commit `fac0cc3`.
 
 ```bash
 cd /workspace/LE-VAR
+git switch camp-mask
 git pull --ff-only origin camp-mask
 source /workspace/venv-cpam-sdxl/bin/activate
 python scripts/run_official_cpam_batch.py \
