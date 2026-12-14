@@ -347,10 +347,21 @@ def main():
                         help="Optional CLIP checkpoint, e.g. openai/clip-vit-base-patch32")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
+    missing = [
+        (label, path.resolve()) for label, path in (
+            ("source image (--image)", args.image),
+            ("Infinity checkpoint (--model-path)", args.model_path),
+            ("VAE checkpoint (--vae-path)", args.vae_path),
+        ) if not path.is_file()
+    ]
+    if missing:
+        details = "\n".join(f"  {label}: {path}" for label, path in missing)
+        hint = ("\nExample repository image: "
+                "datasets/final_dataset_IMBA/images/cat.jpeg"
+                "\nDownload missing checkpoints with: python scripts/download_weights.py")
+        raise SystemExit(f"Missing required file(s):\n{details}{hint}")
     if not torch.cuda.is_available():
         raise SystemExit("Infinity-2B requires an NVIDIA CUDA GPU")
-    if not args.image.is_file() or not args.model_path.is_file() or not args.vae_path.is_file():
-        raise SystemExit("Image, Infinity model, or VAE checkpoint path does not exist")
     if not 0 <= args.weight <= 1:
         parser.error("--weight must be in [0, 1]")
     if args.cfg < 1:

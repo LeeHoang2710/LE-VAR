@@ -47,15 +47,15 @@ python -m pip install matplotlib scikit-image
 python -m pip check
 ```
 
-Use a source image accessible at `/workspace/data/cat.png`, or substitute any image path. Write a caption that describes the actual source image. The commands below use a white-to-purple cat example; they require a white-cat source image to be meaningful.
+The commands below use `datasets/final_dataset_IMBA/images/cat.jpeg`, a white cat sitting on dry grass that is already in this repository. Keep the source caption aligned with the selected image. You can substitute any existing image path and matching caption.
 
 ## Figure 4 style: features and attention
 
 ```bash
 cd /workspace/LE-VAR
 python scripts/study_savaredit_features.py --mode features \
-  --image /workspace/data/cat.png \
-  --source-prompt 'A white cat sitting on a chair' \
+  --image datasets/final_dataset_IMBA/images/cat.jpeg \
+  --source-prompt 'A white cat sitting on dry grass' \
   --word cat --scale 8 --layer 0 \
   --model-path weights/infinity_2b_reg.pth \
   --vae-path weights/infinity_vae_d32reg.pth \
@@ -70,9 +70,9 @@ First run a small grid:
 
 ```bash
 python scripts/study_savaredit_features.py --mode sweep \
-  --image /workspace/data/cat.png \
-  --source-prompt 'A white cat sitting on a chair' \
-  --target-prompt 'A purple cat sitting on a chair' \
+  --image datasets/final_dataset_IMBA/images/cat.jpeg \
+  --source-prompt 'A white cat sitting on dry grass' \
+  --target-prompt 'A purple cat sitting on dry grass' \
   --scales 5-8 --layers 0,4,8 \
   --feature ffn --weight 1 --seed 42 --cfg 1 \
   --model-path weights/infinity_2b_reg.pth \
