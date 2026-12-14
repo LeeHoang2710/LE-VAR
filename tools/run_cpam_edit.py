@@ -90,6 +90,14 @@ def parse_args():
     parser.add_argument('--retain_start_scale', type=int, default=8)
     parser.add_argument('--retain_start_layer_frac', type=float, default=0.45, help='first retain block / depth')
     parser.add_argument('--retain_src_min_scale', type=int, default=8)
+    parser.add_argument('--retain_bg_kv', type=int, default=0, choices=[0, 1],
+                        help='while retain is active, queries outside M attend to the source background K/V')
+    parser.add_argument('--prompt_mask', type=int, default=0, choices=[0, 1],
+                        help='per-token prompt for row E: target on the new object, null elsewhere (soft)')
+    parser.add_argument('--vacate_bg_kv', type=int, default=0, choices=[0, 1],
+                        help='tokens in M but outside the new object attend to the source background K/V')
+    parser.add_argument('--vacate_mode', type=str, default='soft', choices=['soft', 'hard'])
+    parser.add_argument('--vacate_thresh', type=float, default=0.5)
     parser.add_argument('--q_fg_thresh', type=float, default=0.0)
     parser.add_argument('--k_obj_thresh', type=float, default=0.5)
     parser.add_argument('--k_bg_thresh', type=float, default=0.0)
@@ -275,6 +283,9 @@ def main():
                         refine_bound=args.refine_bound,
                         retain_object=retain, retain_mode=args.retain_mode, retain_start_scale=args.retain_start_scale,
                         retain_start_layer=retain_start_layer, retain_src_min_scale=args.retain_src_min_scale,
+                        retain_bg_kv=bool(args.retain_bg_kv),
+                        prompt_mask=bool(args.prompt_mask), vacate_bg_kv=bool(args.vacate_bg_kv),
+                        vacate_thresh=args.vacate_thresh, vacate_mode=args.vacate_mode,
                         q_fg_thresh=args.q_fg_thresh, k_obj_thresh=args.k_obj_thresh, k_bg_thresh=args.k_bg_thresh,
                     )
                     out = cpam_edit(infinity, vae, scale_schedule, src_bits, text_cond, mask_t, cfg, obj_token_ids=obj_ids)

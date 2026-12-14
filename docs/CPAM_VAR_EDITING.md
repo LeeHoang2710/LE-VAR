@@ -248,6 +248,9 @@ the running sum, so blending there uses the full-resolution mask at every scale,
 
 ## 5. Experiment log
 
+> **Newer results (14/12/2026):** `docs/RESEARCH_LOG_2026-12-14.md`: retain start block matters more than start
+> scale, per-token prompt mask (`PROMPT_MASK`), vacated-region handling, `BLEND_START_SCALE`, and a do-not-repeat list.
+
 Infinity-2B, `cfg=4`, `tau=0.5`, seed 0, record `dog2_standing` (German shepherd, standing) with five prompts:
 sitting, jumping, breakdancing, laying down, yawning. All judged visually; numbers are mean absolute pixel
 differences (0–255). One image only: treat the conclusions as hypotheses to confirm on the full dataset.

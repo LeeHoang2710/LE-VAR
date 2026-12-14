@@ -97,6 +97,11 @@ python3 tools/run_cpam_edit.py \
     --retain_start_scale "${RETAIN_START_SCALE:-${D_RETAIN_START_SCALE}}" \
     --retain_start_layer_frac "${RETAIN_START_LAYER_FRAC:-0.45}" \
     --retain_src_min_scale "${RETAIN_SRC_MIN_SCALE:-${D_RETAIN_SRC_MIN_SCALE}}" \
+    --retain_bg_kv "${RETAIN_BG_KV:-0}" \
+    --prompt_mask "${PROMPT_MASK:-0}" \
+    --vacate_bg_kv "${VACATE_BG_KV:-0}" \
+    --vacate_mode "${VACATE_MODE:-soft}" \
+    --vacate_thresh "${VACATE_THRESH:-0.5}" \
     --k_obj_thresh "${K_OBJ_THRESH:-0.5}" \
     --keep_scales "${KEEP_SCALES:-${D_KEEP_SCALES}}" \
     --blend_bg "${BLEND_BG:-${D_BLEND_BG}}" \

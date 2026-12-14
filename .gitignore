@@ -46,3 +46,4 @@ ref.py
 wandb
 .DS_Store
 .env/
+outputs/

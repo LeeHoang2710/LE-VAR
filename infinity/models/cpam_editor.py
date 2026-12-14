@@ -91,6 +91,20 @@ class EditConfig:
     retain_start_scale: int = 8
     retain_start_layer: int = 14
     retain_src_min_scale: int = 8       # attend only to source object keys of scales >= this (0 = all scales)
+    # while retain is active, queries outside the current mask M attend to the source BACKGROUND K/V only
+    # (independent of route: the prompt stays on every token)
+    retain_bg_kv: bool = False
+
+    # ---- 3 regions (needs the refined new-object map; refine variant):
+    #   new object  = R > thr inside the bound (last refined scale)      -> target prompt, retain
+    #   vacated     = in M but not new object (old object left behind)   -> null prompt, source background K/V
+    #   outside M   -> null prompt (prompt_mask) ; blended to the source anyway
+    # prompt_mask: per-token prompt weight w for row E (AdaLN of every block + head, cross-attention):
+    #   w * target + (1 - w) * null, w = area fraction of the new-object map (of M before it exists)
+    prompt_mask: bool = False
+    vacate_bg_kv: bool = False          # vacated queries attend to the source background K/V only (all blocks)
+    vacate_mode: str = 'soft'          # 'soft': own K/V + source background K/V; 'hard': source background only
+    vacate_thresh: float = 0.5          # token is vacated if frac(M) > q_fg_thresh and frac(new object) < this
 
     # mask -> token thresholds (on each scale's own grid)
     q_fg_thresh: float = 0.0            # query is foreground if frac(M) > q_fg_thresh
@@ -201,6 +215,9 @@ class MaskPyramid:
     def __init__(self, mask_hw: torch.Tensor, scale_schedule, vae_scale_schedule, cfg: EditConfig):
         self.base0 = mask_hw.float().clone()
         self.base = mask_hw.float().clone()
+        self.obj = None                                       # new-object map on the pixel grid (refine only)
+        self.q_w = None                                       # [1, L, 1] prompt weight of row E
+        self.q_vac_idx = None
         self.scale_schedule = scale_schedule
         self.vae_scale_schedule = vae_scale_schedule
         self.cfg = cfg
@@ -221,6 +238,16 @@ class MaskPyramid:
         q_frac = self.frac(self.base, h, w).flatten()
         k_frac = self.frac(self.base0, h, w).flatten()
         q_fg = q_frac > self.cfg.q_fg_thresh
+        if self.obj is not None:
+            o_frac = self.frac(self.obj, h, w).flatten()
+            vac = q_fg & (o_frac < self.cfg.vacate_thresh)
+            self.q_w = o_frac.view(1, -1, 1)
+        else:
+            vac = torch.zeros_like(q_fg)
+            self.q_w = q_frac.view(1, -1, 1)
+        self.q_vac_idx = vac.nonzero(as_tuple=True)[0] if self.cfg.vacate_bg_kv else vac.nonzero(as_tuple=True)[0][:0]
+        if self.cfg.vacate_bg_kv:
+            q_fg = q_fg & ~vac                                # vacated tokens are not retained
         self.k_obj.append(k_frac > self.cfg.k_obj_thresh)
         self.k_bg.append(k_frac <= self.cfg.k_bg_thresh)
 
@@ -264,8 +291,10 @@ class EditContext:
 
     def prompt_fg(self) -> torch.Tensor:
         """[1, L, 1] tokens of row E that get the target prompt: every token, or the foreground (route=True)."""
+        if self.cfg.prompt_mask:
+            return self.masks.q_w.float()
         fg = self.masks.q_fg_bool
-        return fg if self.cfg.route else torch.ones_like(fg)
+        return fg.float() if self.cfg.route else torch.ones_like(fg, dtype=torch.float32)
 
     def retain_active(self, layer_idx: int) -> bool:
         c = self.cfg
@@ -288,7 +317,7 @@ def _row_e_and_rest(t: torch.Tensor, fg: torch.Tensor) -> Tuple[torch.Tensor, to
     t: [R, 1, C] values for rows (tgt, null[, null]).
     Returns row E's per-token value [1, L, C] (tgt on foreground, null on background) and the other rows [R-1, 1, C].
     """
-    e = torch.where(fg, t[0:1], t[1:2])
+    e = t[1:2] + fg * (t[0:1] - t[1:2])                  # fg: [1, L, 1] weight in [0, 1] (1 = target)
     return e, t[1:]
 
 
@@ -349,6 +378,11 @@ def edited_self_attention(sa, x: torch.Tensor, ctx: EditContext, layer_idx: int)
     if m.q_fg_idx.numel() and ctx.retain_active(layer_idx):  # retain: foreground queries -> source object K/V
         attn = _soft_source_attn if ctx.cfg.retain_mode == 'soft' else _masked_source_attn
         oup[EDIT_ROWS, :, m.q_fg_idx] = attn(q, k, v, m.q_fg_idx, m.key_obj, sa.scale).to(oup.dtype)
+    if ctx.cfg.vacate_bg_kv and m.q_vac_idx.numel():       # vacated: fill from the source background
+        vattn = _soft_source_attn if ctx.cfg.vacate_mode == 'soft' else _masked_source_attn
+        oup[EDIT_ROWS, :, m.q_vac_idx] = vattn(q, k, v, m.q_vac_idx, m.key_bg, sa.scale).to(oup.dtype)
+    if ctx.cfg.retain_bg_kv and not ctx.cfg.route and m.q_bg_idx.numel() and ctx.retain_active(layer_idx):
+        oup[EDIT_ROWS, :, m.q_bg_idx] = _masked_source_attn(q, k, v, m.q_bg_idx, m.key_bg, sa.scale).to(oup.dtype)
 
     oup = oup.transpose(1, 2).reshape(B, L, C)
     return sa.proj_drop(sa.proj(oup))
@@ -393,7 +427,11 @@ def edited_block(blk, x: torch.Tensor, ctx: EditContext, layer_idx: int) -> torc
     xn = blk.ca_norm(x)
     ca_out = blk.ca(xn, ctx.ca_kv_rows).float()
     bg_idx = ctx.masks.q_bg_idx
-    if ctx.cfg.route and bg_idx.numel():
+    if ctx.cfg.prompt_mask:
+        w = fg[0]                                                            # [L, 1]
+        ca_null_e = blk.ca(xn[ROW_E:ROW_E + 1], ctx.ca_kv_null1).float()[0]
+        ca_out[ROW_E] = ca_null_e + w * (ca_out[ROW_E] - ca_null_e)
+    elif ctx.cfg.route and bg_idx.numel():
         ca_out[ROW_E, bg_idx] = blk.ca(xn[ROW_E:ROW_E + 1, bg_idx], ctx.ca_kv_null1).float()[0]
     x = x + ca_out.mul_(blk.ca_gamma)
     if ctx.collect_ca(layer_idx):
@@ -413,8 +451,8 @@ def edited_logits(model, h_edit: torch.Tensor, ctx: EditContext) -> torch.Tensor
     with torch.autocast('cuda', enabled=False):
         ss = head_nm.ada_lin(ctx.cond[:2].float()).view(-1, 1, 2, head_nm.C)    # [2, 1, 2, C]
         scale, shift = ss.unbind(2)
-        scale_e = torch.where(fg, scale[0:1], scale[1:2])
-        shift_e = torch.where(fg, shift[0:1], shift[1:2])
+        scale_e = scale[1:2] + fg * (scale[0:1] - scale[1:2])
+        shift_e = shift[1:2] + fg * (shift[0:1] - shift[1:2])
         hn = head_nm.ln_wo_grad(h_edit.float())
         out = torch.cat((hn[:1] * (scale_e + 1) + shift_e, hn[1:2] * (scale[1:2] + 1) + shift[1:2]), dim=0)
         return model.head(out)
@@ -636,6 +674,8 @@ def cpam_edit(
                         thr = _otsu(vals) if vals.numel() else 1.0
                     grow = ((R_pix > thr) & bound).float()
                     masks.base = torch.maximum(masks.base, grow)
+                    if grow.sum() > 0:
+                        masks.obj = grow
                 log_refine['scales'].append(si)
                 log_refine['C'].append(_to_np(C_cue))
                 log_refine['D'].append(_to_np(Dm))
