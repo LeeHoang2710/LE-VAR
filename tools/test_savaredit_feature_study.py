@@ -45,6 +45,30 @@ class FeatureStudyTests(unittest.TestCase):
         finally:
             injector.close()
 
+    def test_self_attention_output_injection(self):
+        class Block(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.sa = torch.nn.Identity()
+                self.ffn = torch.nn.Identity()
+
+            def forward(self, x, *, scale_ind):
+                return self.ffn(self.sa(x))
+
+        class Model:
+            unregistered_blocks = [Block()]
+
+        model = Model()
+        source = torch.full((1, 2, 3), 4.0)
+        injector = Injector(model, source, 6, 0, 'sa', 0.5)
+        try:
+            target = torch.zeros((1, 2, 3))
+            self.assertTrue(torch.equal(model.unregistered_blocks[0](target, scale_ind=5), target))
+            self.assertTrue(torch.equal(model.unregistered_blocks[0](target, scale_ind=6), target + 2))
+            self.assertEqual(injector.calls, 1)
+        finally:
+            injector.close()
+
     def test_attention_rows_include_all_keys(self):
         q = torch.zeros((1, 2, 3, 4))
         keys = torch.zeros((1, 2, 5, 4))

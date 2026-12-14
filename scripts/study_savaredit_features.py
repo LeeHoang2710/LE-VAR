@@ -290,7 +290,8 @@ def save_feature_panel(source_image, capture, scale, layer, word, out_dir):
     }, indent=2))
 
 
-def save_sweep_grid(source, baseline, entries, scales, layers, out_dir):
+def save_sweep_grid(source, baseline, entries, scales, layers, out_dir,
+                    filename="figure5_sweep.png"):
     import matplotlib.pyplot as plt
     fig, axes = plt.subplots(len(scales) + 1, len(layers) + 1,
                              figsize=(2.3 * (len(layers) + 1), 2.3 * (len(scales) + 1)),
@@ -309,11 +310,41 @@ def save_sweep_grid(source, baseline, entries, scales, layers, out_dir):
         ax.set_xticks([])
         ax.set_yticks([])
     fig.tight_layout()
-    fig.savefig(out_dir / "figure5_sweep.png", dpi=130)
+    fig.savefig(out_dir / filename, dpi=130)
     plt.close(fig)
 
 
-def save_score_heatmap(rows, scales, layers, out_dir, with_clip):
+def save_paired_grid(source, baseline, entries, scales, layers, out_dir):
+    """Put fFFN and fSA interventions next to each other at each position."""
+    import matplotlib.pyplot as plt
+    kinds = ("ffn", "sa")
+    columns = 1 + len(layers) * len(kinds)
+    fig, axes = plt.subplots(len(scales) + 1, columns,
+                             figsize=(2.3 * columns, 2.3 * (len(scales) + 1)),
+                             squeeze=False)
+    axes[0, 0].imshow(source)
+    axes[0, 0].set_title("Source")
+    for li, layer in enumerate(layers):
+        for ki, kind in enumerate(kinds):
+            col = 1 + li * len(kinds) + ki
+            axes[0, col].imshow(baseline)
+            axes[0, col].set_title(f"Baseline | L{layer} f{kind.upper()}")
+    for row, scale in enumerate(scales, start=1):
+        axes[row, 0].imshow(source)
+        axes[row, 0].set_ylabel(f"S{scale}")
+        for li, layer in enumerate(layers):
+            for ki, kind in enumerate(kinds):
+                axes[row, 1 + li * len(kinds) + ki].imshow(entries[kind, scale, layer])
+    for ax in axes.flat:
+        ax.set_xticks([])
+        ax.set_yticks([])
+    fig.tight_layout()
+    fig.savefig(out_dir / "figure5_sa_vs_ffn.png", dpi=130)
+    plt.close(fig)
+
+
+def save_score_heatmap(rows, scales, layers, out_dir, with_clip,
+                       filename="score_heatmap.png"):
     import matplotlib.pyplot as plt
     key = "delta_diagnostic_reward" if with_clip else "delta_ssim_gray"
     values = {(int(row["scale"]), int(row["layer"])): float(row[key]) for row in rows[1:]}
@@ -331,7 +362,7 @@ def save_score_heatmap(rows, scales, layers, out_dir, with_clip):
             ax.text(col, row, f"{values[scale, layer]:+.3f}", ha="center", va="center", fontsize=7)
     fig.colorbar(image, ax=ax, shrink=0.8)
     fig.tight_layout()
-    fig.savefig(out_dir / "score_heatmap.png", dpi=160)
+    fig.savefig(out_dir / filename, dpi=160)
     plt.close(fig)
 
 
@@ -347,7 +378,8 @@ def main():
     parser.add_argument("--layer", type=int, default=0, help="Zero-based feature-panel layer")
     parser.add_argument("--scales", default="0,2,4,5,6,7,8,10,12")
     parser.add_argument("--layers", default="0,2,4,6,8,10")
-    parser.add_argument("--feature", choices=("ffn", "sa", "ca"), default="ffn")
+    parser.add_argument("--feature", choices=("ffn", "sa", "ca", "sa-vs-ffn"), default="ffn",
+                        help="sa injects the self-attention output fSA; sa-vs-ffn runs a paired sweep")
     parser.add_argument("--weight", type=float, default=1.0)
     parser.add_argument("--cfg", type=float, default=1.0,
                         help="1 avoids CFG branch ambiguity; same value is used for all variants")
@@ -388,6 +420,7 @@ def main():
     feature_scale = len(schedule) - 1 if args.scale is None else args.scale
     scales = ([feature_scale] if args.mode == "features" else parse_indices(args.scales, len(schedule)))
     layers = ([args.layer] if args.mode == "features" else parse_indices(args.layers, 32))
+    injection_kinds = ("ffn", "sa") if args.feature == "sa-vs-ffn" else (args.feature,)
     if min(scales) < 0 or max(scales) >= len(schedule) or min(layers) < 0 or max(layers) >= 32:
         parser.error("Scale or layer index out of range")
 
@@ -421,7 +454,7 @@ def main():
     if len(source_bits) != len(schedule):
         raise RuntimeError("VAE residual count differs from model scale count")
     capture = Capture(set(scales), set(layers),
-                      {"sa", "ca", "ffn"} if args.mode == "features" else {args.feature})
+                      {"sa", "ca", "ffn"} if args.mode == "features" else set(injection_kinds))
     if args.mode == "features":
         if not args.word:
             parser.error("--word is required in features mode")
@@ -449,28 +482,29 @@ def main():
              "pixel_mae_from_baseline": 0.0}]
     entries = {}
     baseline_array = np.asarray(baseline, dtype=np.float32)
-    for scale in scales:
-        for layer in layers:
-            key = (args.feature, scale, layer)
-            if key not in capture.features:
-                raise RuntimeError(f"Missing cached source feature {key}")
-            injector = Injector(model, capture.features[key], scale, layer, args.feature, args.weight)
-            image = generate(model, vae, target_condition, schedule, args.seed, args.cfg,
-                             args.top_k, args.top_p, injector)
-            pixel_mae = float(np.abs(np.asarray(image, dtype=np.float32) - baseline_array).mean())
-            if args.weight == 0 and pixel_mae != 0:
-                raise RuntimeError("A zero-weight injection changed the seeded baseline")
-            name = f"s{scale:02d}_l{layer:02d}_{args.feature}.png"
-            image.save(args.out / name)
-            entries[scale, layer] = image
-            row = {"scale": scale, "layer": layer, "feature": args.feature,
-                   "weight": args.weight, "ssim_gray": score_ssim(source_image, image),
-                   "image": name, "pixel_mae_from_baseline": pixel_mae}
-            rows.append(row)
-            print(row, flush=True)
-    save_sweep_grid(source_image, baseline, entries, scales, layers, args.out)
+    for kind in injection_kinds:
+        for scale in scales:
+            for layer in layers:
+                key = (kind, scale, layer)
+                if key not in capture.features:
+                    raise RuntimeError(f"Missing cached source feature {key}")
+                injector = Injector(model, capture.features[key], scale, layer, kind, args.weight)
+                image = generate(model, vae, target_condition, schedule, args.seed, args.cfg,
+                                 args.top_k, args.top_p, injector)
+                pixel_mae = float(np.abs(np.asarray(image, dtype=np.float32) - baseline_array).mean())
+                if args.weight == 0 and pixel_mae != 0:
+                    raise RuntimeError("A zero-weight injection changed the seeded baseline")
+                name = f"s{scale:02d}_l{layer:02d}_{kind}.png"
+                image.save(args.out / name)
+                entries[kind, scale, layer] = image
+                row = {"scale": scale, "layer": layer, "feature": kind,
+                       "weight": args.weight, "ssim_gray": score_ssim(source_image, image),
+                       "image": name, "pixel_mae_from_baseline": pixel_mae}
+                rows.append(row)
+                print(row, flush=True)
     if args.clip_model:
-        all_images = [baseline] + [entries[int(row["scale"]), int(row["layer"])] for row in rows[1:]]
+        all_images = [baseline] + [entries[row["feature"], int(row["scale"]), int(row["layer"])]
+                                   for row in rows[1:]]
         for row, cosine in zip(rows, clip_cosines(all_images, args.target_prompt, args.clip_model)):
             row["clip_cosine"] = cosine
             row["diagnostic_reward"] = 3.0 * cosine + row["ssim_gray"]
@@ -484,7 +518,20 @@ def main():
         writer = csv.DictWriter(f, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
-    save_score_heatmap(rows, scales, layers, args.out, bool(args.clip_model))
+    for kind in injection_kinds:
+        kind_entries = {(scale, layer): entries[kind, scale, layer]
+                        for scale in scales for layer in layers}
+        kind_rows = [rows[0]] + [row for row in rows[1:] if row["feature"] == kind]
+        grid_name = ("figure5_sweep.png" if len(injection_kinds) == 1
+                     else f"figure5_{kind}.png")
+        heatmap_name = ("score_heatmap.png" if len(injection_kinds) == 1
+                        else f"score_heatmap_{kind}.png")
+        save_sweep_grid(source_image, baseline, kind_entries, scales, layers,
+                        args.out, filename=grid_name)
+        save_score_heatmap(kind_rows, scales, layers, args.out,
+                           bool(args.clip_model), filename=heatmap_name)
+    if len(injection_kinds) == 2:
+        save_paired_grid(source_image, baseline, entries, scales, layers, args.out)
     (args.out / "run.json").write_text(json.dumps({
         "source_prompt": args.source_prompt, "target_prompt": args.target_prompt,
         "source_image": str(args.image), "feature": args.feature,
@@ -494,8 +541,7 @@ def main():
         "backbone": "camp-mask Infinity-2B (without CAMP routing)",
         "scope": "single-position feature-injection diagnostic; not full SAVAREdit",
     }, indent=2))
-    print(f"Saved {args.out / 'figure5_sweep.png'}, "
-          f"{args.out / 'score_heatmap.png'}, and {args.out / 'scores.csv'}")
+    print(f"Saved sweep figures and {args.out / 'scores.csv'}")
 
 
 if __name__ == "__main__":

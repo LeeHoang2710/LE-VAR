@@ -15,7 +15,7 @@ The injection is
 f^{\mathrm{out}}_{s,l}=w f^{\mathrm{src}}_{s,l}+(1-w)f^{\mathrm{tgt}}_{s,l}.
 \]
 
-The paper prefers the FFN output. The script also permits SA and CA output interventions as controls. Indices are **zero-based**: paper scales 5–8 mean the sixth through ninth scales of the 13-scale Infinity schedule.
+The paper prefers the FFN output. `--feature sa` injects **fSA, the self-attention module output**, at the same position and with the same blending formula as `--feature ffn`. It does not replace the self-attention probability matrix. `--feature sa-vs-ffn` runs both in one paired sweep. CA output injection is another control. Indices are **zero-based**: paper scales 5–8 mean the sixth through ninth scales of the 13-scale Infinity schedule.
 
 The paper's Figure 5 bottom histograms come from optimizing a full scale-by-layer injection matrix over roughly 100 examples. The sweep below does **not** reproduce that optimization. It tests whether individual positions have a useful effect in this backbone. Target-prompt generation without injection is the baseline for every run. This experiment does not include the paper's token localization, token reassembly, or reinforcement learning.
 
@@ -81,7 +81,24 @@ python scripts/study_savaredit_features.py --mode sweep \
   --out results/savaredit_ffn_cat
 ```
 
-For a larger Figure 5 style grid, use `--scales 0,2,4,5,6,7,8,10,12 --layers 0,2,4,6,8,10` (55 target generations including baseline). Repeat with `--feature sa` and `--feature ca` in separate output directories to compare what the different module outputs preserve. Use `--weight 0.5` for partial injection. The default `--cfg 1` avoids ambiguity from a second unconditional branch; if raised, the same source feature is injected into both branches.
+To run the matching **self-attention feature injection alone**, change `--feature ffn` to `--feature sa` and use `--out results/savaredit_sa_cat`. For a directly paired comparison under one model load and source replay, run:
+
+```bash
+python scripts/study_savaredit_features.py --mode sweep \
+  --image datasets/final_dataset_IMBA/images/cat.jpeg \
+  --source-prompt 'A white cat sitting on dry grass' \
+  --target-prompt 'A purple cat sitting on dry grass' \
+  --scales 5-8 --layers 0,4,8 \
+  --feature sa-vs-ffn --weight 1 --seed 42 --cfg 1 \
+  --model-path weights/infinity_2b_reg.pth \
+  --vae-path weights/infinity_vae_d32reg.pth \
+  --clip-model openai/clip-vit-base-patch32 \
+  --out results/savaredit_sa_vs_ffn_cat
+```
+
+This saves `figure5_sa_vs_ffn.png`, individual `figure5_sa.png` and `figure5_ffn.png` grids, feature-specific score heatmaps, and one `scores.csv` with both methods. Each image filename includes `_sa` or `_ffn`.
+
+For a larger Figure 5 style grid, use `--scales 0,2,4,5,6,7,8,10,12 --layers 0,2,4,6,8,10` (55 target generations including baseline for one feature; 109 for the paired comparison). Use `--weight 0.5` for partial injection. The default `--cfg 1` avoids ambiguity from a second unconditional branch; if raised, the same source feature is injected into both branches.
 
 Each cell varies **one** `(scale, layer)` and keeps the source image, source caption, target caption, seed, CFG, sampler, and weight fixed. Look for a source-like layout that still satisfies the target color or object change. `scores.csv` includes grayscale SSIM to the source and pixel change from baseline; with `--clip-model`, it also includes CLIP cosine to the target caption, a `3×CLIP + SSIM` diagnostic reward, and deltas from the baseline. High SSIM alone can mean the requested edit failed. The CLIP/SSIM values are diagnostics, not the paper's exact fitness implementation.
 
