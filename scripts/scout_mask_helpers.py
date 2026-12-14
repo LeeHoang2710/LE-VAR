@@ -90,3 +90,90 @@ def propose_target_mask(attention: np.ndarray, source_coverage: np.ndarray,
                    proposed_cells_before_bounds=proposed_count,
                    selected_to_source_area=count / source_area)
     return score.astype(np.float32), result, details
+
+
+def vision_object_match(source_features: np.ndarray, draft_features: np.ndarray,
+                        source_coverage: np.ndarray, canvas_coverage: np.ndarray
+                        ) -> tuple[np.ndarray, dict]:
+    """Training-free source-object matching on a frozen VAE feature grid.
+
+    This substitutes a prototype classifier for SAMControl's trained vision MLP.
+    It compares source and draft *features*, not aligned pixel locations, so a
+    moved object can still receive a high score.
+    """
+    src = np.asarray(source_features, dtype=np.float32)
+    dst = np.asarray(draft_features, dtype=np.float32)
+    coverage = np.asarray(source_coverage, dtype=np.float32)
+    canvas = np.asarray(canvas_coverage, dtype=np.float32) > 0.5
+    if (src.ndim != 3 or src.shape != dst.shape or src.shape[:2] != coverage.shape
+            or canvas.shape != coverage.shape or not np.isfinite(src).all()
+            or not np.isfinite(dst).all()):
+        raise ValueError('Expected finite source/draft HWC features and matching masks')
+    if not canvas.any() or coverage.sum() <= 0 or (1 - coverage).sum() <= 0:
+        raise ValueError('Source object, background, and canvas must be nonempty')
+    object_weight = np.clip(coverage, 0, 1)
+    background_weight = 1 - object_weight
+    center = src.mean(axis=(0, 1), keepdims=True)
+    spread = np.maximum(src.std(axis=(0, 1), keepdims=True), 0.1)
+    src = (src - center) / spread
+    dst = (dst - center) / spread
+    object_proto = (src * object_weight[..., None]).sum(axis=(0, 1)) / object_weight.sum()
+    background_proto = (src * background_weight[..., None]).sum(axis=(0, 1)) / background_weight.sum()
+
+    def cosine(features: np.ndarray, prototype: np.ndarray) -> np.ndarray:
+        numerator = np.sum(features * prototype, axis=-1)
+        denominator = np.linalg.norm(features, axis=-1) * np.linalg.norm(prototype)
+        return numerator / np.maximum(denominator, 1e-6)
+
+    def evidence(features: np.ndarray) -> np.ndarray:
+        return cosine(features, object_proto) - cosine(features, background_proto)
+
+    source_evidence = evidence(src)
+    object_level = float((source_evidence * object_weight).sum() / object_weight.sum())
+    background_level = float((source_evidence * background_weight).sum() / background_weight.sum())
+    separation = object_level - background_level
+    confident = bool(separation >= 0.05 and np.linalg.norm(object_proto) > 1e-5)
+    if confident:
+        midpoint = (object_level + background_level) / 2
+        logits = np.clip(4 * (evidence(dst) - midpoint) / separation, -20, 20)
+        vision = 1 / (1 + np.exp(-logits))
+        vision[~canvas] = 0
+    else:
+        vision = np.zeros(coverage.shape, dtype=np.float32)
+    return vision.astype(np.float32), {
+        'separation': separation, 'object_level': object_level,
+        'background_level': background_level, 'low_confidence': not confident,
+    }
+
+
+def fuse_soft_target_mask(token_score: np.ndarray, vision_score: np.ndarray,
+                          canvas_coverage: np.ndarray, *, token_confident: bool,
+                          vision_confident: bool, alpha: float = 0.5
+                          ) -> tuple[np.ndarray, np.ndarray, dict]:
+    """Fuse SAMControl-style soft evidence; binary mask is only a preview."""
+    token = np.asarray(token_score, dtype=np.float32)
+    vision = np.asarray(vision_score, dtype=np.float32)
+    canvas = np.asarray(canvas_coverage, dtype=np.float32) > 0.5
+    if (token.ndim != 2 or vision.shape != token.shape or canvas.shape != token.shape
+            or not np.isfinite(token).all() or not np.isfinite(vision).all()
+            or not 0 <= alpha <= 1):
+        raise ValueError('Expected finite matching score grids and alpha in [0, 1]')
+    if token_confident and vision_confident:
+        effective_alpha = alpha
+    elif token_confident:
+        effective_alpha = 1.0
+    elif vision_confident:
+        effective_alpha = 0.0
+    else:
+        effective_alpha = None
+    soft = (np.zeros_like(token) if effective_alpha is None else
+            effective_alpha * token + (1 - effective_alpha) * vision)
+    soft = np.clip(soft, 0, 1)
+    soft[~canvas] = 0
+    binary = (soft >= 0.5) & canvas if effective_alpha is not None else np.zeros_like(canvas)
+    return soft.astype(np.float32), binary, {
+        'effective_alpha': effective_alpha,
+        'selected_cells': int(binary.sum()),
+        'low_confidence': effective_alpha is None,
+        'binary_preview_threshold': 0.5,
+    }

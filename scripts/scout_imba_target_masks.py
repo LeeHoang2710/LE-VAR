@@ -1,8 +1,9 @@
-"""Scout target silhouettes for foreground, retained-object IMBA cases.
+"""Scout soft target masks for foreground, retained-object IMBA cases.
 
 This is a mask-only diagnostic. A loose, no-retention edit proposes a target
-draft; target-phrase cross-attention on that draft proposes its object mask.
-It does not alter the production CAMP editor or require a source caption.
+draft. A SAMControl-inspired fusion of object-token attention and frozen VAE
+feature matching proposes the soft target mask. This is not the trained
+SAMControl model. It does not alter CAMP editing or require a source caption.
 """
 
 from __future__ import annotations
@@ -19,7 +20,21 @@ from PIL import Image, ImageDraw, ImageFont
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from scout_mask_helpers import propose_target_mask, square_dilate
+from scout_mask_helpers import (fuse_soft_target_mask, propose_target_mask,
+                                square_dilate, vision_object_match)
+
+
+def _vae_feature_grid(vae, bits, schedule):
+    """Sum quantized residual codes on the final grid, as Infinity does."""
+    import torch.nn.functional as F
+
+    features = None
+    for labels in bits:
+        codes = vae.quantizer.lfq.indices_to_codes(labels, label_type='bit_label')
+        resized = F.interpolate(codes, size=schedule[-1],
+                                mode=vae.quantizer.z_interplote_up).float()
+        features = resized if features is None else features + resized
+    return features[0, :, 0].permute(1, 2, 0).cpu().numpy()
 
 
 def selected_records(dataset: Path, requested: list[int] | None, start: int,
@@ -49,13 +64,14 @@ def _overlay(image: Image.Image, mask: Image.Image, color: str) -> Image.Image:
 
 
 def save_review(source: Image.Image, draft: Image.Image, source_mask: Image.Image,
-                score: Image.Image, target_mask: Image.Image, prompt: str,
+                token: Image.Image, vision: Image.Image, soft: Image.Image,
+                target_mask: Image.Image, prompt: str,
                 object_prompt: str, output: Path) -> None:
     tile = 256
-    panels = [source, _overlay(source, source_mask, '#ff453a'), draft, score,
-              target_mask, _overlay(draft, target_mask, '#00cf70')]
-    titles = ['Source', 'Source mask', 'Scout draft', 'Target attention',
-              'Proposed target mask', 'Draft + target mask']
+    panels = [source, _overlay(source, source_mask, '#ff453a'), draft, token,
+              vision, soft, target_mask, _overlay(draft, target_mask, '#00cf70')]
+    titles = ['Source', 'Source mask', 'Scout draft', 'Token A',
+              'Vision B', 'Soft M', 'Binary preview', 'Draft + preview']
     panel_width, header, footer = tile, 36, 96
     canvas = Image.new('RGB', (tile * len(panels), tile + header + footer), 'white')
     draw = ImageDraw.Draw(canvas)
@@ -76,7 +92,12 @@ def save_gallery(rows: list[dict], output: Path) -> None:
         case = html.escape(row['directory'])
         prompt = html.escape(row['target_prompt'])
         phrase = html.escape(row['object_prompt'])
-        warning = ' · LOW ATTENTION CONTRAST' if row['mask_diagnostics']['low_confidence'] else ''
+        warnings = []
+        if row['token_diagnostics']['low_confidence']:
+            warnings.append('weak token map')
+        if row['vision_diagnostics']['low_confidence'] and row['mask_method'] == 'soft-fusion':
+            warnings.append('weak vision match')
+        warning = (' · ' + ', '.join(warnings)) if warnings else ''
         cards.append(f'<article><a href="{case}/review.png"><img loading="lazy" '
                      f'src="{case}/review.png" alt="case {row["index"]} review"></a>'
                      f'<p><b>{row["index"]:03d}</b> · {prompt} · phrase: {phrase}{warning}</p></article>')
@@ -85,8 +106,9 @@ def save_gallery(rows: list[dict], output: Path) -> None:
             'article{background:white;padding:12px;margin:16px 0;border-radius:8px}'
             'img{width:100%;height:auto}p{margin:8px 0 0}</style>'
             '<h1>IMBA foreground · retain_object=true · scout masks</h1>'
-            '<p>Green is the proposed target mask on the scout draft. Red is the given source mask. '
-            'These are attention-based candidates for review, not ground-truth silhouettes.</p>'
+            '<p>A is target-token attention, B is frozen-VAE source-object matching, '
+            'and M is the soft fused mask. Green is only a binary preview; red is '
+            'the given source mask. These are candidates, not ground-truth silhouettes.</p>'
             + '\n'.join(cards))
     (output / 'index.html').write_text(page, encoding='utf-8')
 
@@ -108,6 +130,10 @@ def main() -> None:
                         help='Canvas dilation as a fraction of source-object equivalent width')
     parser.add_argument('--layer-start', type=int, default=4, help='First CA layer, zero-based')
     parser.add_argument('--layer-end', type=int, default=13, help='Exclusive CA layer end')
+    parser.add_argument('--mask-method', choices=('soft-fusion', 'attention'),
+                        default='soft-fusion', help='Soft fusion, or the prior attention-only control')
+    parser.add_argument('--alpha', type=float, default=0.5,
+                        help='Token weight in M=alpha*A+(1-alpha)*B when both maps are confident')
     parser.add_argument('--min-area-ratio', type=float, default=0.5)
     parser.add_argument('--max-area-ratio', type=float, default=2.5)
     parser.add_argument('--top-p', type=float, default=0.97)
@@ -136,6 +162,8 @@ def main() -> None:
         parser.error('Scout expansion, temperature, or top-p is invalid')
     if not 0 < args.min_area_ratio <= args.max_area_ratio:
         parser.error('Expected 0 < min-area-ratio <= max-area-ratio')
+    if not 0 <= args.alpha <= 1:
+        parser.error('--alpha must lie in [0, 1]')
     for path in (args.model_path, args.vae_path, args.t5_path):
         if not path.exists():
             parser.error(f'Missing model file/directory: {path}')
@@ -173,8 +201,9 @@ def main() -> None:
         case_dir = args.output / f'{index:03d}_{record.image.stem}'
         metadata_path = case_dir / 'metadata.json'
         required = ('source.png', 'source_mask.png', 'scout_canvas.png',
-                    'scout_draft.png', 'target_attention.png', 'target_mask_grid.png',
-                    'target_mask.png', 'review.png', 'maps.npz')
+                    'scout_draft.png', 'target_attention.png', 'vision_match.png',
+                    'soft_target_mask_grid.png', 'soft_target_mask.png',
+                    'target_mask_grid.png', 'target_mask.png', 'review.png', 'maps.npz')
         if args.resume and metadata_path.is_file() and all((case_dir / name).is_file() for name in required):
             previous = json.loads(metadata_path.read_text())
             same_settings = (previous.get('target_prompt') == record.prompt
@@ -182,6 +211,8 @@ def main() -> None:
                              and previous.get('seed') == args.seed
                              and previous.get('scout_expansion') == args.scout_expansion
                              and previous.get('layer_interval') == [args.layer_start, args.layer_end]
+                             and previous.get('mask_method') == args.mask_method
+                             and previous.get('alpha') == args.alpha
                              and previous.get('min_area_ratio') == args.min_area_ratio
                              and previous.get('max_area_ratio') == args.max_area_ratio
                              and previous.get('top_k') == args.top_k
@@ -216,19 +247,37 @@ def main() -> None:
             maps = source_conditioned_attention(
                 model, vae, draft_bits, target_text, schedule,
                 range(args.layer_start, args.layer_end))
+            if args.mask_method == 'soft-fusion':
+                _, _, _, source_bits, _, _ = vae.encode(image, scale_schedule=schedule)
+                source_features = _vae_feature_grid(vae, source_bits, schedule)
+                draft_features = _vae_feature_grid(vae, draft_bits, schedule)
+                del source_bits
         if max(phrase_indices) >= maps.shape[0]:
             raise ValueError(f'Case {index}: T5 phrase tokens exceed captured CA maps')
         attention = maps[phrase_indices].sum(0).numpy()
         grid_size = attention.shape
         source_coverage = F.adaptive_avg_pool2d(source_mask, grid_size)[0, 0].cpu().numpy()
         canvas_coverage = F.adaptive_avg_pool2d(scout_canvas, grid_size)[0, 0].cpu().numpy()
-        score, proposal, diagnostics = propose_target_mask(
+        score, attention_proposal, attention_details = propose_target_mask(
             attention, source_coverage, canvas_coverage,
             min_area_ratio=args.min_area_ratio, max_area_ratio=args.max_area_ratio)
+        if args.mask_method == 'soft-fusion':
+            vision, vision_details = vision_object_match(
+                source_features, draft_features, source_coverage, canvas_coverage)
+            soft, proposal, diagnostics = fuse_soft_target_mask(
+                score, vision, canvas_coverage,
+                token_confident=not attention_details['low_confidence'],
+                vision_confident=not vision_details['low_confidence'], alpha=args.alpha)
+        else:
+            vision = np.zeros_like(score)
+            vision_details = {'low_confidence': True, 'separation': None}
+            soft, proposal, diagnostics = score, attention_proposal, attention_details
         draft = Image.fromarray((draft_tensor[0].float().add(1).div(2).clamp(0, 1)
                                  .permute(1, 2, 0).cpu().numpy() * 255).astype(np.uint8), 'RGB')
         mask_image = Image.fromarray((proposal * 255).astype(np.uint8), 'L')
         score_image = Image.fromarray((score * 255).astype(np.uint8), 'L')
+        vision_image = Image.fromarray((vision * 255).astype(np.uint8), 'L')
+        soft_image = Image.fromarray((soft * 255).astype(np.uint8), 'L')
         source_mask_image = Image.fromarray((source_mask[0, 0].cpu().numpy() * 255).astype(np.uint8), 'L')
         canvas_image = Image.fromarray((scout_canvas[0, 0].cpu().numpy() * 255).astype(np.uint8), 'L')
         case_dir.mkdir(parents=True, exist_ok=True)
@@ -237,13 +286,20 @@ def main() -> None:
         source_mask_image.save(case_dir / 'source_mask.png')
         canvas_image.save(case_dir / 'scout_canvas.png')
         mask_image.save(case_dir / 'target_mask_grid.png')
+        soft_image.save(case_dir / 'soft_target_mask_grid.png')
         mask_full = mask_image.resize((width, height), Image.Resampling.NEAREST)
         mask_full.save(case_dir / 'target_mask.png')
         score_full = score_image.resize((width, height), Image.Resampling.BILINEAR)
         score_full.save(case_dir / 'target_attention.png')
-        save_review(source, draft, source_mask_image, score_full, mask_full,
+        vision_full = vision_image.resize((width, height), Image.Resampling.BILINEAR)
+        vision_full.save(case_dir / 'vision_match.png')
+        soft_full = soft_image.resize((width, height), Image.Resampling.BILINEAR)
+        soft_full.save(case_dir / 'soft_target_mask.png')
+        save_review(source, draft, source_mask_image, score_full, vision_full,
+                    soft_full, mask_full,
                     record.prompt, record.object_prompt, case_dir / 'review.png')
         np.savez_compressed(case_dir / 'maps.npz', attention=attention, score=score,
+                            vision=vision, soft_target_mask=soft,
                             target_mask=proposal, source_coverage=source_coverage,
                             canvas_coverage=canvas_coverage)
         metadata = dict(index=index, directory=case_dir.name, source_image=record.image.name,
@@ -252,10 +308,16 @@ def main() -> None:
                         grid=list(grid_size), image_size=[width, height], seed=args.seed,
                         scout_expansion=args.scout_expansion,
                         layer_interval=[args.layer_start, args.layer_end],
+                        mask_method=args.mask_method, alpha=args.alpha,
                         min_area_ratio=args.min_area_ratio, max_area_ratio=args.max_area_ratio,
                         top_k=args.top_k, top_p=args.top_p, temperature=args.temperature,
+                        token_diagnostics=attention_details,
+                        vision_diagnostics=vision_details,
                         mask_diagnostics=diagnostics,
-                        interpretation='Attention-based target silhouette candidate, not ground truth')
+                        interpretation=('SAMControl-inspired soft mask on a scout draft; '
+                                        'target_mask.png is a binary preview, not ground truth'
+                                        if args.mask_method == 'soft-fusion' else
+                                        'Legacy attention-only area-bounded mask, not ground truth'))
         (case_dir / 'metadata.json').write_text(json.dumps(metadata, indent=2) + '\n')
         summary.append(metadata)
         (args.output / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
