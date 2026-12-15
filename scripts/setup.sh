@@ -44,7 +44,7 @@ if step env; then
     log "torch: $(python3 -c 'import torch; print(torch.__version__, torch.version.cuda)')"
     python3 -m pip install -q "transformers==4.49.0" huggingface_hub hf_transfer sentencepiece protobuf \
         timm==0.9.6 einops opencv-python-headless easydict typed-argument-parser omegaconf pyyaml pandas pillow \
-        pytz matplotlib
+        pytz matplotlib imageio safetensors tqdm seaborn colorama ftfy
     if ! python3 -c "import flash_attn" 2>/dev/null; then
         read -r TV CU PY ABI <<<"$(python3 -c "import torch, sys; v = torch.__version__.split('+')[0].split('.'); \
 print(f'{v[0]}.{v[1]}', (torch.version.cuda or '0').split('.')[0], f'cp{sys.version_info.major}{sys.version_info.minor}', \

@@ -154,7 +154,7 @@ python3 -m pip install -U pip
 python3 -m pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu124
 python3 -m pip install "transformers==4.49.0" huggingface_hub hf_transfer sentencepiece protobuf \
   timm==0.9.6 einops opencv-python-headless easydict typed-argument-parser omegaconf \
-  pyyaml pandas pillow pytz matplotlib
+  pyyaml pandas pillow pytz matplotlib imageio safetensors tqdm seaborn colorama ftfy
 # flash-attn is optional: setup.sh installs a matching prebuilt wheel if available,
 # otherwise the editor uses the PyTorch SDPA fallback.
 
