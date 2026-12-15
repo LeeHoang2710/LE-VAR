@@ -152,7 +152,7 @@ What `scripts/setup.sh` runs (shown here explicitly if you want step-by-step):
 python3 -m pip install -U pip
 # only if the environment has no CUDA-enabled torch:
 python3 -m pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu124
-python3 -m pip install transformers huggingface_hub hf_transfer sentencepiece protobuf \
+python3 -m pip install "transformers==4.49.0" huggingface_hub hf_transfer sentencepiece protobuf \
   timm==0.9.6 einops opencv-python-headless easydict typed-argument-parser omegaconf \
   pyyaml pandas pillow pytz matplotlib
 # flash-attn is optional: setup.sh installs a matching prebuilt wheel if available,

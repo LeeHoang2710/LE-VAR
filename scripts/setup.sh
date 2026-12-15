@@ -42,7 +42,7 @@ if step env; then
         python3 -m pip install -q torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu124
     fi
     log "torch: $(python3 -c 'import torch; print(torch.__version__, torch.version.cuda)')"
-    python3 -m pip install -q transformers huggingface_hub hf_transfer sentencepiece protobuf \
+    python3 -m pip install -q "transformers==4.49.0" huggingface_hub hf_transfer sentencepiece protobuf \
         timm==0.9.6 einops opencv-python-headless easydict typed-argument-parser omegaconf pyyaml pandas pillow \
         pytz matplotlib
     if ! python3 -c "import flash_attn" 2>/dev/null; then
