@@ -93,7 +93,7 @@ def build_parser():
                         help='> 0: R starts from blur(M_0), blur radius = refine_prior * sqrt(area(M_0)); 0 = no prior')
     parser.add_argument('--refine_ca_mode', type=str, default='sum', choices=['sum', 'token'],
                         help="cue C: 'sum' (old: softmax mass on object tokens) or 'token' (per-token spatial maps)")
-    parser.add_argument('--refine_ca_tokens', type=str, default='object', choices=['object', 'head'],
+    parser.add_argument('--refine_ca_tokens', type=str, default='object', choices=['object', 'head', 'content'],
                         help="text tokens of cue C: all object_prompt tokens or only its head noun")
     parser.add_argument('--refine_ca_select', type=str, default='',
                         help='JSON from tools/ca_probe.py with {"pairs": [[block, head], ...]} (empty = block range)')
@@ -104,6 +104,12 @@ def build_parser():
     parser.add_argument('--retain_start_scale', type=int, default=8)
     parser.add_argument('--retain_start_layer_frac', type=float, default=0.45, help='first retain block / depth')
     parser.add_argument('--retain_src_min_scale', type=int, default=8)
+    parser.add_argument('--refine_obj_scale', type=int, default=-1,
+                        help='refine: target (new-object) map only from refined scales >= this (-1 = every one)')
+    parser.add_argument('--retain_src_logit', type=float, default=0.0,
+                        help='soft retain: logit bonus on the source keys (1.39 = each source key weighted x4)')
+    parser.add_argument('--retain_src_rope', type=int, default=1, choices=[0, 1],
+                        help='soft retain: 0 = query-to-source-key logits without RoPE (content matching)')
     parser.add_argument('--retain_bg_kv', type=int, default=0, choices=[0, 1],
                         help='while retain is active, queries outside M attend to the source background K/V')
     parser.add_argument('--prompt_mask', type=int, default=0, choices=[0, 1],
@@ -151,11 +157,12 @@ def edit_config(args, depth: int, refine: bool, retain: bool, src_bias) -> EditC
         refine_quantile=args.refine_quantile, refine_thresh=args.refine_thresh,
         refine_bound=args.refine_bound,
         refine_observe_start=args.refine_observe_start, refine_apply_start=args.refine_apply_start,
-        refine_prior=args.refine_prior, refine_ca_mode=args.refine_ca_mode,
+        refine_prior=args.refine_prior, refine_obj_scale=args.refine_obj_scale, refine_ca_mode=args.refine_ca_mode,
         refine_ca_select=args.refine_ca_pairs, loose_region=args.loose_region,
         retain_object=retain, retain_mode=args.retain_mode, retain_start_scale=args.retain_start_scale,
         retain_start_layer=int(round(args.retain_start_layer_frac * depth)),
-        retain_src_min_scale=args.retain_src_min_scale,
+        retain_src_min_scale=args.retain_src_min_scale, retain_src_logit=args.retain_src_logit,
+        retain_src_rope=bool(args.retain_src_rope),
         retain_bg_kv=bool(args.retain_bg_kv),
         prompt_mask=bool(args.prompt_mask), prompt_mask_start=args.prompt_mask_start,
         vacate_bg_kv=bool(args.vacate_bg_kv),
@@ -330,6 +337,8 @@ def main():
 
                     save_png(prefix + '_edited.png', out['edited'])
                     save_png(prefix + '_mask_pred.png', mask_png(out['mask']))
+                    if out.get('obj') is not None:                       # target (new-object) map, last refined scale
+                        save_png(prefix + '_mask_obj.png', mask_png(out['obj']))
                     if not osp.exists(osp.join(rec_dir, 'recon.png')):
                         save_png(osp.join(rec_dir, 'recon.png'), out['recon'])
                     save_png(prefix + '_grid.png', hstack([

@@ -110,6 +110,8 @@ python3 "${SCRIPT:-tools/run_cpam_edit.py}" \
     --retain_start_scale "${RETAIN_START_SCALE:-${D_RETAIN_START_SCALE}}" \
     --retain_start_layer_frac "${RETAIN_START_LAYER_FRAC:-0.45}" \
     --retain_src_min_scale "${RETAIN_SRC_MIN_SCALE:-${D_RETAIN_SRC_MIN_SCALE}}" \
+    --retain_src_logit "${RETAIN_SRC_LOGIT:-0}" \
+    --retain_src_rope "${RETAIN_SRC_ROPE:-1}" \
     --retain_bg_kv "${RETAIN_BG_KV:-0}" \
     --prompt_mask "${PROMPT_MASK:-0}" \
     --prompt_mask_start "${PROMPT_MASK_START:-0}" \
@@ -134,6 +136,7 @@ python3 "${SCRIPT:-tools/run_cpam_edit.py}" \
     --refine_observe_start "${REFINE_OBSERVE_START:--1}" \
     --refine_apply_start "${REFINE_APPLY_START:--1}" \
     --refine_prior "${REFINE_PRIOR:-0}" \
+    --refine_obj_scale "${REFINE_OBJ_SCALE:--1}" \
     --refine_ca_mode "${REFINE_CA_MODE:-sum}" \
     --refine_ca_tokens "${REFINE_CA_TOKENS:-object}" \
     --refine_ca_select "${REFINE_CA_SELECT:-}" \

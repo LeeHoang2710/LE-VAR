@@ -93,6 +93,9 @@ class EditConfig:
     # Prior: R starts from blur(M_0) (blur radius = refine_prior * sqrt(area(M_0))) instead of the first map, so weak
     # cues leave M at M_0. 0 = no prior (old behaviour: R starts at the first observed map).
     refine_prior: float = 0.0
+    # Target (new-object) map masks.obj is taken only from refined scales >= this (-1 = apply_start: every refined
+    # scale). It drives vacate / retain queries / prompt_mask from the NEXT scale on; M (union) still drives the blend.
+    refine_obj_scale: int = -1
     # Cross-attention cue C:
     #   'sum'   (old) softmax mass on the object tokens, mean over heads: measures HOW MUCH a position reads them
     #   'token' each (head, token) map min-max normalised over positions, then mean: WHERE each token lands
@@ -110,6 +113,12 @@ class EditConfig:
     retain_start_scale: int = 8
     retain_start_layer: int = 14
     retain_src_min_scale: int = 8       # attend only to source object keys of scales >= this (0 = all scales)
+    # soft retain: added to the attention logits of the SOURCE keys (own keys unchanged), i.e. each source key's
+    # softmax weight is multiplied by exp(retain_src_logit) (1.39 = x4). 0 = plain concatenation (old behaviour)
+    retain_src_logit: float = 0.0
+    # soft retain: False = the query-to-SOURCE-key logits use the keys/queries WITHOUT 2D RoPE (content matching, no
+    # pull towards the same position in the source); own keys keep RoPE. True = RoPE everywhere (old behaviour)
+    retain_src_rope: bool = True
     # while retain is active, queries outside the current mask M attend to the source BACKGROUND K/V only
     # (independent of route: the prompt stays on every token)
     retain_bg_kv: bool = False
@@ -387,13 +396,36 @@ def _masked_source_attn(q, k, v, q_idx, key_mask, scale):
     return slow_attn(query=qs, key=ks, value=vs, scale=scale, attn_mask=None, dropout_p=0)
 
 
-def _soft_source_attn(q, k, v, q_idx, key_mask, scale):
-    """Rows E and U: queries q_idx attend to their OWN K/V (every cached scale) plus the source row's K/V in key_mask."""
+def _soft_source_attn(q, k, v, q_idx, key_mask, scale, src_logit: float = 0.0):
+    """Rows E and U: queries q_idx attend to their OWN K/V (every cached scale) plus the source row's K/V in key_mask.
+    src_logit is added to the attention logits of the source keys (0 = plain concatenation)."""
     qs = q[EDIT_ROWS][:, :, q_idx]                         # [2, H, n, c]
     n_e = qs.shape[0]
     ks = torch.cat((k[EDIT_ROWS], k[ROW_S:ROW_S + 1][:, :, key_mask].expand(n_e, -1, -1, -1)), dim=2)
     vs = torch.cat((v[EDIT_ROWS], v[ROW_S:ROW_S + 1][:, :, key_mask].expand(n_e, -1, -1, -1)), dim=2)
-    return slow_attn(query=qs, key=ks, value=vs, scale=scale, attn_mask=None, dropout_p=0)
+    bias = None
+    if src_logit != 0.0:
+        n_own, n_src = k.shape[2], ks.shape[2] - k.shape[2]
+        bias = torch.cat((torch.zeros(n_own, device=qs.device, dtype=qs.dtype),
+                          torch.full((n_src,), src_logit, device=qs.device, dtype=qs.dtype))).view(1, -1)  # [1, own+src]
+    return slow_attn(query=qs, key=ks, value=vs, scale=scale, attn_mask=bias, dropout_p=0)
+
+
+def _soft_source_attn_norope(q, k, v, q_raw, k_src_raw, q_idx, key_mask, scale, src_logit: float = 0.0):
+    """As _soft_source_attn, but the logits to the SOURCE keys use un-rotated q / k (no RoPE): one SDPA call on
+    [q_rot, q_raw] against [k_own_rot, 0] and [0, k_src_raw] gives q_rot.k_own_rot and q_raw.k_src_raw, one softmax."""
+    qs = torch.cat((q[EDIT_ROWS][:, :, q_idx], q_raw[EDIT_ROWS][:, :, q_idx].to(q.dtype)), dim=-1)   # [2, H, n, 2c]
+    n_e = qs.shape[0]
+    k_own = k[EDIT_ROWS]
+    k_src = k_src_raw[:, :, key_mask].to(k.dtype).expand(n_e, -1, -1, -1)                      # [2, H, m, c]
+    ks = torch.cat((torch.cat((k_own, torch.zeros_like(k_own)), dim=-1),
+                    torch.cat((torch.zeros_like(k_src), k_src), dim=-1)), dim=2)               # [2, H, own+m, 2c]
+    vs = torch.cat((v[EDIT_ROWS], v[ROW_S:ROW_S + 1][:, :, key_mask].expand(n_e, -1, -1, -1)), dim=2)
+    bias = None
+    if src_logit != 0.0:
+        bias = torch.cat((torch.zeros(k_own.shape[2], device=qs.device, dtype=qs.dtype),
+                          torch.full((k_src.shape[2],), src_logit, device=qs.device, dtype=qs.dtype))).view(1, -1)
+    return slow_attn(query=qs, key=ks, value=vs, scale=scale, attn_mask=bias, dropout_p=0)
 
 
 def edited_self_attention(sa, x: torch.Tensor, ctx: EditContext, layer_idx: int) -> torch.Tensor:
@@ -409,12 +441,18 @@ def edited_self_attention(sa, x: torch.Tensor, ctx: EditContext, layer_idx: int)
         v = v.contiguous()
     else:
         q, k, v = q.contiguous(), k.contiguous(), v.contiguous()
+    no_rope = (not ctx.cfg.retain_src_rope) and ctx.cfg.retain_object and B > ROW_S
+    q_raw = q if no_rope else None                          # un-rotated queries / source keys (retain without RoPE)
+    k_src_raw = k[ROW_S:ROW_S + 1] if no_rope else None
     q, k = apply_rotary_emb(q, k, ctx.scale_schedule, ctx.rope2d_freqs_grid, sa.pad_to_multiplier, sa.rope2d_normalized_by_hw, ctx.si)
 
     # KV cache over scales (one cache per row; row S's cache is the source K/V)
     if sa.cached_k is None:
         sa.cached_k, sa.cached_v = k, v
+        sa.cached_k_src_raw = k_src_raw
     else:
+        if no_rope:
+            k_src_raw = sa.cached_k_src_raw = torch.cat((sa.cached_k_src_raw, k_src_raw), dim=2)
         k = sa.cached_k = torch.cat((sa.cached_k, k), dim=2)
         v = sa.cached_v = torch.cat((sa.cached_v, v), dim=2)
 
@@ -424,8 +462,14 @@ def edited_self_attention(sa, x: torch.Tensor, ctx: EditContext, layer_idx: int)
     if ctx.cfg.route and m.q_bg_idx.numel():                # CPAM: background queries -> source background K/V
         oup[EDIT_ROWS, :, m.q_bg_idx] = _masked_source_attn(q, k, v, m.q_bg_idx, m.key_bg, sa.scale).to(oup.dtype)
     if m.q_fg_idx.numel() and ctx.retain_active(layer_idx):  # retain: foreground queries -> source object K/V
-        attn = _soft_source_attn if ctx.cfg.retain_mode == 'soft' else _masked_source_attn
-        oup[EDIT_ROWS, :, m.q_fg_idx] = attn(q, k, v, m.q_fg_idx, m.key_obj, sa.scale).to(oup.dtype)
+        if ctx.cfg.retain_mode == 'soft' and no_rope:
+            r = _soft_source_attn_norope(q, k, v, q_raw, k_src_raw, m.q_fg_idx, m.key_obj, sa.scale,
+                                         ctx.cfg.retain_src_logit)
+        elif ctx.cfg.retain_mode == 'soft':
+            r = _soft_source_attn(q, k, v, m.q_fg_idx, m.key_obj, sa.scale, ctx.cfg.retain_src_logit)
+        else:
+            r = _masked_source_attn(q, k, v, m.q_fg_idx, m.key_obj, sa.scale)
+        oup[EDIT_ROWS, :, m.q_fg_idx] = r.to(oup.dtype)
     if ctx.cfg.vacate_bg_kv and m.q_vac_idx.numel():       # vacated: fill from the source background
         vattn = _soft_source_attn if ctx.cfg.vacate_mode == 'soft' else _masked_source_attn
         oup[EDIT_ROWS, :, m.q_vac_idx] = vattn(q, k, v, m.q_vac_idx, m.key_bg, sa.scale).to(oup.dtype)
@@ -657,8 +701,9 @@ def cpam_edit(
     # loose region: blended with instead of M up to apply_start; rebuilt with M right after M is refined there
     loose = False
     if win and cfg.loose_region != 'none':
-        assert cfg.blend_bg and cfg.blend_start_scale == 0 and cfg.keep_scales == 0, \
-            'loose_region needs blend_bg=1, blend_start_scale=0, keep_scales=0'
+        # keep_scales > 0 is fine: scales < keep_scales are the source everywhere, the loose blend starts after them
+        assert cfg.blend_bg and cfg.blend_start_scale == 0 and cfg.keep_scales <= cfg.observe_start, \
+            'loose_region needs blend_bg=1, blend_start_scale=0, keep_scales <= refine_observe_start'
         assert cfg.loose_region in ('bound', 'bbox'), cfg.loose_region
         region = bound.float()
         if cfg.loose_region == 'bbox':
@@ -782,7 +827,7 @@ def cpam_edit(
                             thr = _otsu(vals) if vals.numel() else 1.0
                         grow = ((R_pix > thr) & bound).float()
                         masks.base = torch.maximum(masks.base, grow)
-                        if grow.sum() > 0:
+                        if grow.sum() > 0 and si >= cfg.refine_obj_scale:
                             masks.obj = grow
                 log_refine['scales'].append(si)
                 log_refine['C'].append(_to_np(C_cue))
@@ -812,11 +857,15 @@ def cpam_edit(
 
     return dict(edited=_decode(summed_e), recon=_decode(summed_s),
                 mask=_to_np(masks.base), mask0=_to_np(masks.base0),
+                obj=None if masks.obj is None else _to_np(masks.obj),        # new-object (target) map, refine only
                 blend=log_blend, refine=log_refine)
 
 
 _HEAD_STOP = {'with', 'in', 'on', 'of', 'to', 'next', 'over', 'from', 'for', 'at', 'behind', 'facing', 'and', 'under',
               'holding', 'wearing', 'near', 'by', 'hits', 'sawed'}      # last two: verbs in CPAM object prompts
+# function words dropped by find_object_token_ids(mode='content')
+_CONTENT_STOP = {'a', 'an', 'the', 'of', 'with', 'in', 'on', 'to', 'at', 'and', 'for', 'by', 'from', 'its', 'their',
+                 'his', 'her', 'photo', 'image', 'picture'}
 
 
 def head_word(object_prompt: str) -> str:
@@ -863,6 +912,19 @@ def find_object_token_ids(tokenizer, target_text: str, object_prompt: Optional[s
                 s = _find_sub(tgt, sub, a, b)
                 if s >= 0:
                     return list(range(s, s + len(sub)))
+    if span and mode == 'content':                          # object tokens without articles / prepositions / punct.
+        pieces = tokenizer.convert_ids_to_tokens([tgt[i] for i in span])
+        words, keep = [], []                                # group sentencepiece pieces into words ('▁' starts one)
+        for i, p in zip(span, pieces):
+            if p.startswith('▁') or not words:
+                words.append([i, p.lstrip('▁')])
+            else:
+                words[-1].extend([i, p])
+        for w in words:
+            ids, text = w[0::2], ''.join(w[1::2]).lower().strip('.,!?')
+            if text and text not in _CONTENT_STOP:
+                keep += ids
+        return keep if keep else span
     if span:
         return span
     lower = tokenizer(object_prompt.lower(), add_special_tokens=False).input_ids
