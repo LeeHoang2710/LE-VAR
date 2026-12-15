@@ -1,0 +1,238 @@
+# edit1 experiment: keep 3 scales, AREdit-style mask on scales 4–6, refine to the final scale
+
+Branch `edit1` forks `origin/edit` and adds an experiment on top of the coarse-to-fine editor
+(`infinity/models/cpam_editor.py`).
+
+## Settings
+
+Scale indices in this code are **zero-based**:
+
+```
+s0=1x1, s1=2x2, s2=4x4, s3=6x6, s4=8x8, s5=12x12, s6=16x16, s7=20x20, s8=24x24, ... s12=64x64
+```
+
+One-based scales used in the discussion: scale 4 = `s3` (6×6), scale 5 = `s4` (8×8),
+scale 6 = `s5` (12×12).
+
+The run script is [`scripts/edit1_aredit.sh`](../scripts/edit1_aredit.sh). It sets:
+
+| Setting | Value | Meaning |
+|---|---|---|
+| `KEEP_SCALES` | 3 | copy source residuals for `s0-s2` (1×1, 2×2, 4×4) |
+| `AREDIT_MASK` | 1 | use AREdit source-vs-target bit-probability drop as the mask cue |
+| `AREDIT_START_SCALE` | 3 | first AREdit mask scale: `s3` = 6×6 (one-based scale 4) |
+| `AREDIT_END_SCALE` | 5 | last AREdit mask scale: `s5` = 12×12 (one-based scale 6), inclusive |
+| `AREDIT_BIT_THRESH` | 0.2 | `tau` in `p_src(source_bit) - p_tgt(source_bit) > tau` |
+| `AREDIT_INIT_COVERAGE` | 0.35 | at the first AREdit apply (`s3`), the mask must cover at least 35% of the growth bound |
+| `AREDIT_REASSEMBLY` | 0 | optional literal AREdit bit reassembly (keep source bit when `drop <= tau`); off by default |
+| `REFINE_OBSERVE_START` | 3 | observe maps from `s3` (no refinement on copied source scales) |
+| `REFINE_APPLY_START` | 3 | update the target mask from `s3` |
+| `REFINE_END_SCALE` | 13 | keep refining through the final scale `s12` (64×64) |
+| `LOOSE_REGION` | bound | coarse freedom inside the dilated M0 bound until `s3` mask is formed |
+| `RETAIN_MODE` / `RETAIN_START_SCALE` / `RETAIN_SRC_MIN_SCALE` | soft / 5 / 0 | r20-style soft source-object retain from `s5` |
+
+## What changes in code
+
+### 1. AREdit drop mask (`aredit_bit_drop`)
+
+Rows E, U, and S are available (`n_rows = 3` whenever `aredit_mask` is on, because
+`EditConfig.needs_source_row` includes it; row S is the exact source stream, teacher-forced with the source
+bits under the null prompt).
+
+At each scale in `[aredit_start_scale, aredit_end_scale]`, before CFG and temperature:
+
+```
+p_tgt = softmax(logits_E) at the source bit label
+p_src = softmax(logits_S) at the source bit label
+drop  = p_src - p_tgt
+editable_bit = drop > AREDIT_BIT_THRESH
+```
+
+`aredit_token_score` is the fraction of editable bits per token, reshaped to the scale grid.
+The implementation is the helper `aredit_bit_drop` in `cpam_editor.py`; the raw target logits are kept
+before CFG/temperature (`raw_logits_e`) so the mask uses raw model probabilities like AREdit.
+
+### 2. Mask update in scales 4–6 (zero-based `s3-s5`)
+
+Inside the existing refinement block:
+
+- `use_aredit_cue` is true only on `s3..s5`; there `E_cue = _qnorm(aredit_token_score)`, replacing the
+  CA+D cue for those scales.
+- Outside the AREdit window (`s6..s12`) the existing token cross-attention (`REFINE_CA_MODE=token`,
+  content words, blocks 8–23) + prompt-contrast cue continues to refine the mask to the final scale.
+- `R` is still accumulated with `REFINE_BETA=0.5` and thresholded inside the dilated `M0` bound
+  (growth-only).
+
+### 3. Significant target mask at scale 4 (`s3`)
+
+At the first applied AREdit scale (`si == max(REFINE_APPLY_START, AREDIT_START_SCALE)`):
+
+```python
+q = torch.quantile(vals, 1.0 - AREDIT_INIT_COVERAGE)
+thr = min(otsu_thr, q)
+```
+
+so the new mask covers at least `AREDIT_INIT_COVERAGE` (default 0.35) of the growth bound, rather than
+letting Otsu produce a tiny mask. `masks.obj` is set to that grown target mask.
+
+Immediately after the mask update at `s3`, the running sum is rebuilt:
+
+```
+summed_e = M * summed_e + (1 - M) * summed_s
+```
+
+and the next scale input is recomputed from the rebuilt sum. This prevents old-pose coarse residuals from
+previous scales (`s0-s2` source keep + loose coarse draft) from propagating to later scales when the new
+target mask has just formed. The same rebuild also closes the loose phase.
+
+### 4. Optional literal bit reassembly
+
+`AREDIT_REASSEMBLY=1` applies AREdit's token reassembly before patchify:
+
+```
+idx = where(drop <= tau, source_bits, sampled_target_bits)
+```
+
+It is off by default because keeping source bits where the target prompt does not object can preserve
+old-pose bits in the vacated `M0 \ target` region (the phantom problem). Test it as an ablation.
+
+## Setup from scratch (GPU server)
+
+All commands below are run on the GPU instance. Requires CUDA, Python 3.10+, and the
+CPAM/IMBA dataset (which is git-ignored, so it must be copied separately).
+
+### 1. Clone the code and checkout `edit1`
+
+```bash
+git clone -b edit1 https://github.com/LeeHoang2710/LE-VAR.git
+cd LE-VAR
+# or, from an existing clone:
+# git fetch origin edit1 && git switch -c edit1 --track origin/edit1
+```
+
+### 2. Copy the CPAM dataset (not in git)
+
+The editor expects `data/CPAM/datasets/final_dataset_IMBA/data.json` (with `images/` and `masks/`).
+From your local machine:
+
+```bash
+rsync -avz -e "ssh -p <PORT>" \
+  /path/to/final_dataset_IMBA/ \
+  root@<HOST>:/workspace/LE-VAR/data/CPAM/datasets/final_dataset_IMBA/
+```
+
+Or on the same machine / an existing checkout:
+
+```bash
+mkdir -p data/CPAM/datasets
+cp -a /path/to/final_dataset_IMBA data/CPAM/datasets/
+```
+
+If the dataset lives elsewhere, set `DATA_ROOT=/abs/path/to/final_dataset_IMBA` when running.
+
+### 3. Install Python packages and download weights
+
+One-shot setup (packages + Infinity-2B weights + VAE + flan-t5-xl + CLIP/DINOv2/CLIPSeg + checks):
+
+```bash
+# optional on the vast.ai image: it already activates /venv/main; otherwise create/activate a venv
+# python3 -m venv /venv/main && source /venv/main/bin/activate
+bash scripts/setup.sh
+```
+
+What `scripts/setup.sh` runs (shown here explicitly if you want step-by-step):
+
+```bash
+# packages
+python3 -m pip install -U pip
+# only if the environment has no CUDA-enabled torch:
+python3 -m pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu124
+python3 -m pip install transformers huggingface_hub hf_transfer sentencepiece protobuf \
+  timm==0.9.6 einops opencv-python-headless easydict typed-argument-parser omegaconf \
+  pyyaml pandas pillow pytz matplotlib
+# flash-attn is optional: setup.sh installs a matching prebuilt wheel if available,
+# otherwise the editor uses the PyTorch SDPA fallback.
+
+# weights (Infinity-2B transformer + VAE d32 + flan-t5-xl into weights/)
+export HF_HUB_ENABLE_HF_TRANSFER=1
+bash scripts/download_weights.sh 2b weights
+
+# evaluation models (CLIP-L/14, DINOv2-base, CLIPSeg) into the HF cache
+python3 - <<'PY2'
+from huggingface_hub import snapshot_download
+for repo in ('openai/clip-vit-large-patch14', 'facebook/dinov2-base', 'CIDAS/clipseg-rd64-refined'):
+    snapshot_download(repo_id=repo, allow_patterns=['*.json', '*.txt', '*.safetensors', '*.model'])
+PY2
+
+# checks: imports, GPU, weights, dataset
+bash scripts/setup.sh
+```
+
+If setup was run before the dataset was copied, re-run only the check:
+
+```bash
+STEPS=check bash scripts/setup.sh
+```
+
+`scripts/env.sh` activates `$VENV` (default `/venv/main`) when present; set `VENV=none`
+to keep the currently active Python. `HF_HOME` defaults to `/workspace/.hf_home` on servers
+with `/workspace`.
+
+### 4. Run the edit1 AREdit-mask experiment
+
+Default experiment: `KEEP_SCALES=3`, AREdit cue on zero-based `s3-s5` (one-based scales 4–6,
+6×6/8×8/12×12), significant target mask at `s3` (`AREDIT_INIT_COVERAGE=0.35`), mask refinement
+continues through the final scale (`REFINE_END_SCALE=13`), soft retain from `s5`, blocks ≥ 14.
+
+```bash
+# one image (all prompts for dog2_standing): sitting, jumping, breakdancing, laying down, yawning
+NAMES=dog2_standing VARIANTS=refine OUT_DIR=outputs/edit1_aredit \
+  bash scripts/edit1_aredit.sh
+
+# quick run on first 5 records
+LIMIT=5 VARIANTS=refine OUT_DIR=outputs/edit1_quick \
+  bash scripts/edit1_aredit.sh
+
+# all records
+VARIANTS=refine OUT_DIR=outputs/edit1_aredit_all \
+  bash scripts/edit1_aredit.sh
+
+# ablations / overrides
+AREDIT_INIT_COVERAGE=0.5 bash scripts/edit1_aredit.sh
+AREDIT_REASSEMBLY=1 bash scripts/edit1_aredit.sh
+AREDIT_END_SCALE=12 bash scripts/edit1_aredit.sh   # keep the AREdit cue through the final scale
+REFINE_END_SCALE=8 bash scripts/edit1_aredit.sh    # stop mask refinement earlier
+```
+
+The experiment script is just an env wrapper around `scripts/edit_cpam.sh`. Any of its variables
+can also be passed directly:
+
+```bash
+KEEP_SCALES=3 AREDIT_MASK=1 AREDIT_START_SCALE=3 AREDIT_END_SCALE=5 \
+REFINE_OBSERVE_START=3 REFINE_APPLY_START=3 REFINE_END_SCALE=13 \
+LOOSE_REGION=bound VARIANTS=refine OUT_DIR=outputs/edit1_aredit \
+bash scripts/edit_cpam.sh
+```
+
+Outputs per record under `<OUT_DIR>/<idx>_<img_name>/`:
+
+- `source.png`, `recon.png`, `mask_input.png`
+- `refine_edited.png` — edited result
+- `refine_mask_pred.png` — final edit mask `M` (`M0` ∪ grown target mask)
+- `refine_mask_obj.png` — target/new-object map `masks.obj`
+- `refine_grid.png`, `refine_maps.png`, `refine_maps.npz` — visual/array diagnostics (E cue, R, threshold, M)
+- `<OUT_DIR>/results.jsonl`, `<OUT_DIR>/args.json`
+
+### 5. Score and inspect
+
+```bash
+# CLIP-T gain, DINOv2 identity, background error -> CSV
+python3 -I tools/score_edits.py --out outputs/edit1_aredit/scores.csv outputs/edit1_aredit
+
+# side-by-side montage (source | edited per run)
+python3 -I tools/montage_runs.py --variant refine \
+  --out outputs/edit1_aredit/montage.png outputs/edit1_aredit
+```
+
+`LIMIT=5` runs are enough to sanity-check that `scale 4` (`s3`, 6×6) produces a substantial target
+mask before running the full dataset. On an A100 40 GB one run uses roughly 35 GB; run one at a time.

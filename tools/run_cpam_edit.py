@@ -99,6 +99,19 @@ def build_parser():
                         help='JSON from tools/ca_probe.py with {"pairs": [[block, head], ...]} (empty = block range)')
     parser.add_argument('--loose_region', type=str, default='none', choices=['none', 'bound', 'bbox'],
                         help='refine: blend with a loose region up to refine_apply_start, then rebuild with M')
+    # AREdit-style adaptive mask (edit1 experiment)
+    parser.add_argument('--aredit_mask', type=int, default=0, choices=[0, 1],
+                        help='ARedit cue: p_src(source_bit)-p_tgt(source_bit) > tau drives the mask in the AREdit window')
+    parser.add_argument('--aredit_start_scale', type=int, default=3,
+                        help='first zero-based AREdit scale (3 = 6x6, one-based scale 4)')
+    parser.add_argument('--aredit_end_scale', type=int, default=5,
+                        help='last zero-based AREdit scale, inclusive (5 = 12x12, one-based scale 6)')
+    parser.add_argument('--aredit_bit_thresh', type=float, default=0.2,
+                        help='tau on p_src(source_bit) - p_tgt(source_bit)')
+    parser.add_argument('--aredit_init_coverage', type=float, default=0.35,
+                        help='first AREdit apply: select at least this fraction of the growth bound')
+    parser.add_argument('--aredit_reassembly', type=int, default=0, choices=[0, 1],
+                        help='also reassemble bits like AREdit: keep source bit when drop <= tau')
     # S: retain
     parser.add_argument('--retain_mode', type=str, default='soft', choices=['soft', 'hard'])
     parser.add_argument('--retain_start_scale', type=int, default=8)
@@ -159,6 +172,12 @@ def edit_config(args, depth: int, refine: bool, retain: bool, src_bias) -> EditC
         refine_observe_start=args.refine_observe_start, refine_apply_start=args.refine_apply_start,
         refine_prior=args.refine_prior, refine_obj_scale=args.refine_obj_scale, refine_ca_mode=args.refine_ca_mode,
         refine_ca_select=args.refine_ca_pairs, loose_region=args.loose_region,
+        aredit_mask=bool(args.aredit_mask) and refine,
+        aredit_start_scale=args.aredit_start_scale,
+        aredit_end_scale=args.aredit_end_scale,
+        aredit_bit_thresh=args.aredit_bit_thresh,
+        aredit_init_coverage=args.aredit_init_coverage,
+        aredit_reassembly=bool(args.aredit_reassembly),
         retain_object=retain, retain_mode=args.retain_mode, retain_start_scale=args.retain_start_scale,
         retain_start_layer=int(round(args.retain_start_layer_frac * depth)),
         retain_src_min_scale=args.retain_src_min_scale, retain_src_logit=args.retain_src_logit,

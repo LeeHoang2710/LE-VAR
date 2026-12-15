@@ -107,6 +107,21 @@ class EditConfig:
     # next scale's input) is rebuilt as M * edit + (1 - M) * source. 'none' | 'bound' (Dil(M_0)) | 'bbox' (its box)
     loose_region: str = 'none'
 
+    # ---- AREdit-style adaptive mask (edit1 experiment):
+    # For each bit, compare the source row's probability of the source bit with row E's target-prompt
+    # probability: drop = p_src(source_bit) - p_tgt(source_bit). Bits with drop > aredit_bit_thresh are
+    # editable (AREdit's M_k = [p_src(R_k) - p_tgt(R_k) > tau]). The per-token fraction of editable bits
+    # drives mask refinement during [aredit_start_scale, aredit_end_scale], inclusive (zero-based; 3..5
+    # are the 4th..6th scales: 6x6, 8x8, 12x12). At the first applied AREdit scale the mask is forced to
+    # select at least aredit_init_coverage of the growth bound, so the new target mask exists immediately
+    # at the 4th scale and is rebuilt into the running sum before the next scale.
+    aredit_mask: bool = False
+    aredit_start_scale: int = 3         # zero-based; 3 = 6x6, one-based scale 4
+    aredit_end_scale: int = 5           # zero-based inclusive; 5 = 12x12, one-based scale 6
+    aredit_bit_thresh: float = 0.2      # tau in p_src(source_bit) - p_tgt(source_bit) > tau
+    aredit_init_coverage: float = 0.35  # min fraction of the refine bound at the first AREdit apply
+    aredit_reassembly: bool = False     # optional literal AREdit bit reassembly: keep the source bit if drop <= tau
+
     # ---- S: identity (self-attention to the source object), for records with retain_object
     retain_object: bool = False
     retain_mode: str = 'soft'           # 'soft': own K/V + source object K/V; 'hard' (CPAM): source object K/V only
@@ -142,7 +157,8 @@ class EditConfig:
 
     @property
     def needs_source_row(self) -> bool:
-        return self.route or self.retain_object or self.vacate_bg_kv      # vacate reads the source background K/V
+        # vacate reads the source background K/V; AREdit reads the source stream's bit probabilities
+        return self.route or self.retain_object or self.vacate_bg_kv or self.aredit_mask
 
     @property
     def observe_start(self) -> int:
@@ -560,18 +576,42 @@ def edited_block(blk, x: torch.Tensor, ctx: EditContext, layer_idx: int) -> torc
 
 
 def edited_logits(model, h_edit: torch.Tensor, ctx: EditContext) -> torch.Tensor:
-    """get_logits for rows E and U; row E's head AdaLN uses cond_tgt (route: cond_null on background tokens)."""
+    """get_logits for the rows in h_edit (E/U[, S]); row E's head AdaLN mixes cond_tgt by fg, others use null."""
     head_nm = model.head_nm
     assert isinstance(head_nm, AdaLNBeforeHead), 'editor expects head_aln=True (Infinity default)'
     fg = ctx.prompt_fg()
+    n_rows = h_edit.shape[0]
     with torch.autocast('cuda', enabled=False):
-        ss = head_nm.ada_lin(ctx.cond[:2].float()).view(-1, 1, 2, head_nm.C)    # [2, 1, 2, C]
+        ss = head_nm.ada_lin(ctx.cond[:n_rows].float()).view(-1, 1, 2, head_nm.C)    # [R, 1, 2, C]
         scale, shift = ss.unbind(2)
         scale_e = scale[1:2] + fg * (scale[0:1] - scale[1:2])
         shift_e = shift[1:2] + fg * (shift[0:1] - shift[1:2])
         hn = head_nm.ln_wo_grad(h_edit.float())
-        out = torch.cat((hn[:1] * (scale_e + 1) + shift_e, hn[1:2] * (scale[1:2] + 1) + shift[1:2]), dim=0)
+        out = torch.cat((hn[:1] * (scale_e + 1) + shift_e,
+                         hn[1:] * (scale[1:n_rows] + 1) + shift[1:n_rows]), dim=0)
         return model.head(out)
+
+
+def aredit_bit_drop(logits_e: torch.Tensor, logits_s: torch.Tensor,
+                    source_bits: torch.Tensor, thresh: float):
+    """AREdit adaptive bit mask from source-vs-target bit probabilities.
+
+    logits_e/logits_s: raw [1, L, V] bit logits before CFG and temperature (target row E; source row S
+    teacher-forced with the source bits under the null prompt). source_bits: [L, d'] source bit labels.
+    drop = p_src(R_k) - p_tgt(R_k); bit_mask = drop > thresh. Returns (bit_mask [L,d'], token_score [L],
+    drop [L,d']), where token_score is the fraction of editable bits per token.
+    """
+    L, n_bits = source_bits.shape
+    if logits_e.numel() != L * n_bits * 2 or logits_s.numel() != L * n_bits * 2:
+        raise ValueError('ARedit logits and source bits are misaligned')
+    pe = logits_e.reshape(L, n_bits, 2).softmax(-1)
+    ps = logits_s.reshape(L, n_bits, 2).softmax(-1)
+    idx = source_bits.unsqueeze(-1)
+    p_tgt = pe.gather(-1, idx).squeeze(-1)
+    p_src = ps.gather(-1, idx).squeeze(-1)
+    drop = p_src - p_tgt
+    bit_mask = drop > thresh
+    return bit_mask, bit_mask.float().mean(-1), drop
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -650,6 +690,13 @@ def cpam_edit(
     """
     device = mask_hw.device
     n = len(scale_schedule)
+    if cfg.aredit_mask:
+        if not 0 <= cfg.aredit_start_scale <= cfg.aredit_end_scale < n:
+            raise ValueError('ARedit scales must satisfy 0 <= start <= end < number of scales')
+        if not 0 <= cfg.aredit_init_coverage <= 1:
+            raise ValueError('aredit_init_coverage must be in [0, 1]')
+        if not cfg.refine:
+            raise ValueError('aredit_mask requires refine=True')
     up_mode = vae.quantizer.z_interplote_up
     if model.apply_spatial_patchify:
         vae_scale_schedule = [(pt, 2 * ph, 2 * pw) for pt, ph, pw in scale_schedule]
@@ -684,7 +731,7 @@ def cpam_edit(
 
     # ---- refinement state
     # observed scales [observe_start, refine_end); M is updated from the maps of scales >= apply_start
-    win = [i for i in range(cfg.observe_start, min(cfg.refine_end_scale, n - 1))] if cfg.refine else []
+    win = [i for i in range(cfg.observe_start, min(cfg.refine_end_scale, n))] if cfg.refine else []
     betas = dict(zip(win, _window_betas(cfg.refine_beta, len(win))))
     bound = None
     if win:
@@ -746,8 +793,19 @@ def cpam_edit(
                     layer_idx += 1
 
             # ---- P: CFG merge on logits (Infinity's add_cfg_on_logits), rows E and U only
-            logits_eu = edited_logits(model, last_stage[EDIT_ROWS], ctx).float()          # [2, L, V]
+            aredit_window = (cfg.aredit_mask
+                             and cfg.aredit_start_scale <= si <= cfg.aredit_end_scale)
+            if aredit_window:
+                # Also evaluate row S (source bits, null prompt) so the AREdit drop can compare the source
+                # and target bit probabilities at this scale.
+                logits_all = edited_logits(model, last_stage, ctx).float()                # [3, L, V]
+                logits_eu = logits_all[EDIT_ROWS]
+                logits_src = logits_all[ROW_S:ROW_S + 1]
+            else:
+                logits_eu = edited_logits(model, last_stage[EDIT_ROWS], ctx).float()      # [2, L, V]
+                logits_src = None
             L = logits_eu.shape[1]
+            raw_logits_e = logits_eu[ROW_E:ROW_E + 1] if logits_src is not None else None
             D_cue = None
             if si in betas:                       # R: prompt-contrast cue, before temperature
                 p = logits_eu.view(2, L, -1, 2).softmax(-1)[..., 1]                       # [2, L, d']
@@ -758,11 +816,20 @@ def cpam_edit(
 
             _, vh, vw = vae_scale_schedule[si]
             bits_src = src_bits[si].to(device=device).reshape(1, 1, vh, vw, -1)
+            lam = src_bias[si]
+            b_tok = (_src_token_bits(model, bits_src)
+                     if (logits_src is not None or lam > 0) else None)                   # [L, d']
+
+            # ---- AREdit: adaptive mask from source-vs-target bit probability drop
+            aredit_bit_mask = None
+            aredit_score = None
+            if logits_src is not None:
+                aredit_bit_mask, aredit_token_score, _ = aredit_bit_drop(
+                    raw_logits_e, logits_src, b_tok, cfg.aredit_bit_thresh)
+                aredit_score = aredit_token_score.view(pn[1], pn[2])
 
             # ---- L: soft source bias on object tokens
-            lam = src_bias[si]
             if lam > 0:
-                b_tok = _src_token_bits(model, bits_src)                                  # [L, d']
                 fgw = masks.q_fg_bool.view(L, 1, 1).float()
                 logits = (logits.view(L, -1, 2) + lam * fgw * F.one_hot(b_tok, 2).float()).view(1, L, -1)
 
@@ -770,6 +837,11 @@ def cpam_edit(
             idx = sample_with_top_k_top_p_also_inplace_modifying_logits_(
                 logits.reshape(1, -1, 2), rng=rng, top_k=cfg.top_k, top_p=cfg.top_p, num_samples=1)[:, :, 0]
             idx = idx.reshape(1, pn[1], pn[2], -1)                                      # [1, h, w, d']
+            if cfg.aredit_reassembly and aredit_bit_mask is not None:
+                # Literal AREdit reassembly: bits the target prompt does not disfavour keep the source value.
+                keep_source = ~aredit_bit_mask.view(1, pn[1], pn[2], -1)
+                src_tok = b_tok.view(1, pn[1], pn[2], -1).to(idx.dtype)
+                idx = torch.where(keep_source, src_tok, idx)
             if model.apply_spatial_patchify:
                 idx = F.pixel_shuffle(idx.permute(0, 3, 1, 2), 2).permute(0, 2, 3, 1)  # [1, 2h, 2w, d]
             bits_edit = idx.unsqueeze(1)                                                # [1, 1, h', w', d]
@@ -808,11 +880,16 @@ def cpam_edit(
                     Dm = D_cue.view(h, w_)
                     if ctx.ca_map_cnt > 0:
                         C_cue = (ctx.ca_map_sum / ctx.ca_map_cnt).view(h, w_)
-                        alpha = cfg.refine_alpha
-                    else:                                  # no cross-attention block observed: D alone
-                        C_cue, alpha = torch.zeros_like(Dm), 0.0
-                    E_cue = alpha * _qnorm(C_cue, cfg.refine_quantile) + \
-                        (1 - alpha) * _qnorm(Dm, cfg.refine_quantile)
+                    else:                                  # no cross-attention block observed
+                        C_cue = torch.zeros_like(Dm)
+                    use_aredit_cue = (aredit_window and aredit_score is not None)
+                    if use_aredit_cue:
+                        # AREdit mask cue: fraction of editable bits per token (p_src - p_tgt > tau)
+                        E_cue = _qnorm(aredit_score, cfg.refine_quantile)
+                    else:
+                        alpha = cfg.refine_alpha if ctx.ca_map_cnt > 0 else 0.0
+                        E_cue = alpha * _qnorm(C_cue, cfg.refine_quantile) + \
+                            (1 - alpha) * _qnorm(Dm, cfg.refine_quantile)
                     E_f = F.interpolate(E_cue[None, None], size=(fh, fw), mode='bilinear', align_corners=False)[0, 0]
                     beta = betas[si]
                     R = E_f if R is None else (1 - beta) * R + beta * E_f
@@ -825,6 +902,12 @@ def cpam_edit(
                             thr = float(cfg.refine_thresh)
                         else:
                             thr = _otsu(vals) if vals.numel() else 1.0
+                        if (use_aredit_cue and cfg.aredit_init_coverage > 0
+                                and si == max(cfg.apply_start, cfg.aredit_start_scale) and vals.numel()):
+                            # Force a substantial target mask at the first AREdit scale (scale 4 at 6x6):
+                            # select at least aredit_init_coverage of the growth bound.
+                            q = float(torch.quantile(vals.float(), 1.0 - cfg.aredit_init_coverage))
+                            thr = min(thr, q)
                         grow = ((R_pix > thr) & bound).float()
                         masks.base = torch.maximum(masks.base, grow)
                         if grow.sum() > 0 and si >= cfg.refine_obj_scale:
@@ -837,10 +920,14 @@ def cpam_edit(
                 log_refine['M'].append(_to_np(MaskPyramid.frac(masks.base, fh, fw)))
                 log_refine['thresh'].append(thr)
 
-            # ---- loose region ends: M was refined at this scale -> rebuild F' = M e + (1 - M) s and the next input
-            if loose and si == cfg.apply_start:
-                loose = False
-                masks.region = None
+            # ---- loose region ends, or the first AREdit mask is formed: rebuild F' = M e + (1 - M) s and the
+            # next input, so a significant target mask at scale 4 immediately controls all later scales.
+            aredit_rebuild = (cfg.aredit_mask and si in betas
+                              and si == max(cfg.apply_start, cfg.aredit_start_scale))
+            if (loose and si == cfg.apply_start) or aredit_rebuild:
+                if loose:
+                    loose = False
+                    masks.region = None
                 with torch.autocast('cuda', enabled=False):
                     m_h = masks.blend_mask(si).to(summed_e.dtype).view(1, 1, 1, fh, fw)
                 summed_e = m_h * summed_e + (1 - m_h) * summed_s

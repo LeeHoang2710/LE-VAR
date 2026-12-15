@@ -32,6 +32,12 @@
 #   REFINE_CA_SELECT=<json>      (block, head) pairs picked by tools/ca_probe.py
 #   LOOSE_REGION=bbox|bound      blend with a loose region up to REFINE_APPLY_START, then rebuild with M
 #   PROMPT_MASK_START=8          PROMPT_MASK only from this scale (full target prompt while the mask is refined)
+#   AREDIT_MASK=1                edit1: AREdit cue p_src(source_bit)-p_tgt(source_bit) > AREDIT_BIT_THRESH for mask
+#   AREDIT_START_SCALE=3         first zero-based AREdit scale (3 = 6x6, one-based scale 4)
+#   AREDIT_END_SCALE=5           last zero-based AREdit scale inclusive (5 = 12x12, one-based scale 6)
+#   AREDIT_BIT_THRESH=0.2        AREdit probability-drop threshold
+#   AREDIT_INIT_COVERAGE=0.35    at the first AREdit apply, select at least this fraction of the growth bound
+#   AREDIT_REASSEMBLY=1          optional literal AREdit bit reassembly (keep source bit when drop <= tau)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/env.sh                      # server python, PYTHONPATH, HF_HOME; require_env
@@ -141,4 +147,10 @@ python3 "${SCRIPT:-tools/run_cpam_edit.py}" \
     --refine_ca_tokens "${REFINE_CA_TOKENS:-object}" \
     --refine_ca_select "${REFINE_CA_SELECT:-}" \
     --loose_region "${LOOSE_REGION:-none}" \
+    --aredit_mask "${AREDIT_MASK:-0}" \
+    --aredit_start_scale "${AREDIT_START_SCALE:-3}" \
+    --aredit_end_scale "${AREDIT_END_SCALE:-5}" \
+    --aredit_bit_thresh "${AREDIT_BIT_THRESH:-0.2}" \
+    --aredit_init_coverage "${AREDIT_INIT_COVERAGE:-0.35}" \
+    --aredit_reassembly "${AREDIT_REASSEMBLY:-0}" \
     "$@"
