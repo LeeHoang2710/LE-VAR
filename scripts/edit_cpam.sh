@@ -155,5 +155,5 @@ python3 "${SCRIPT:-tools/run_cpam_edit.py}" \
     --aredit_end_scale "${AREDIT_END_SCALE:-5}" \
     --aredit_bit_thresh "${AREDIT_BIT_THRESH:-0.2}" \
     --aredit_init_coverage "${AREDIT_INIT_COVERAGE:-0.35}" \
-    --aredit_reassembly "${AREDIT_REASSEMBLY:-0}" \
+    --aredit_reassembly "${AREDIT_REASSEMBLY:-1}" \
     "$@"

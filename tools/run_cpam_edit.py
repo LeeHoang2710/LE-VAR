@@ -199,10 +199,10 @@ def build_parser():
                         help='last zero-based AREdit scale, inclusive (5 = 12x12, one-based scale 6)')
     parser.add_argument('--aredit_bit_thresh', type=float, default=0.2,
                         help='tau on p_src(source_bit) - p_tgt(source_bit)')
-    parser.add_argument('--aredit_init_coverage', type=float, default=0.35,
-                        help='first AREdit apply: select at least this fraction of the growth bound')
-    parser.add_argument('--aredit_reassembly', type=int, default=0, choices=[0, 1],
-                        help='also reassemble bits like AREdit: keep source bit when drop <= tau')
+    parser.add_argument('--aredit_init_coverage', type=float, default=0.0,
+                        help='deprecated: coverage floor removed (must stay 0 in edit1)')
+    parser.add_argument('--aredit_reassembly', type=int, default=1, choices=[0, 1],
+                        help='ARedit bit reassembly gated to target mask T: keep source bit when drop <= tau')
     # S: retain
     parser.add_argument('--retain_mode', type=str, default='soft', choices=['soft', 'hard'])
     parser.add_argument('--retain_start_scale', type=int, default=8)

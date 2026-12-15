@@ -19,15 +19,16 @@ The run script is [`scripts/edit1_aredit.sh`](../scripts/edit1_aredit.sh). It se
 | Setting | Value | Meaning |
 |---|---|---|
 | `KEEP_SCALES` | 3 | copy source residuals for `s0-s2` (1×1, 2×2, 4×4) |
-| `AREDIT_MASK` | 1 | use AREdit source-vs-target bit-probability drop as the mask cue |
-| `AREDIT_START_SCALE` | 3 | first AREdit mask scale: `s3` = 6×6 (one-based scale 4) |
-| `AREDIT_END_SCALE` | 5 | last AREdit mask scale: `s5` = 12×12 (one-based scale 6), inclusive |
+| `AREDIT_MASK` | 1 | enable AREdit per-bit source-vs-target probability-drop mask |
+| `AREDIT_START_SCALE` | 3 | first AREdit bit-mask scale: `s3` = 6×6 (one-based scale 4) |
+| `AREDIT_END_SCALE` | 5 | last AREdit bit-mask scale: `s5` = 12×12 (one-based scale 6), inclusive |
 | `AREDIT_BIT_THRESH` | 0.2 | `tau` in `p_src(source_bit) - p_tgt(source_bit) > tau` |
-| `AREDIT_INIT_COVERAGE` | 0.35 | at the first AREdit apply (`s3`), the mask must cover at least 35% of the growth bound |
-| `AREDIT_REASSEMBLY` | 0 | optional literal AREdit bit reassembly (keep source bit when `drop <= tau`); off by default |
-| `REFINE_OBSERVE_START` | 3 | observe maps from `s3` (no refinement on copied source scales) |
-| `REFINE_APPLY_START` | 3 | update the target mask from `s3` |
-| `REFINE_END_SCALE` | 13 | keep refining through the final scale `s12` (64×64) |
+| `AREDIT_INIT_COVERAGE` | 0 | disabled (coverage-floor forcing was removed; it over-expanded the spatial mask) |
+| `AREDIT_REASSEMBLY` | 1 | literal AREdit bit reassembly gated to the target mask `T` (keep source bit when `drop <= tau`) |
+| `REFINE_OBSERVE_START` | 3 | observe CA/D maps from `s3` (no refinement on copied source scales) |
+| `REFINE_APPLY_START` | 3 | update the spatial target mask `T` from `s3` |
+| `REFINE_END_SCALE` | 13 | keep refining `T` through the final scale `s12` (64×64) |
+| `REFINE_BOUND` | 0.2 | dilation of `M0` used as the spatial growth bound (`2 * 0.2 * sqrt(area)`) |
 | `LOOSE_REGION` | bound | coarse freedom inside the dilated M0 bound until `s3` mask is formed |
 | `RETAIN_MODE` / `RETAIN_START_SCALE` / `RETAIN_SRC_MIN_SCALE` | soft / 5 / 0 | r20-style soft source-object retain from `s5` |
 
@@ -52,49 +53,54 @@ editable_bit = drop > AREDIT_BIT_THRESH
 The implementation is the helper `aredit_bit_drop` in `cpam_editor.py`; the raw target logits are kept
 before CFG/temperature (`raw_logits_e`) so the mask uses raw model probabilities like AREdit.
 
-### 2. Mask update in scales 4–6 (zero-based `s3-s5`)
+### 2. Spatial target mask (CA/D, r20-style)
 
-Inside the existing refinement block:
+The spatial edit region is **not** derived from the AREdit bit mask (that mapping was the cause of the
+over-wide masks in the first run). Instead:
 
-- `use_aredit_cue` is true only on `s3..s5`; there `E_cue = _qnorm(aredit_token_score)`, replacing the
-  CA+D cue for those scales.
-- Outside the AREdit window (`s6..s12`) the existing token cross-attention (`REFINE_CA_MODE=token`,
-  content words, blocks 8–23) + prompt-contrast cue continues to refine the mask to the final scale.
-- `R` is still accumulated with `REFINE_BETA=0.5` and thresholded inside the dilated `M0` bound
-  (growth-only).
+- `E_cue = alpha * CA_token_map + (1-alpha) * prompt_contrast_D` (with `REFINE_ALPHA=1`,
+  `REFINE_CA_MODE=token`, `REFINE_CA_TOKENS=content`, blocks 8–23, all heads), accumulated in `R`
+  with `REFINE_BETA=0.5`, thresholded by Otsu inside the dilated `M0` bound (`REFINE_BOUND=0.2`).
+- `T = masks.obj = (R > thr) & bound` is **recomputed** at every applied scale (not kept as an
+  ever-growing union). The edit/blend mask is `M = M0 U T`, so areas outside both the old silhouette
+  and the current target are restored to the exact source.
+- The target `T` is now also what retain/prompt queries use (`MaskPyramid.prepare`: `q_fg = T` when
+  `T` exists), instead of the whole historical mask. The vacated old-pose region is `M0 \ T`.
+- Refinement is executed **before sampling/blending** at each scale, so `T` formed at `s3` is used
+  immediately for reassembly and blending. After every mask update the previous running sum is rebuilt:
+  ```
+  summed_e = M * summed_e + (1 - M) * summed_s
+  ```
+  so earlier edits outside the current `M` are replaced by the exact source sum.
 
-### 3. Significant target mask at scale 4 (`s3`)
+### 3. AREdit drop mask (`aredit_bit_drop`) and bit reassembly
 
-At the first applied AREdit scale (`si == max(REFINE_APPLY_START, AREDIT_START_SCALE)`):
-
-```python
-q = torch.quantile(vals, 1.0 - AREDIT_INIT_COVERAGE)
-thr = min(otsu_thr, q)
-```
-
-so the new mask covers at least `AREDIT_INIT_COVERAGE` (default 0.35) of the growth bound, rather than
-letting Otsu produce a tiny mask. `masks.obj` is set to that grown target mask.
-
-Immediately after the mask update at `s3`, the running sum is rebuilt:
-
-```
-summed_e = M * summed_e + (1 - M) * summed_s
-```
-
-and the next scale input is recomputed from the rebuilt sum. This prevents old-pose coarse residuals from
-previous scales (`s0-s2` source keep + loose coarse draft) from propagating to later scales when the new
-target mask has just formed. The same rebuild also closes the loose phase.
-
-### 4. Optional literal bit reassembly
-
-`AREDIT_REASSEMBLY=1` applies AREdit's token reassembly before patchify:
+Rows E, U, and S are available (`n_rows = 3` when `aredit_mask` is on). At each scale in
+`[aredit_start_scale, aredit_end_scale]` (zero-based `s3-s5` = one-based scales 4–6, 6×6/8×8/12×12),
+before CFG and temperature:
 
 ```
-idx = where(drop <= tau, source_bits, sampled_target_bits)
+p_tgt = softmax(logits_E) at the source bit label
+p_src = softmax(logits_S) at the source bit label
+drop  = p_src - p_tgt
+editable_bit = drop > AREDIT_BIT_THRESH
 ```
 
-It is off by default because keeping source bits where the target prompt does not object can preserve
-old-pose bits in the vacated `M0 \ target` region (the phantom problem). Test it as an ablation.
+`AREDIT_REASSEMBLY=1` then reassembles the sampled bits **only inside the current target mask T**:
+
+```
+keep_source = (drop <= tau) & token_in(T)
+idx = where(keep_source, source_bits, sampled_target_bits)
+```
+
+- Inside `T`: bits the target prompt does not disfavour keep the source value (identity/coat/face);
+  bits the prompt strongly disfavours flip to the target sample (pose/action).
+- Outside `T`: no source-bit reuse, so vacated old-pose cells cannot preserve the old pose bits.
+- `AREDIT_INIT_COVERAGE` is disabled by default; forcing a fixed fraction of the dilated bound was
+  removed because it produced 35–68% image masks and locked them in.
+
+After `s5` (scale 6) the AREdit bit mask window ends; spatial `T` refinement continues with CA/D to
+the final scale (`REFINE_END_SCALE=13`) and soft source-object retain continues from `s5` in blocks ≥ 14.
 
 ## Setup from scratch (GPU server)
 
@@ -186,8 +192,9 @@ with `/workspace`.
 ### 4. Run the edit1 AREdit-mask experiment
 
 Default experiment: `KEEP_SCALES=3`, AREdit cue on zero-based `s3-s5` (one-based scales 4–6,
-6×6/8×8/12×12), significant target mask at `s3` (`AREDIT_INIT_COVERAGE=0.35`), mask refinement
-continues through the final scale (`REFINE_END_SCALE=13`), soft retain from `s5`, blocks ≥ 14.
+6×6/8×8/12×12), spatial target mask `T` from CA/D refinement (no coverage floor; `REFINE_BOUND=0.2`),
+ARedit bit reassembly gated to `T` on `s3-s5`, mask refinement continues through the final scale
+(`REFINE_END_SCALE=13`), soft retain from `s5`, blocks ≥ 14.
 
 **Default sample selection:** `scripts/edit1_aredit.sh` now runs **5 sample cases with
 `retain_object=true` and `object=foreground` using a 2 dog + 2 cat + 1 other mix**. It filters first
@@ -235,8 +242,8 @@ START=1 LIMIT=3 VARIANTS=refine OUT_DIR=outputs/edit1_slice \
   bash scripts/edit1_aredit.sh
 
 # ablations / overrides
-AREDIT_INIT_COVERAGE=0.5 bash scripts/edit1_aredit.sh
-AREDIT_REASSEMBLY=1 bash scripts/edit1_aredit.sh
+AREDIT_REASSEMBLY=0 bash scripts/edit1_aredit.sh      # disable AREdit bit reassembly (ablation)
+REFINE_BOUND=0.3 bash scripts/edit1_aredit.sh         # allow more spatial mask growth
 AREDIT_END_SCALE=12 bash scripts/edit1_aredit.sh   # keep the AREdit cue through the final scale
 REFINE_END_SCALE=8 bash scripts/edit1_aredit.sh    # stop mask refinement earlier
 ```
@@ -258,8 +265,8 @@ The experiment script is just an env wrapper around `scripts/edit_cpam.sh`. Any 
 can also be passed directly:
 
 ```bash
-KEEP_SCALES=3 AREDIT_MASK=1 AREDIT_START_SCALE=3 AREDIT_END_SCALE=5 \
-REFINE_OBSERVE_START=3 REFINE_APPLY_START=3 REFINE_END_SCALE=13 \
+KEEP_SCALES=3 AREDIT_MASK=1 AREDIT_START_SCALE=3 AREDIT_END_SCALE=5 AREDIT_REASSEMBLY=1 \
+REFINE_OBSERVE_START=3 REFINE_APPLY_START=3 REFINE_END_SCALE=13 REFINE_BOUND=0.2 \
 LOOSE_REGION=bound VARIANTS=refine OUT_DIR=outputs/edit1_aredit \
 bash scripts/edit_cpam.sh
 ```

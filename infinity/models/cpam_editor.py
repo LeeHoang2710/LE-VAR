@@ -111,16 +111,16 @@ class EditConfig:
     # For each bit, compare the source row's probability of the source bit with row E's target-prompt
     # probability: drop = p_src(source_bit) - p_tgt(source_bit). Bits with drop > aredit_bit_thresh are
     # editable (AREdit's M_k = [p_src(R_k) - p_tgt(R_k) > tau]). The per-token fraction of editable bits
-    # drives mask refinement during [aredit_start_scale, aredit_end_scale], inclusive (zero-based; 3..5
-    # are the 4th..6th scales: 6x6, 8x8, 12x12). At the first applied AREdit scale the mask is forced to
-    # select at least aredit_init_coverage of the growth bound, so the new target mask exists immediately
-    # at the 4th scale and is rebuilt into the running sum before the next scale.
+    # drives bit reassembly during [aredit_start_scale, aredit_end_scale], inclusive (zero-based; 3..5 are
+    # the 4th..6th scales: 6x6, 8x8, 12x12), inside the current target mask T. The spatial target mask is
+    # updated from CA/D refinement before sampling/blending at each observed scale; M = M0 U T and the
+    # running sum is rebuilt with M after each update.
     aredit_mask: bool = False
     aredit_start_scale: int = 3         # zero-based; 3 = 6x6, one-based scale 4
     aredit_end_scale: int = 5           # zero-based inclusive; 5 = 12x12, one-based scale 6
     aredit_bit_thresh: float = 0.2      # tau in p_src(source_bit) - p_tgt(source_bit) > tau
-    aredit_init_coverage: float = 0.35  # min fraction of the refine bound at the first AREdit apply
-    aredit_reassembly: bool = False     # optional literal AREdit bit reassembly: keep the source bit if drop <= tau
+    aredit_init_coverage: float = 0.0   # deprecated; >0 is ignored (forcing bound coverage over-expanded the mask)
+    aredit_reassembly: bool = False     # keep source bit if drop <= tau, gated to the target mask T (edit1 enables it)
 
     # ---- S: identity (self-attention to the source object), for records with retain_object
     retain_object: bool = False
@@ -261,8 +261,9 @@ def _qnorm(x: torch.Tensor, q: float) -> torch.Tensor:
 class MaskPyramid:
     """
     base0: M_0 on the pixel grid (H x W, float {0,1}): where the object is in the source; fixed.
-    base:  M, the current mask (M_0 grown by refinement); edit queries, routing and the blend.
-    Per-scale query masks come from M; source key masks (concatenated over cached scales) come from M_0.
+    base:  current edit/blend mask = M_0 U obj (old-pose region M_0 plus current target mask T).
+    obj:   current target/new-object map T from refinement (replaced each refined scale, not accumulated).
+    Per-scale retain target queries come from T when it exists; source key masks come from M_0.
     """
 
     def __init__(self, mask_hw: torch.Tensor, scale_schedule, vae_scale_schedule, cfg: EditConfig):
@@ -291,14 +292,18 @@ class MaskPyramid:
         _, h, w = self.scale_schedule[si]
         q_frac = self.frac(self.base, h, w).flatten()
         k_frac = self.frac(self.base0, h, w).flatten()
-        q_fg = q_frac > self.cfg.q_fg_thresh
+        q_all = q_frac > self.cfg.q_fg_thresh
         if self.obj is not None:
             o_frac = self.frac(self.obj, h, w).flatten()
-            vac = q_fg & (o_frac < self.cfg.vacate_thresh)
+            vac = q_all & (o_frac < self.cfg.vacate_thresh)
             self.q_w = o_frac.view(1, -1, 1)
+            # Retain/source-preservation queries are the NEW target support only, never the whole
+            # old silhouette or an over-grown historical mask.
+            q_fg = o_frac > self.cfg.q_fg_thresh
         else:
-            vac = torch.zeros_like(q_fg)
+            vac = torch.zeros_like(q_all)
             self.q_w = q_frac.view(1, -1, 1)
+            q_fg = q_all
         self.q_vac_idx = vac.nonzero(as_tuple=True)[0] if self.cfg.vacate_bg_kv else vac.nonzero(as_tuple=True)[0][:0]
         if self.cfg.vacate_bg_kv:
             q_fg = q_fg & ~vac                                # vacated tokens are not retained
@@ -820,13 +825,70 @@ def cpam_edit(
             b_tok = (_src_token_bits(model, bits_src)
                      if (logits_src is not None or lam > 0) else None)                   # [L, d']
 
-            # ---- AREdit: adaptive mask from source-vs-target bit probability drop
+            # ---- AREdit: per-bit adaptive mask from source-vs-target bit probability drop
             aredit_bit_mask = None
             aredit_score = None
             if logits_src is not None:
                 aredit_bit_mask, aredit_token_score, _ = aredit_bit_drop(
                     raw_logits_e, logits_src, b_tok, cfg.aredit_bit_thresh)
                 aredit_score = aredit_token_score.view(pn[1], pn[2])
+
+            # ---- R: refine the target mask BEFORE sampling/blending at this scale.
+            # The target mask T = masks.obj is recomputed from CA/D inside the bounded region; the edit/blend
+            # mask is M_0 U T (not a growth-only historical union, so earlier coarse over-growth can be removed).
+            mask_updated = False
+            if si in betas:
+                with torch.autocast('cuda', enabled=False):
+                    _, h, w_ = pn
+                    Dm = D_cue.view(h, w_)
+                    if ctx.ca_map_cnt > 0:
+                        C_cue = (ctx.ca_map_sum / ctx.ca_map_cnt).view(h, w_)
+                        alpha = cfg.refine_alpha
+                    else:                                  # no cross-attention block observed: D alone
+                        C_cue, alpha = torch.zeros_like(Dm), 0.0
+                    E_cue = alpha * _qnorm(C_cue, cfg.refine_quantile) + \
+                        (1 - alpha) * _qnorm(Dm, cfg.refine_quantile)
+                    E_f = F.interpolate(E_cue[None, None], size=(fh, fw), mode='bilinear', align_corners=False)[0, 0]
+                    beta = betas[si]
+                    R = E_f if R is None else (1 - beta) * R + beta * E_f
+                    thr = float('nan')
+                    if si >= cfg.apply_start:                  # observe-only scales leave M unchanged
+                        R_pix = F.interpolate(R[None, None], size=masks.base.shape, mode='bilinear',
+                                              align_corners=False)[0, 0]
+                        vals = R_pix[bound]
+                        if cfg.refine_thresh >= 0:
+                            thr = float(cfg.refine_thresh)
+                        else:
+                            thr = _otsu(vals) if vals.numel() else 1.0
+                        grow = ((R_pix > thr) & bound).float()
+                        if grow.sum() > 0 and si >= cfg.refine_obj_scale:
+                            masks.obj = grow
+                        if masks.obj is not None:
+                            # Current edit mask: old-pose region M_0 (needed to clear it) + current target T.
+                            masks.base = torch.maximum(masks.base0, masks.obj)
+                        else:
+                            masks.base = torch.maximum(masks.base0, grow)
+                        mask_updated = True
+                log_refine['scales'].append(si)
+                log_refine['C'].append(_to_np(C_cue))
+                log_refine['D'].append(_to_np(Dm))
+                log_refine['E'].append(_to_np(E_cue))
+                log_refine['R'].append(_to_np(R))
+                log_refine['M'].append(_to_np(MaskPyramid.frac(masks.base, fh, fw)))
+                log_refine['thresh'].append(thr)
+
+            # Close the loose phase when the mask is first applied, before blending this scale's residual.
+            if mask_updated and loose and si == cfg.apply_start:
+                loose = False
+                masks.region = None
+
+            # Rebuild previous running sums with the updated mask: residuals outside the current edit mask
+            # are replaced by the exact source sum (stops earlier over-growth/old-mask edits propagating).
+            if (mask_updated and cfg.blend_bg and summed_e is not None
+                    and si >= max(cfg.keep_scales, cfg.blend_start_scale)):
+                with torch.autocast('cuda', enabled=False):
+                    m_h = masks.blend_mask(si).to(summed_e.dtype).view(1, 1, 1, fh, fw)
+                summed_e = m_h * summed_e + (1 - m_h) * summed_s
 
             # ---- L: soft source bias on object tokens
             if lam > 0:
@@ -838,10 +900,13 @@ def cpam_edit(
                 logits.reshape(1, -1, 2), rng=rng, top_k=cfg.top_k, top_p=cfg.top_p, num_samples=1)[:, :, 0]
             idx = idx.reshape(1, pn[1], pn[2], -1)                                      # [1, h, w, d']
             if cfg.aredit_reassembly and aredit_bit_mask is not None:
-                # Literal AREdit reassembly: bits the target prompt does not disfavour keep the source value.
-                keep_source = ~aredit_bit_mask.view(1, pn[1], pn[2], -1)
+                # Literal AREdit reassembly, gated to the NEW target mask T: keep the source bit where the
+                # target prompt does not disfavour it; do not preserve source bits in vacated old-pose cells.
+                gate = masks.obj if masks.obj is not None else masks.base
+                gate_tok = MaskPyramid.frac(gate, pn[1], pn[2]).flatten() > cfg.q_fg_thresh
+                keep_source = (~aredit_bit_mask) & gate_tok.unsqueeze(-1)
                 src_tok = b_tok.view(1, pn[1], pn[2], -1).to(idx.dtype)
-                idx = torch.where(keep_source, src_tok, idx)
+                idx = torch.where(keep_source.view(1, pn[1], pn[2], -1), src_tok, idx)
             if model.apply_spatial_patchify:
                 idx = F.pixel_shuffle(idx.permute(0, 3, 1, 2), 2).permute(0, 2, 3, 1)  # [1, 2h, 2w, d]
             bits_edit = idx.unsqueeze(1)                                                # [1, 1, h', w', d]
@@ -872,67 +937,6 @@ def cpam_edit(
             summed_s = up_s if summed_s is None else summed_s + up_s
             if si != n - 1:
                 last_stage = _next_stage(model, summed_e, summed_s, vae_scale_schedule[si + 1], up_mode, n_rows)
-
-            # ---- R: refine M for the next scales (growth-only, bounded by Dil(M_0))
-            if si in betas:
-                with torch.autocast('cuda', enabled=False):
-                    _, h, w_ = pn
-                    Dm = D_cue.view(h, w_)
-                    if ctx.ca_map_cnt > 0:
-                        C_cue = (ctx.ca_map_sum / ctx.ca_map_cnt).view(h, w_)
-                    else:                                  # no cross-attention block observed
-                        C_cue = torch.zeros_like(Dm)
-                    use_aredit_cue = (aredit_window and aredit_score is not None)
-                    if use_aredit_cue:
-                        # AREdit mask cue: fraction of editable bits per token (p_src - p_tgt > tau)
-                        E_cue = _qnorm(aredit_score, cfg.refine_quantile)
-                    else:
-                        alpha = cfg.refine_alpha if ctx.ca_map_cnt > 0 else 0.0
-                        E_cue = alpha * _qnorm(C_cue, cfg.refine_quantile) + \
-                            (1 - alpha) * _qnorm(Dm, cfg.refine_quantile)
-                    E_f = F.interpolate(E_cue[None, None], size=(fh, fw), mode='bilinear', align_corners=False)[0, 0]
-                    beta = betas[si]
-                    R = E_f if R is None else (1 - beta) * R + beta * E_f
-                    thr = float('nan')
-                    if si >= cfg.apply_start:                  # observe-only scales leave M unchanged
-                        R_pix = F.interpolate(R[None, None], size=masks.base.shape, mode='bilinear',
-                                              align_corners=False)[0, 0]
-                        vals = R_pix[bound]
-                        if cfg.refine_thresh >= 0:
-                            thr = float(cfg.refine_thresh)
-                        else:
-                            thr = _otsu(vals) if vals.numel() else 1.0
-                        if (use_aredit_cue and cfg.aredit_init_coverage > 0
-                                and si == max(cfg.apply_start, cfg.aredit_start_scale) and vals.numel()):
-                            # Force a substantial target mask at the first AREdit scale (scale 4 at 6x6):
-                            # select at least aredit_init_coverage of the growth bound.
-                            q = float(torch.quantile(vals.float(), 1.0 - cfg.aredit_init_coverage))
-                            thr = min(thr, q)
-                        grow = ((R_pix > thr) & bound).float()
-                        masks.base = torch.maximum(masks.base, grow)
-                        if grow.sum() > 0 and si >= cfg.refine_obj_scale:
-                            masks.obj = grow
-                log_refine['scales'].append(si)
-                log_refine['C'].append(_to_np(C_cue))
-                log_refine['D'].append(_to_np(Dm))
-                log_refine['E'].append(_to_np(E_cue))
-                log_refine['R'].append(_to_np(R))
-                log_refine['M'].append(_to_np(MaskPyramid.frac(masks.base, fh, fw)))
-                log_refine['thresh'].append(thr)
-
-            # ---- loose region ends, or the first AREdit mask is formed: rebuild F' = M e + (1 - M) s and the
-            # next input, so a significant target mask at scale 4 immediately controls all later scales.
-            aredit_rebuild = (cfg.aredit_mask and si in betas
-                              and si == max(cfg.apply_start, cfg.aredit_start_scale))
-            if (loose and si == cfg.apply_start) or aredit_rebuild:
-                if loose:
-                    loose = False
-                    masks.region = None
-                with torch.autocast('cuda', enabled=False):
-                    m_h = masks.blend_mask(si).to(summed_e.dtype).view(1, 1, 1, fh, fw)
-                summed_e = m_h * summed_e + (1 - m_h) * summed_s
-                if si != n - 1:
-                    last_stage = _next_stage(model, summed_e, summed_s, vae_scale_schedule[si + 1], up_mode, n_rows)
     finally:
         for b in model.unregistered_blocks:
             b.sa.kv_caching(False)

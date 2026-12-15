@@ -39,16 +39,17 @@ export AREDIT_MASK="${AREDIT_MASK:-1}"
 export AREDIT_START_SCALE="${AREDIT_START_SCALE:-3}"
 export AREDIT_END_SCALE="${AREDIT_END_SCALE:-5}"
 export AREDIT_BIT_THRESH="${AREDIT_BIT_THRESH:-0.2}"
-# Force a substantial new-target mask at the first AREdit apply (scale 4, 6x6).
-export AREDIT_INIT_COVERAGE="${AREDIT_INIT_COVERAGE:-0.35}"
-export AREDIT_REASSEMBLY="${AREDIT_REASSEMBLY:-0}"
+# Coverage floor is removed: forcing 35% of the dilated bound over-expanded the target mask.
+export AREDIT_INIT_COVERAGE="${AREDIT_INIT_COVERAGE:-0}"
+# AREdit reassembly preserves source bits where drop <= tau, gated to the current target mask T.
+export AREDIT_REASSEMBLY="${AREDIT_REASSEMBLY:-1}"
 
 # Observe and apply from s3; refine through the final scale (s12 = 64x64).
 export REFINE_OBSERVE_START="${REFINE_OBSERVE_START:-3}"
 export REFINE_APPLY_START="${REFINE_APPLY_START:-3}"
 export REFINE_END_SCALE="${REFINE_END_SCALE:-13}"
 export REFINE_PRIOR="${REFINE_PRIOR:-0}"
-export REFINE_BOUND="${REFINE_BOUND:-0.3}"
+export REFINE_BOUND="${REFINE_BOUND:-0.2}"
 export REFINE_BETA="${REFINE_BETA:-0.5}"
 export REFINE_ALPHA="${REFINE_ALPHA:-1}"
 export REFINE_CA_MODE="${REFINE_CA_MODE:-token}"
