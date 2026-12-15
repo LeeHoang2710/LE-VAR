@@ -108,6 +108,9 @@ python3 "${SCRIPT:-tools/run_cpam_edit.py}" \
     --start "${START:-0}" \
     --limit "${LIMIT:--1}" \
     --names "${NAMES:-}" \
+    --retain_filter "${RETAIN_FILTER:-}" \
+    --object_filter "${OBJECT_FILTER:-}" \
+    --sample_mix "${SAMPLE_MIX:-}" \
     --variants "${VARIANTS:-fixed,refine}" \
     --overwrite "${OVERWRITE:-0}" \
     --mask_dilate "${MASK_DILATE:-0.1}" \

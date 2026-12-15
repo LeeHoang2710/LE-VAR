@@ -184,17 +184,49 @@ Default experiment: `KEEP_SCALES=3`, AREdit cue on zero-based `s3-s5` (one-based
 6×6/8×8/12×12), significant target mask at `s3` (`AREDIT_INIT_COVERAGE=0.35`), mask refinement
 continues through the final scale (`REFINE_END_SCALE=13`), soft retain from `s5`, blocks ≥ 14.
 
+**Default sample selection:** `scripts/edit1_aredit.sh` now runs **5 sample cases with
+`retain_object=true` and `object=foreground` using a 2 dog + 2 cat + 1 other mix**. It filters first
+(`--retain_filter true --object_filter foreground`) and then applies
+`--sample_mix dog:2,cat:2,other:1`: each category prefers distinct source-image stems before
+repeating an image. In the current `data.json` this selects:
+
+| # | Category | Index | Image | Prompt |
+|---|---|---|---|---|
+| 1 | dog | 0 | `dog2_standing.png` | A photo of a sitting dog. |
+| 2 | dog | 19 | `dog_01.jpeg` | A photo of a sitting dog. |
+| 3 | cat | 17 | `cat_3.jpeg` | A photo of a cat yawning. |
+| 4 | cat | 40 | `new_cat_3.jpeg` | A photo of a sleeping cat. |
+| 5 | other | 8 | `bird.png` | A bird looking backwards. |
+
+`select_records()` applies filters before `start/limit`: `--names` → `--retain_filter` →
+`--object_filter` → `--sample_mix` → `--start` → `--limit`. Use `SAMPLE_MIX` / `LIMIT` / `NAMES` /
+`START` env vars (or the matching CLI flags) to change the selection.
+
 ```bash
-# one image (all prompts for dog2_standing): sitting, jumping, breakdancing, laying down, yawning
-NAMES=dog2_standing VARIANTS=refine OUT_DIR=outputs/edit1_aredit \
+# default: 5 retain_object=true foreground cases: 2 dog, 2 cat, 1 other
+VARIANTS=refine OUT_DIR=outputs/edit1_5cases \
   bash scripts/edit1_aredit.sh
 
-# quick run on first 5 records
-LIMIT=5 VARIANTS=refine OUT_DIR=outputs/edit1_quick \
+# another mix
+SAMPLE_MIX=dog:3,cat:1,other:1 bash scripts/edit1_aredit.sh
+
+# disable the mix and take the first 5 retain=true foreground records
+SAMPLE_MIX= LIMIT=5 bash scripts/edit1_aredit.sh
+
+# one image (all retain_object=true foreground prompts for that stem)
+NAMES=dog2_standing VARIANTS=refine OUT_DIR=outputs/edit1_dog \
   bash scripts/edit1_aredit.sh
 
-# all records
-VARIANTS=refine OUT_DIR=outputs/edit1_aredit_all \
+# all 42 retain_object=true foreground records
+LIMIT=-1 VARIANTS=refine OUT_DIR=outputs/edit1_all_retain_fg \
+  bash scripts/edit1_aredit.sh
+
+# all 104 records (disable both filters)
+LIMIT=-1 RETAIN_FILTER= OBJECT_FILTER= VARIANTS=refine OUT_DIR=outputs/edit1_all \
+  bash scripts/edit1_aredit.sh
+
+# start at the 2nd selected record and take 3
+START=1 LIMIT=3 VARIANTS=refine OUT_DIR=outputs/edit1_slice \
   bash scripts/edit1_aredit.sh
 
 # ablations / overrides
@@ -203,6 +235,19 @@ AREDIT_REASSEMBLY=1 bash scripts/edit1_aredit.sh
 AREDIT_END_SCALE=12 bash scripts/edit1_aredit.sh   # keep the AREdit cue through the final scale
 REFINE_END_SCALE=8 bash scripts/edit1_aredit.sh    # stop mask refinement earlier
 ```
+
+Direct runner form (useful for custom slices):
+
+```bash
+python3 tools/run_cpam_edit.py ... \
+  --retain_filter true --object_filter foreground \
+  --sample_mix dog:2,cat:2,other:1 --limit 5 \
+  --variants refine --out_dir outputs/edit1_5cases
+```
+
+Category is inferred from `object_prompt` + `target_text` by word match (`dog(s)` → dog,
+`cat(s)` → cat, everything else → other); duplicates of a category prefer distinct image stems
+first, then fall back to additional prompts from the same image.
 
 The experiment script is just an env wrapper around `scripts/edit_cpam.sh`. Any of its variables
 can also be passed directly:

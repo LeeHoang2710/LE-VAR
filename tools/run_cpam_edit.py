@@ -21,6 +21,7 @@ Example: scripts/edit_cpam.sh
 """
 import os
 import os.path as osp
+import re
 import sys
 import json
 import argparse
@@ -45,6 +46,90 @@ def _floats(s):
     return [float(x) for x in str(s).split(',') if x.strip() != '']
 
 
+def record_category(record):
+    """Coarse subject category for --sample_mix: dog, cat, or other."""
+    text = f"{record.get('object_prompt', '')} {record.get('target_text', '')}".lower()
+    if re.search(r'\bdogs?\b', text):
+        return 'dog'
+    if re.search(r'\bcats?\b', text):
+        return 'cat'
+    return 'other'
+
+
+def parse_sample_mix(spec):
+    """Parse 'dog:2,cat:2,other:1' into [('dog', 2), ('cat', 2), ('other', 1)]."""
+    if not spec:
+        return []
+    out = []
+    for part in spec.split(','):
+        part = part.strip()
+        if not part:
+            continue
+        if ':' not in part:
+            raise ValueError(f'sample_mix entry needs category:count, got {part!r}')
+        cat, count = part.split(':', 1)
+        cat, count = cat.strip().lower(), int(count)
+        if count < 0:
+            raise ValueError(f'sample_mix count must be nonnegative: {part!r}')
+        out.append((cat, count))
+    return out
+
+
+def select_records(records, *, names='', retain_filter='', object_filter='', sample_mix='',
+                   start=0, limit=-1):
+    """Select (index, record) pairs independently of data.json row order.
+
+    Filters are applied first (image stems, retain_object, object type), then start/limit count the
+    remaining records. Empty filters mean "any". With sample_mix (e.g. 'dog:2,cat:2,other:1'),
+    records are grouped by record_category and each group prefers distinct source-image stems before
+    repeating an image. Returns a list in sample_mix order (or data.json order without it).
+    """
+    selected = list(enumerate(records))
+    if names:
+        wanted = {x.strip() for x in names.split(',') if x.strip()}
+        selected = [(i, r) for i, r in selected if osp.splitext(r['img_name'])[0] in wanted]
+    if retain_filter:
+        if retain_filter not in ('true', 'false'):
+            raise ValueError(f'unknown retain_filter: {retain_filter}')
+        want_retain = retain_filter == 'true'
+        selected = [(i, r) for i, r in selected if bool(r.get('retain_object')) == want_retain]
+    if object_filter:
+        selected = [(i, r) for i, r in selected if r.get('object', 'foreground') == object_filter]
+    if sample_mix:
+        pool = selected
+        picked = []
+        used_indices = set()
+        used_stems = set()
+        for category, count in parse_sample_mix(sample_mix):
+            candidates = [(i, r) for i, r in pool if record_category(r) == category]
+            remaining = count
+            # First pass: distinct source-image stems (e.g. dog2_standing + dog_01).
+            for i, r in candidates:
+                if remaining <= 0:
+                    break
+                stem = osp.splitext(r['img_name'])[0]
+                if i not in used_indices and stem not in used_stems:
+                    picked.append((i, r))
+                    used_indices.add(i)
+                    used_stems.add(stem)
+                    remaining -= 1
+            # Fallback: additional prompts from already used images, in data.json order.
+            for i, r in candidates:
+                if remaining <= 0:
+                    break
+                if i not in used_indices:
+                    picked.append((i, r))
+                    used_indices.add(i)
+                    remaining -= 1
+            if remaining > 0:
+                raise ValueError(f'sample_mix: not enough {category!r} records (missing {remaining})')
+        selected = picked
+    if start:
+        selected = selected[start:]
+    if limit >= 0:
+        selected = selected[:limit]
+    return selected
+
 def build_parser():
     parser = argparse.ArgumentParser()
     add_common_arguments(parser)
@@ -52,9 +137,15 @@ def build_parser():
     parser.add_argument('--data_root', type=str, default='data/CPAM/datasets/final_dataset_IMBA')
     parser.add_argument('--data_file', type=str, default='data.json')
     parser.add_argument('--out_dir', type=str, default='outputs/cpam_edit')
-    parser.add_argument('--start', type=int, default=0, help='first record index')
-    parser.add_argument('--limit', type=int, default=-1, help='number of records (-1 = all)')
+    parser.add_argument('--start', type=int, default=0, help='first selected record after filters')
+    parser.add_argument('--limit', type=int, default=-1, help='number of selected records (-1 = all)')
     parser.add_argument('--names', type=str, default='', help='comma list of img_name stems to run (empty = all)')
+    parser.add_argument('--retain_filter', type=str, default='', choices=['', 'true', 'false'],
+                        help='select records by retain_object (empty = any)')
+    parser.add_argument('--object_filter', type=str, default='', choices=['', 'foreground', 'background', 'object'],
+                        help='select records by object type (empty = any)')
+    parser.add_argument('--sample_mix', type=str, default='',
+                        help="category mix after filters, e.g. 'dog:2,cat:2,other:1' (empty = disabled)")
     parser.add_argument('--variants', type=str, default='fixed,refine', help='comma list of fixed / refine')
     parser.add_argument('--overwrite', type=int, default=0, choices=[0, 1])
     # sampling
@@ -279,11 +370,10 @@ def main():
 
     with open(osp.join(args.data_root, args.data_file)) as f:
         records = json.load(f)
-    end = len(records) if args.limit < 0 else min(len(records), args.start + args.limit)
-    todo = list(enumerate(records))[args.start:end]
-    if args.names:
-        names = {x.strip() for x in args.names.split(',') if x.strip()}
-        todo = [(i, r) for i, r in todo if osp.splitext(r['img_name'])[0] in names]
+    # Select records first, then apply start/limit: --limit counts matching records, not rows of data.json.
+    todo = select_records(records, names=args.names, retain_filter=args.retain_filter,
+                          object_filter=args.object_filter, sample_mix=args.sample_mix,
+                          start=args.start, limit=args.limit)
     variants = [('refine' if v.strip() == 'expand' else v.strip()) for v in args.variants.split(',') if v.strip()]
     assert all(v in ('fixed', 'refine') for v in variants), variants
 
@@ -294,12 +384,15 @@ def main():
     retain_start_layer = int(round(args.retain_start_layer_frac * depth))
     refine_layers = (int(round(args.refine_layer_start_frac * depth)), int(round(args.refine_layer_end_frac * depth)))
     print(f'[edit] depth={depth} retain_start_layer={retain_start_layer} refine_layers={refine_layers} '
-          f'variants={variants} records={len(todo)}')
+          f'variants={variants} records={len(todo)} '
+          f'(retain_filter={args.retain_filter or "any"}, object_filter={args.object_filter or "any"}, '
+          f'sample_mix={args.sample_mix or "none"})')
+    print(f'[edit] selected indices: {[i for i, _ in todo]}', flush=True)
     with open(osp.join(args.out_dir, 'args.json'), 'w') as f:
         json.dump(vars(args), f, indent=2, default=str)
 
     log_path = osp.join(args.out_dir, 'results.jsonl')
-    for idx, rec in todo:
+    for todo_pos, (idx, rec) in enumerate(todo, 1):
         stem = osp.splitext(rec['img_name'])[0]
         mask_stem = rec.get('alter_mask') or stem
         kind = rec.get('object', 'foreground')
@@ -307,7 +400,7 @@ def main():
         prompt = rec['target_text']
         rec_dir = osp.join(args.out_dir, f'{idx:03d}_{stem}')
         os.makedirs(rec_dir, exist_ok=True)
-        print(f'[{idx + 1}/{len(records)}] {rec["img_name"]} | {kind} | retain={retain} | mask={mask_stem} | {prompt}')
+        print(f'[{todo_pos}/{len(todo)}] index={idx} {rec["img_name"]} | {kind} | retain={retain} | mask={mask_stem} | {prompt}')
 
         try:
             # ---- resolution: nearest Infinity aspect template

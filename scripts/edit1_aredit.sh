@@ -13,14 +13,26 @@
 #                             token-CA + prompt-contrast refinement continues through the remaining scales.
 #
 # Usage (from repo root on the GPU server):
-#   NAMES=dog2_standing VARIANTS=refine OUT_DIR=outputs/edit1_aredit bash scripts/edit1_aredit.sh
-#   LIMIT=5 VARIANTS=refine OUT_DIR=outputs/edit1_quick bash scripts/edit1_aredit.sh
+#   # default: 5 retain_object=true foreground records: 2 dog, 2 cat, 1 other
+#   VARIANTS=refine OUT_DIR=outputs/edit1_5cases bash scripts/edit1_aredit.sh
+#   # a named image / all retain=true foreground records:
+#   NAMES=dog2_standing VARIANTS=refine OUT_DIR=outputs/edit1_dog bash scripts/edit1_aredit.sh
+#   LIMIT=-1 VARIANTS=refine OUT_DIR=outputs/edit1_all_retain bash scripts/edit1_aredit.sh
+#   # all records (disable filters):
+#   LIMIT=-1 RETAIN_FILTER= OBJECT_FILTER= bash scripts/edit1_aredit.sh
 #   AREDIT_INIT_COVERAGE=0.5 AREDIT_REASSEMBLY=1 ... bash scripts/edit1_aredit.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 export KEEP_SCALES="${KEEP_SCALES:-3}"
 export VARIANTS="${VARIANTS:-refine}"
+
+# Sample selection: retain_object=true and object=foreground, then 2 dog + 2 cat + 1 other.
+# Use ${VAR-default} (not :-) so an explicitly empty filter disables it.
+export RETAIN_FILTER="${RETAIN_FILTER-true}"
+export OBJECT_FILTER="${OBJECT_FILTER-foreground}"
+export SAMPLE_MIX="${SAMPLE_MIX-dog:2,cat:2,other:1}"
+export LIMIT="${LIMIT-5}"
 
 # AREdit adaptive mask window: zero-based s3..s5 = one-based scales 4..6 (6x6, 8x8, 12x12)
 export AREDIT_MASK="${AREDIT_MASK:-1}"
