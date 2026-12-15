@@ -12,8 +12,7 @@
 #   METHOD=cpam  the original CPAM port (per-token prompt routing, background -> source attention, hard retain)
 #                                                                                  -> outputs/cpam_edit_<model>
 #
-# Usage (from the repo root):
-#   bash scripts/download_weights.sh 2b weights      # once
+# Usage (from the repo root; set up the server once with scripts/setup.sh, this script installs nothing):
 #   bash scripts/edit_cpam.sh                        # all records, fixed + refine
 #   LIMIT=5 VARIANTS=refine bash scripts/edit_cpam.sh # quick check
 #   NAMES=dog2_standing bash scripts/edit_cpam.sh    # selected records (comma list of image stems)
@@ -23,9 +22,19 @@
 #          <variant>_{edited,mask_pred,grid,maps}.png + <variant>_maps.npz; <OUT_DIR>/results.jsonl
 #
 # Every option below can be overridden from the environment, e.g. CFG=3 BLEND_START_SCALE=2 RETAIN_START_SCALE=9.
+#
+# Mask refinement from the source mask (all off by default = old behaviour; see scripts/refine_sweep.sh):
+#   REFINE_PRIOR=0.15            R starts from blur(M_0) (radius 0.15 * sqrt(area)) instead of the first map
+#   REFINE_OBSERVE_START=2       maps from scale 2 enter R ...
+#   REFINE_APPLY_START=4         ... but M changes only from the maps of scale 4 (REFINE_BETA: one value per scale)
+#   REFINE_CA_MODE=token         cue C = per-token maps normalised over positions (old 'sum' is ~constant)
+#   REFINE_CA_TOKENS=head        cue C on the head noun of object_prompt only
+#   REFINE_CA_SELECT=<json>      (block, head) pairs picked by tools/ca_probe.py
+#   LOOSE_REGION=bbox|bound      blend with a loose region up to REFINE_APPLY_START, then rebuild with M
+#   PROMPT_MASK_START=8          PROMPT_MASK only from this scale (full target prompt while the mask is refined)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export PYTHONPATH="$(pwd):${PYTHONPATH:-}"
+source scripts/env.sh                      # server python, PYTHONPATH, HF_HOME; require_env
 
 MODEL="${MODEL:-2b}"
 WEIGHTS_DIR="${WEIGHTS_DIR:-weights}"
@@ -61,10 +70,14 @@ else
     echo "METHOD must be c2f or cpam" >&2; exit 1
 fi
 
-if [ -z "${VAE_PATH}" ] || [ ! -e "${VAE_PATH}" ]; then echo "VAE not found (${VAE_PATH}); run scripts/download_weights.sh" >&2; exit 1; fi
-if [ ! -e "${MODEL_PATH}" ]; then echo "model not found (${MODEL_PATH}); run scripts/download_weights.sh" >&2; exit 1; fi
+if [ "${REQUIRE_ENV:-1}" = "1" ]; then       # REQUIRE_ENV=0: no check (e.g. ca_probe.sh re-aggregating without a GPU)
+    require_env "${MODEL}"
+    if [ -z "${VAE_PATH}" ] || [ ! -e "${VAE_PATH}" ]; then echo "VAE not found (${VAE_PATH}): bash scripts/setup.sh" >&2; exit 1; fi
+    if [ ! -e "${MODEL_PATH}" ]; then echo "model not found (${MODEL_PATH}): bash scripts/setup.sh" >&2; exit 1; fi
+fi
 
-python3 tools/run_cpam_edit.py \
+# SCRIPT: the python entry point (tools/ca_probe.py reuses these arguments); extra arguments are passed through
+python3 "${SCRIPT:-tools/run_cpam_edit.py}" \
     --pn 1M \
     --model_type ${MODEL_TYPE} \
     --model_path "${MODEL_PATH}" \
@@ -99,6 +112,7 @@ python3 tools/run_cpam_edit.py \
     --retain_src_min_scale "${RETAIN_SRC_MIN_SCALE:-${D_RETAIN_SRC_MIN_SCALE}}" \
     --retain_bg_kv "${RETAIN_BG_KV:-0}" \
     --prompt_mask "${PROMPT_MASK:-0}" \
+    --prompt_mask_start "${PROMPT_MASK_START:-0}" \
     --vacate_bg_kv "${VACATE_BG_KV:-0}" \
     --vacate_mode "${VACATE_MODE:-soft}" \
     --vacate_thresh "${VACATE_THRESH:-0.5}" \
@@ -116,4 +130,12 @@ python3 tools/run_cpam_edit.py \
     --refine_beta "${REFINE_BETA:-0.3,0.4,0.5,0.6}" \
     --refine_quantile "${REFINE_QUANTILE:-0.99}" \
     --refine_thresh "${REFINE_THRESH:--1}" \
-    --refine_bound "${REFINE_BOUND:-0.3}"
+    --refine_bound "${REFINE_BOUND:-0.3}" \
+    --refine_observe_start "${REFINE_OBSERVE_START:--1}" \
+    --refine_apply_start "${REFINE_APPLY_START:--1}" \
+    --refine_prior "${REFINE_PRIOR:-0}" \
+    --refine_ca_mode "${REFINE_CA_MODE:-sum}" \
+    --refine_ca_tokens "${REFINE_CA_TOKENS:-object}" \
+    --refine_ca_select "${REFINE_CA_SELECT:-}" \
+    --loose_region "${LOOSE_REGION:-none}" \
+    "$@"

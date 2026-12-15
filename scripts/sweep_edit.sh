@@ -1,20 +1,22 @@
 #!/usr/bin/env bash
 # Ablation sweep for "edits come out as a copy of the source": same records, several settings, one summary.
-# Run on the server after vast_run.sh has done setup + weights once:
+# Run on the server after scripts/setup.sh (once per instance):
 #   LIMIT=20 bash scripts/sweep_edit.sh                 # first 20 records (mixed kinds)
 #   NAMES=dog2_standing,apples bash scripts/sweep_edit.sh
 #   CONFIGS="hard cfg_early late3" bash scripts/sweep_edit.sh
 # Each config -> outputs/sweep_<TAG>_<config>/, then tools/summarize_edits.py over all of them.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/env.sh
+require_env "${MODEL:-2b}"
 TAG="${TAG:-$(date +%m%d_%H%M)}"
 CONFIGS="${CONFIGS:-hard cfg_early late2 late3 noblend}"
-export LIMIT="${LIMIT:-20}" NAMES="${NAMES:-}" VARIANTS="${VARIANTS:-fixed}" SETUP=0 DOWNLOAD=0 PACK=0
+export LIMIT="${LIMIT:-20}" NAMES="${NAMES:-}" VARIANTS="${VARIANTS:-fixed}" PACK=0
 
 run() {   # run <config> [VAR=value ...]
     local name="$1"; shift
     echo -e "\n######## ${name}: $*"
-    env "$@" RUN_NAME="sweep_${TAG}_${name}" bash scripts/vast_run.sh || true
+    env "$@" RUN_NAME="sweep_${TAG}_${name}" bash scripts/run_edit.sh || true
 }
 for c in ${CONFIGS}; do
     case "${c}" in

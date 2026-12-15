@@ -45,7 +45,7 @@ def _floats(s):
     return [float(x) for x in str(s).split(',') if x.strip() != '']
 
 
-def parse_args():
+def build_parser():
     parser = argparse.ArgumentParser()
     add_common_arguments(parser)
     # dataset
@@ -85,6 +85,20 @@ def parse_args():
     parser.add_argument('--refine_quantile', type=float, default=0.99)
     parser.add_argument('--refine_thresh', type=float, default=-1.0, help='< 0: Otsu inside the bound')
     parser.add_argument('--refine_bound', type=float, default=0.3, help='growth bound: dilate M_0 by bound * sqrt(area)')
+    parser.add_argument('--refine_observe_start', type=int, default=-1,
+                        help='first scale whose maps enter R (-1 = refine_start_scale)')
+    parser.add_argument('--refine_apply_start', type=int, default=-1,
+                        help='first scale whose maps update M (-1 = refine_start_scale)')
+    parser.add_argument('--refine_prior', type=float, default=0.0,
+                        help='> 0: R starts from blur(M_0), blur radius = refine_prior * sqrt(area(M_0)); 0 = no prior')
+    parser.add_argument('--refine_ca_mode', type=str, default='sum', choices=['sum', 'token'],
+                        help="cue C: 'sum' (old: softmax mass on object tokens) or 'token' (per-token spatial maps)")
+    parser.add_argument('--refine_ca_tokens', type=str, default='object', choices=['object', 'head'],
+                        help="text tokens of cue C: all object_prompt tokens or only its head noun")
+    parser.add_argument('--refine_ca_select', type=str, default='',
+                        help='JSON from tools/ca_probe.py with {"pairs": [[block, head], ...]} (empty = block range)')
+    parser.add_argument('--loose_region', type=str, default='none', choices=['none', 'bound', 'bbox'],
+                        help='refine: blend with a loose region up to refine_apply_start, then rebuild with M')
     # S: retain
     parser.add_argument('--retain_mode', type=str, default='soft', choices=['soft', 'hard'])
     parser.add_argument('--retain_start_scale', type=int, default=8)
@@ -94,6 +108,8 @@ def parse_args():
                         help='while retain is active, queries outside M attend to the source background K/V')
     parser.add_argument('--prompt_mask', type=int, default=0, choices=[0, 1],
                         help='per-token prompt for row E: target on the new object, null elsewhere (soft)')
+    parser.add_argument('--prompt_mask_start', type=int, default=0,
+                        help='prompt_mask acts from this scale; before it the target prompt is on every token')
     parser.add_argument('--vacate_bg_kv', type=int, default=0, choices=[0, 1],
                         help='tokens in M but outside the new object attend to the source background K/V')
     parser.add_argument('--vacate_mode', type=str, default='soft', choices=['soft', 'hard'])
@@ -101,11 +117,51 @@ def parse_args():
     parser.add_argument('--q_fg_thresh', type=float, default=0.0)
     parser.add_argument('--k_obj_thresh', type=float, default=0.5)
     parser.add_argument('--k_bg_thresh', type=float, default=0.0)
-    args = parser.parse_args()
+    return parser
+
+
+def finish_args(args):
     args.cfg = _floats(args.cfg)
     args.src_bias = _floats(args.src_bias)
     args.refine_beta = _floats(args.refine_beta)
+    args.refine_ca_pairs = None
+    if args.refine_ca_select:
+        with open(args.refine_ca_select) as f:
+            args.refine_ca_pairs = [tuple(int(v) for v in p) for p in json.load(f)['pairs']]
     return args
+
+
+def parse_args():
+    return finish_args(build_parser().parse_args())
+
+
+def edit_config(args, depth: int, refine: bool, retain: bool, src_bias) -> EditConfig:
+    """EditConfig from the command line (blocks given as fractions of depth are resolved here)."""
+    return EditConfig(
+        cfg=args.cfg, tau=args.tau, top_k=args.top_k, top_p=args.top_p, seed=args.seed,
+        route=bool(args.route),
+        blend_bg=bool(args.blend_bg), keep_scales=args.keep_scales,
+        blend_start_scale=args.blend_start_scale,
+        src_bias=src_bias,
+        refine=refine, refine_start_scale=args.refine_start_scale,
+        refine_end_scale=args.refine_end_scale,
+        refine_layer_start=int(round(args.refine_layer_start_frac * depth)),
+        refine_layer_end=int(round(args.refine_layer_end_frac * depth)),
+        refine_alpha=args.refine_alpha, refine_beta=args.refine_beta,
+        refine_quantile=args.refine_quantile, refine_thresh=args.refine_thresh,
+        refine_bound=args.refine_bound,
+        refine_observe_start=args.refine_observe_start, refine_apply_start=args.refine_apply_start,
+        refine_prior=args.refine_prior, refine_ca_mode=args.refine_ca_mode,
+        refine_ca_select=args.refine_ca_pairs, loose_region=args.loose_region,
+        retain_object=retain, retain_mode=args.retain_mode, retain_start_scale=args.retain_start_scale,
+        retain_start_layer=int(round(args.retain_start_layer_frac * depth)),
+        retain_src_min_scale=args.retain_src_min_scale,
+        retain_bg_kv=bool(args.retain_bg_kv),
+        prompt_mask=bool(args.prompt_mask), prompt_mask_start=args.prompt_mask_start,
+        vacate_bg_kv=bool(args.vacate_bg_kv),
+        vacate_thresh=args.vacate_thresh, vacate_mode=args.vacate_mode,
+        q_fg_thresh=args.q_fg_thresh, k_obj_thresh=args.k_obj_thresh, k_bg_thresh=args.k_bg_thresh,
+    )
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -247,7 +303,7 @@ def main():
             mask_t = torch.from_numpy(mask_np).to(device)
             mask_t = dilate_mask(mask_t, 0.001 if kind == 'background' else args.mask_dilate)
 
-            obj_ids = find_object_token_ids(text_tokenizer, prompt, rec.get('object_prompt'))
+            obj_ids = find_object_token_ids(text_tokenizer, prompt, rec.get('object_prompt'), mode=args.refine_ca_tokens)
             src_bias = args.src_bias if (retain or not args.src_bias_retain_only) else [0.0]
 
             with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16, cache_enabled=True):
@@ -269,25 +325,7 @@ def main():
                     if osp.exists(prefix + '_edited.png') and not args.overwrite:
                         print(f'  skip {prefix}_edited.png')
                         continue
-                    cfg = EditConfig(
-                        cfg=args.cfg, tau=args.tau, top_k=args.top_k, top_p=args.top_p, seed=args.seed,
-                        route=bool(args.route),
-                        blend_bg=bool(args.blend_bg), keep_scales=args.keep_scales,
-                        blend_start_scale=args.blend_start_scale,
-                        src_bias=src_bias,
-                        refine=refine, refine_start_scale=args.refine_start_scale,
-                        refine_end_scale=args.refine_end_scale,
-                        refine_layer_start=refine_layers[0], refine_layer_end=refine_layers[1],
-                        refine_alpha=args.refine_alpha, refine_beta=args.refine_beta,
-                        refine_quantile=args.refine_quantile, refine_thresh=args.refine_thresh,
-                        refine_bound=args.refine_bound,
-                        retain_object=retain, retain_mode=args.retain_mode, retain_start_scale=args.retain_start_scale,
-                        retain_start_layer=retain_start_layer, retain_src_min_scale=args.retain_src_min_scale,
-                        retain_bg_kv=bool(args.retain_bg_kv),
-                        prompt_mask=bool(args.prompt_mask), vacate_bg_kv=bool(args.vacate_bg_kv),
-                        vacate_thresh=args.vacate_thresh, vacate_mode=args.vacate_mode,
-                        q_fg_thresh=args.q_fg_thresh, k_obj_thresh=args.k_obj_thresh, k_bg_thresh=args.k_bg_thresh,
-                    )
+                    cfg = edit_config(args, depth, refine, retain, src_bias)
                     out = cpam_edit(infinity, vae, scale_schedule, src_bits, text_cond, mask_t, cfg, obj_token_ids=obj_ids)
 
                     save_png(prefix + '_edited.png', out['edited'])

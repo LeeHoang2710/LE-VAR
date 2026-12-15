@@ -14,8 +14,11 @@ Code:
 |---|---|
 | [`infinity/models/cpam_editor.py`](../infinity/models/cpam_editor.py) | the editor: `EditConfig`, masks, re-implemented block / self-attention / head, per-scale loop |
 | [`tools/run_cpam_edit.py`](../tools/run_cpam_edit.py) | driver over the CPAM dataset (`data.json`) |
+| [`scripts/setup.sh`](../scripts/setup.sh) | **set-up only**, once per server: pip packages, weights (via `download_weights.sh`), evaluation models |
+| [`scripts/env.sh`](../scripts/env.sh) | sourced by every script: server Python, `PYTHONPATH`, `HF_HOME`, fail-fast `require_env` |
 | [`scripts/download_weights.sh`](../scripts/download_weights.sh) | downloads Infinity, its VAE and flan-t5-xl |
-| [`scripts/edit_cpam.sh`](../scripts/edit_cpam.sh) | runs the driver: `METHOD=c2f` (default) or `METHOD=cpam` (original port) |
+| [`scripts/edit_cpam.sh`](../scripts/edit_cpam.sh) | **runs** the driver: `METHOD=c2f` (default) or `METHOD=cpam` (original port) |
+| [`scripts/run_edit.sh`](../scripts/run_edit.sh) | one named run: `edit_cpam.sh` + log + tarball |
 
 Contents: §1–2 how Infinity works and the inputs · §3 the coarse-to-fine method · §4 what changed from CPAM and
 why · §5 experiment log · §6–8 settings, hyper-parameters, running · §9 open issues ·
@@ -164,6 +167,32 @@ M_i = M_{i−1} ∪ ( [R_i > θ] ∩ Dil(M_0, r) )     θ = Otsu inside the boun
 - A pixel added late only changes detail (its coarse layers are the source's): keep the window early-to-mid.
 
 Background edits (`1 − object mask`) do not refine.
+
+#### Refinement from the source mask (14/12/2026, off by default; `scripts/refine_sweep.sh`)
+
+```
+R_{-1} = blur(M_0)                                   prior (REFINE_PRIOR = blur radius / √area(M_0))
+R_i    = (1−β_i)·R_{i−1} + β_i·E_i                   for every OBSERVED scale i ≥ REFINE_OBSERVE_START
+M_i    = M_{i−1} ∪ ([R_i > θ] ∩ Dil(M_0, r))         only for i ≥ REFINE_APPLY_START
+```
+
+- **Prior:** with weak cues R stays at `M_0` instead of following noise (Otsu always splits something).
+- **Observe vs apply:** grids of 4×4 / 6×6 already say *where* the object goes but cannot carry a shape; they enter R
+  with small β, and M changes only from 8×8.
+- **Cue C, `REFINE_CA_MODE=token`:** each (head, token) map is min-max normalised over positions, then averaged. The
+  old `sum` cue (softmax mass on the object tokens) measures *how much* a position reads the object words, which is
+  about the same everywhere (C ≈ 0.69 ± 0.006). `REFINE_CA_TOKENS=head`: the head noun only ("dog" of "a sitting
+  dog"). `REFINE_CA_SELECT`: the (block, head) pairs that localise, from `scripts/ca_probe.sh`.
+- **`LOOSE_REGION=bbox|bound`:** scales ≤ apply_start are blended with a loose region (the refine bound or its box)
+  instead of `M_0`, so the coarse scales are not forced into the old silhouette. Right after M is refined at
+  apply_start, the running sum and the next input are rebuilt as `M·edit + (1−M)·source`. Early maps are only
+  informative when the early scales are free: inside `M_0` they can only confirm `M_0`.
+- **`PROMPT_MASK_START`:** `PROMPT_MASK` from this scale only. Before it, row E has the target prompt on every token,
+  so the coarse scales are not run at ~30% prompt strength (area fraction of M on 1×1 / 2×2 grids) and cue D is not
+  locked to the first object map.
+- **Probe (`tools/ca_probe.py`):** AUROC of every (scale, block, head) cross-attention map against a CLIPSeg
+  segmentation of `object_prompt`, on plain generations (`PROBE_MODE=gen`) or inside edits (`edit`, scored in the
+  refine bound). Writes `summary.md`, `auroc_*.png`, `ca_select.json`.
 
 ### Soft source bias (L, optional)
 
@@ -328,6 +357,14 @@ Defaults are the coarse-to-fine method; the CPAM column is what `METHOD=cpam` se
 | `--refine_beta` | 0.3,0.4,0.5,0.6 | same | accumulation weights over the window (linear if the length differs) |
 | `--refine_thresh` | −1 | same | < 0: Otsu inside the bound; else a fixed threshold |
 | `--refine_bound` | 0.3 | same | growth bound: dilation of `M_0` by `bound · √area(M_0)` |
+| `--refine_observe_start` (`REFINE_OBSERVE_START`) | −1 | same | first scale whose maps enter R (−1 = `refine_start_scale`) |
+| `--refine_apply_start` (`REFINE_APPLY_START`) | −1 | same | first scale whose maps update M (−1 = `refine_start_scale`) |
+| `--refine_prior` (`REFINE_PRIOR`) | 0 | same | > 0: R starts from `blur(M_0)`, radius = value · √area(M_0) |
+| `--refine_ca_mode` (`REFINE_CA_MODE`) | sum | same | cue C: `sum` (old) or `token` (per-token maps normalised over positions) |
+| `--refine_ca_tokens` (`REFINE_CA_TOKENS`) | object | same | cue C tokens: all of `object_prompt`, or its `head` noun |
+| `--refine_ca_select` (`REFINE_CA_SELECT`) | – | same | JSON of (block, head) pairs from `tools/ca_probe.py` (replaces the block range) |
+| `--loose_region` (`LOOSE_REGION`) | none | same | `bound` / `bbox`: blend with a loose region up to apply_start, then rebuild with M |
+| `--prompt_mask_start` (`PROMPT_MASK_START`) | 0 | same | `PROMPT_MASK` acts from this scale |
 
 Tuning levers for c2f: `RETAIN_START_SCALE` (earlier = more identity, less pose change), `RETAIN_START_LAYER_FRAC`
 (between blocks 14 and 24 the identity effect fades), `CFG` (comma list: e.g. stronger at scales 0–3),
@@ -336,16 +373,24 @@ All R numbers are reasoned starting points, not yet tuned.
 
 ## 8. Running it
 
+Set-up and running are separate. Set-up (once per server) installs and downloads; run scripts only check that it was
+done (`require_env` in `scripts/env.sh`) and stop with the fix if not.
+
 ```bash
-bash scripts/download_weights.sh 2b weights          # Infinity-2B + VAE d32 + flan-t5-xl
+# set-up, once per instance (after rsync of the code + data/, see the header of scripts/setup.sh)
+bash scripts/setup.sh                                # pip packages + Infinity-2B weights + CLIP/DINOv2/CLIPSeg + checks
+STEPS=weights MODEL=8b bash scripts/setup.sh         # one step only: env, weights, eval, check
+
+# runs (install nothing)
 LIMIT=5 VARIANTS=refine bash scripts/edit_cpam.sh    # quick check, coarse-to-fine
 bash scripts/edit_cpam.sh                            # all 104 records, fixed + refine
-bash scripts/vast_run.sh                             # on a vast.ai instance: setup + weights + run + tarball
+bash scripts/run_edit.sh                             # one named run: outputs/<RUN_NAME>/ + run.log + tarball
 LIMIT=20 bash scripts/sweep_edit.sh                  # ablations + tools/summarize_edits.py (change_in / copy%)
+bash scripts/refine_sweep.sh                         # cross-attention probe + refinement ablation + scores
 METHOD=cpam LIMIT=5 bash scripts/edit_cpam.sh        # original CPAM port, for comparison
 ```
 
-Outputs in `outputs/c2f_edit_2b/` (or `OUT_DIR`; `vast_run.sh` uses `outputs/<RUN_NAME>/`), one folder per record
+Outputs in `outputs/c2f_edit_2b/` (or `OUT_DIR`; `run_edit.sh` uses `outputs/<RUN_NAME>/`), one folder per record
 `{idx}_{stem}/`:
 
 | File | Content |
@@ -361,7 +406,7 @@ Outputs in `outputs/c2f_edit_2b/` (or `OUT_DIR`; `vast_run.sh` uses `outputs/<RU
 
 Requirements are the same as Infinity inference: CUDA, `transformers`, `huggingface_hub` for the download.
 `flash_attn` is optional: cross-attention uses `flash_attn_varlen_kvpacked_func` when it is installed, else a
-PyTorch SDPA fallback in `infinity/models/basic.py` (same maths, slower). `vast_run.sh` installs a prebuilt wheel
+PyTorch SDPA fallback in `infinity/models/basic.py` (same maths, slower). `setup.sh` installs a prebuilt wheel
 matching torch / CUDA / python / ABI when one exists (source builds fail on recent torch).
 
 **First check:** the source reconstruction (2nd panel of each grid) must match the source image. If it does not, the

@@ -13,6 +13,8 @@ Modules and scale schedule (13 scales at 1M px, 32 blocks for 2B; defaults of Ed
                                          (area fraction on edge cells) -> background exactly the source
     L  soft source bias     0-2, off     logit bonus for the source bit on object tokens (nudges colour, never copies)
     R  mask refinement      after 4-7    two cues (cross-attention on object words, E-vs-null prompt contrast),
+                                         (optional: prior blur(M_0), observe from earlier scales than it applies,
+                                         per-token cue C on probe-selected heads, loose region before apply)
                                          accumulated over scales, thresholded (Otsu), bounded by a dilation of M_0,
                                          growth-only; frozen from scale 8
     S  soft retain          8-12         object queries attend to own K/V + source object K/V (blocks >= 14),
@@ -84,6 +86,23 @@ class EditConfig:
     refine_quantile: float = 0.99       # cue normalisation: x / quantile(x)
     refine_thresh: float = -1.0         # < 0: Otsu inside the bound; else a fixed threshold on R
     refine_bound: float = 0.3           # growth bound: dilation of M_0 by refine_bound * sqrt(area(M_0))
+    # Observe vs apply: maps of scales in [observe_start, refine_end_scale) are accumulated into R; M is updated from
+    # the maps of scales >= apply_start (used from the next scale on). -1 = refine_start_scale (old behaviour).
+    refine_observe_start: int = -1
+    refine_apply_start: int = -1
+    # Prior: R starts from blur(M_0) (blur radius = refine_prior * sqrt(area(M_0))) instead of the first map, so weak
+    # cues leave M at M_0. 0 = no prior (old behaviour: R starts at the first observed map).
+    refine_prior: float = 0.0
+    # Cross-attention cue C:
+    #   'sum'   (old) softmax mass on the object tokens, mean over heads: measures HOW MUCH a position reads them
+    #   'token' each (head, token) map min-max normalised over positions, then mean: WHERE each token lands
+    refine_ca_mode: str = 'sum'
+    # (block, head) pairs used for C (from tools/ca_probe.py); None = all heads of blocks [refine_layer_start, end)
+    refine_ca_select: Optional[Sequence[Tuple[int, int]]] = None
+    # Loose region (refine only): scales <= apply_start are blended with a LOOSE region instead of M, so the prompt can
+    # place the object away from the old silhouette; right after M is refined at apply_start the running sum (and the
+    # next scale's input) is rebuilt as M * edit + (1 - M) * source. 'none' | 'bound' (Dil(M_0)) | 'bbox' (its box)
+    loose_region: str = 'none'
 
     # ---- S: identity (self-attention to the source object), for records with retain_object
     retain_object: bool = False
@@ -102,6 +121,7 @@ class EditConfig:
     # prompt_mask: per-token prompt weight w for row E (AdaLN of every block + head, cross-attention):
     #   w * target + (1 - w) * null, w = area fraction of the new-object map (of M before it exists)
     prompt_mask: bool = False
+    prompt_mask_start: int = 0          # prompt_mask acts from this scale; before it row E has the target on every token
     vacate_bg_kv: bool = False          # vacated queries attend to the source background K/V only (all blocks)
     vacate_mode: str = 'soft'          # 'soft': own K/V + source background K/V; 'hard': source background only
     vacate_thresh: float = 0.5          # token is vacated if frac(M) > q_fg_thresh and frac(new object) < this
@@ -113,7 +133,15 @@ class EditConfig:
 
     @property
     def needs_source_row(self) -> bool:
-        return self.route or self.retain_object
+        return self.route or self.retain_object or self.vacate_bg_kv      # vacate reads the source background K/V
+
+    @property
+    def observe_start(self) -> int:
+        return self.refine_start_scale if self.refine_observe_start < 0 else self.refine_observe_start
+
+    @property
+    def apply_start(self) -> int:
+        return self.refine_start_scale if self.refine_apply_start < 0 else self.refine_apply_start
 
 
 def _per_scale(v, n) -> List[float]:
@@ -216,6 +244,7 @@ class MaskPyramid:
         self.base0 = mask_hw.float().clone()
         self.base = mask_hw.float().clone()
         self.obj = None                                       # new-object map on the pixel grid (refine only)
+        self.region = None                                    # loose blend region (pixel grid) overriding M, or None
         self.q_w = None                                       # [1, L, 1] prompt weight of row E
         self.q_vac_idx = None
         self.scale_schedule = scale_schedule
@@ -263,9 +292,9 @@ class MaskPyramid:
         self.key_obj, self.key_bg = key_obj, key_bg
 
     def blend_mask(self, si: int) -> torch.Tensor:
-        """Hard blend mask on the finest VAE grid: area fraction of the current M (1 inside, 0 outside)."""
+        """Hard blend mask on the finest VAE grid: area fraction of the current M (or of the loose region, if set)."""
         _, fh, fw = self.vae_scale_schedule[-1]
-        return self.frac(self.base, fh, fw)
+        return self.frac(self.base if self.region is None else self.region, fh, fw)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -288,10 +317,21 @@ class EditContext:
         # refinement: cross-attention object map of the current scale, on its token grid
         self.ca_map_sum = None
         self.ca_map_cnt = 0
+        # cue C (block, head) selection: {block: [heads]} or None (all heads of the block range)
+        self.ca_select = None
+        if cfg.refine_ca_select:
+            self.ca_select = {}
+            for b, h in cfg.refine_ca_select:
+                self.ca_select.setdefault(int(b), []).append(int(h))
+        # optional probe (tools/ca_probe.py): callable(si, layer_idx, attn [H, L, N]) with attribute max_scale
+        self.ca_probe = None
+
+    def prompt_mask_active(self) -> bool:
+        return self.cfg.prompt_mask and self.si >= self.cfg.prompt_mask_start
 
     def prompt_fg(self) -> torch.Tensor:
         """[1, L, 1] tokens of row E that get the target prompt: every token, or the foreground (route=True)."""
-        if self.cfg.prompt_mask:
+        if self.prompt_mask_active():
             return self.masks.q_w.float()
         fg = self.masks.q_fg_bool
         return fg.float() if self.cfg.route else torch.ones_like(fg, dtype=torch.float32)
@@ -301,12 +341,20 @@ class EditContext:
         return c.retain_object and self.si >= c.retain_start_scale and layer_idx >= c.retain_start_layer
 
     def refine_scale(self) -> bool:
+        """Scale whose maps are observed (accumulated into R)."""
         c = self.cfg
-        return c.refine and c.refine_start_scale <= self.si < c.refine_end_scale
+        return c.refine and c.observe_start <= self.si < c.refine_end_scale
 
     def collect_ca(self, layer_idx: int) -> bool:
         c = self.cfg
-        return self.refine_scale() and c.refine_layer_start <= layer_idx < c.refine_layer_end
+        if not self.refine_scale():
+            return False
+        if self.ca_select is not None:
+            return layer_idx in self.ca_select
+        return c.refine_layer_start <= layer_idx < c.refine_layer_end
+
+    def probe_active(self) -> bool:
+        return self.ca_probe is not None and self.si <= self.ca_probe.max_scale
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -388,18 +436,37 @@ def edited_self_attention(sa, x: torch.Tensor, ctx: EditContext, layer_idx: int)
     return sa.proj_drop(sa.proj(oup))
 
 
-def _accumulate_ca_map(blk, xn_e: torch.Tensor, ctx: EditContext):
-    """Refinement cue C: row E's cross-attention probability on the object tokens, on the current token grid."""
+def ca_probs(blk, xn_e: torch.Tensor, kv_tgt_proj: torch.Tensor) -> torch.Tensor:
+    """Row E's cross-attention probabilities over the target text tokens: [H, L, N] (float32), as in CrossAttention."""
     ca = blk.ca
-    N = ctx.kv_tgt_proj.shape[0]
+    N = kv_tgt_proj.shape[0]
     with torch.autocast('cuda', enabled=False):
-        kv = F.linear(ctx.kv_tgt_proj.float(), weight=ca.mat_kv.weight.float(),
-                      bias=torch.cat((ca.zero_k_bias, ca.v_bias)).float()).view(N, 2, ca.num_heads, ca.head_dim)
-        k = kv[:, 0]                                                            # [N, H, c]
+        k = F.linear(kv_tgt_proj.float(), weight=ca.mat_kv.weight[:ca.embed_dim].float()).view(N, ca.num_heads, ca.head_dim)
         L = xn_e.shape[1]
         q = F.linear(xn_e[0].float(), ca.mat_q.weight.float(), ca.mat_q.bias.float()).view(L, ca.num_heads, ca.head_dim)
-        attn = torch.einsum('lhc,nhc->hln', q, k).mul(ca.scale).softmax(-1)     # [H, L, N]
-        a = attn[..., ctx.obj_token_ids].sum(-1).mean(0)                        # [L]
+        return torch.einsum('lhc,nhc->hln', q, k).mul(ca.scale).softmax(-1)  # [H, L, N]
+
+
+def token_maps(attn: torch.Tensor, token_ids: Sequence[int]) -> torch.Tensor:
+    """[H, L, N] -> [H, L]: each (head, token) map min-max normalised over positions, mean over the tokens."""
+    a = attn[..., list(token_ids)]                                          # [H, L, T]
+    lo = a.amin(1, keepdim=True)
+    hi = a.amax(1, keepdim=True)
+    return ((a - lo) / (hi - lo).clamp_min(1e-8)).mean(-1)
+
+
+def _accumulate_ca_map(blk, xn_e: torch.Tensor, ctx: EditContext, layer_idx: int, attn: Optional[torch.Tensor] = None):
+    """Refinement cue C (row E, current token grid), mode 'sum' (old) or 'token'; optional (block, head) selection."""
+    if attn is None:
+        attn = ca_probs(blk, xn_e, ctx.kv_tgt_proj)
+    with torch.autocast('cuda', enabled=False):
+        if ctx.cfg.refine_ca_mode == 'token':
+            per_head = token_maps(attn, ctx.obj_token_ids)                      # [H, L]
+        else:
+            per_head = attn[..., ctx.obj_token_ids].sum(-1)                     # [H, L]
+        if ctx.ca_select is not None:
+            per_head = per_head[ctx.ca_select[layer_idx]]
+        a = per_head.mean(0)                                                    # [L]
     ctx.ca_map_sum = a if ctx.ca_map_sum is None else ctx.ca_map_sum + a
     ctx.ca_map_cnt += 1
 
@@ -427,15 +494,20 @@ def edited_block(blk, x: torch.Tensor, ctx: EditContext, layer_idx: int) -> torc
     xn = blk.ca_norm(x)
     ca_out = blk.ca(xn, ctx.ca_kv_rows).float()
     bg_idx = ctx.masks.q_bg_idx
-    if ctx.cfg.prompt_mask:
+    if ctx.prompt_mask_active():
         w = fg[0]                                                            # [L, 1]
         ca_null_e = blk.ca(xn[ROW_E:ROW_E + 1], ctx.ca_kv_null1).float()[0]
         ca_out[ROW_E] = ca_null_e + w * (ca_out[ROW_E] - ca_null_e)
     elif ctx.cfg.route and bg_idx.numel():
         ca_out[ROW_E, bg_idx] = blk.ca(xn[ROW_E:ROW_E + 1, bg_idx], ctx.ca_kv_null1).float()[0]
     x = x + ca_out.mul_(blk.ca_gamma)
-    if ctx.collect_ca(layer_idx):
-        _accumulate_ca_map(blk, xn[ROW_E:ROW_E + 1], ctx)
+    collect, probe = ctx.collect_ca(layer_idx), ctx.probe_active()
+    if collect or probe:
+        attn = ca_probs(blk, xn[ROW_E:ROW_E + 1], ctx.kv_tgt_proj)            # [H, L, N]
+        if probe:
+            ctx.ca_probe(ctx.si, layer_idx, attn)
+        if collect:
+            _accumulate_ca_map(blk, xn[ROW_E:ROW_E + 1], ctx, layer_idx, attn)
 
     # AdaLN -> FFN
     x_ffn = _modulate(blk.ln_wo_grad(x.float()), scale2_e, shift2_e, scale2_r, shift2_r)
@@ -490,6 +562,15 @@ def _bits_to_tokens(model, summed: torch.Tensor, size, up_mode: str) -> torch.Te
     return model.word_embed(model.norm0_ve(x))
 
 
+def _next_stage(model, summed_e, summed_s, size, up_mode: str, n_rows: int) -> torch.Tensor:
+    """Input of the next scale for rows E, U (shared tokens) [and S]."""
+    tok_e = _bits_to_tokens(model, summed_e, size, up_mode)
+    if n_rows == 3:
+        tok_s = _bits_to_tokens(model, summed_s, size, up_mode)
+        return torch.cat((tok_e, tok_e, tok_s), dim=0)
+    return torch.cat((tok_e, tok_e), dim=0)
+
+
 def _src_token_bits(model, bits_src: torch.Tensor) -> torch.Tensor:
     """Source bits [1, 1, h', w', d] (VAE grid) -> token layout [L, d'] (long), matching the sampled idx."""
     b = bits_src[:, 0].float()                                   # [1, h', w', d]
@@ -512,12 +593,14 @@ def cpam_edit(
     mask_hw: torch.Tensor,
     cfg: EditConfig,
     obj_token_ids: Optional[List[int]] = None,
+    ca_probe=None,
 ):
     """
     :param scale_schedule: [(1, h_i, w_i)] token grid of each scale (Infinity's scale_schedule)
     :param src_bits: vae.encode(...)[3], the source bit labels per scale, each [1, 1, h', w', d] on the VAE grid
     :param tgt_text_cond: encode_prompt(target_text) = (kv_compact, lens, cu_seqlens_k, Ltext), batch of 1
     :param mask_hw: [H, W] float {0,1} edit mask M_0 on the pixel grid of the encoded image
+    :param ca_probe: optional callable(si, layer_idx, attn [H, L, N]) with attribute max_scale (tools/ca_probe.py)
     :return: dict(edited, recon: uint8 HxWx3 RGB; mask: final M [H, W]; mask0: M_0 [H, W];
                   blend: per-scale m_i on the finest grid; refine: per-scale maps of the refinement window)
     """
@@ -553,14 +636,37 @@ def cpam_edit(
     masks = MaskPyramid(mask_hw, scale_schedule, vae_scale_schedule, cfg)
     ctx = EditContext(cfg, masks, scale_schedule, model.rope2d_freqs_grid, gss, cond, ca_kv_rows, ca_kv_null1,
                       kvp_tgt, obj_token_ids)
+    ctx.ca_probe = ca_probe
 
     # ---- refinement state
-    win = [i for i in range(cfg.refine_start_scale, min(cfg.refine_end_scale, n - 1))] if cfg.refine else []
+    # observed scales [observe_start, refine_end); M is updated from the maps of scales >= apply_start
+    win = [i for i in range(cfg.observe_start, min(cfg.refine_end_scale, n - 1))] if cfg.refine else []
     betas = dict(zip(win, _window_betas(cfg.refine_beta, len(win))))
     bound = None
     if win:
         bound = dilate_mask(masks.base0, 2 * cfg.refine_bound).clamp(0, 1) > 0.5        # [H, W] bool
     R = None
+    if win and cfg.refine_prior > 0:                                                   # prior: R_{-1} = blur(M_0)
+        m0 = MaskPyramid.frac(masks.base0, fh, fw)
+        k = int(round(cfg.refine_prior * float(m0.sum().sqrt())))
+        if k >= 2:
+            k += 1 - k % 2
+            for _ in range(2):                                                         # box blur twice (~ triangle)
+                m0 = F.avg_pool2d(m0[None, None], k, stride=1, padding=k // 2, count_include_pad=False)[0, 0]
+        R = m0.float()
+    # loose region: blended with instead of M up to apply_start; rebuilt with M right after M is refined there
+    loose = False
+    if win and cfg.loose_region != 'none':
+        assert cfg.blend_bg and cfg.blend_start_scale == 0 and cfg.keep_scales == 0, \
+            'loose_region needs blend_bg=1, blend_start_scale=0, keep_scales=0'
+        assert cfg.loose_region in ('bound', 'bbox'), cfg.loose_region
+        region = bound.float()
+        if cfg.loose_region == 'bbox':
+            ys, xs = torch.nonzero(bound, as_tuple=True)
+            region = torch.zeros_like(region)
+            region[int(ys.min()):int(ys.max()) + 1, int(xs.min()):int(xs.max()) + 1] = 1
+        masks.region = region
+        loose = True
     log_refine = dict(scales=[], C=[], D=[], E=[], R=[], M=[], thresh=[])
     log_blend = []
 
@@ -648,34 +754,36 @@ def cpam_edit(
             summed_e = up_e if summed_e is None else summed_e + up_e
             summed_s = up_s if summed_s is None else summed_s + up_s
             if si != n - 1:
-                tok_e = _bits_to_tokens(model, summed_e, vae_scale_schedule[si + 1], up_mode)
-                if n_rows == 3:
-                    tok_s = _bits_to_tokens(model, summed_s, vae_scale_schedule[si + 1], up_mode)
-                    last_stage = torch.cat((tok_e, tok_e, tok_s), dim=0)                # E and U share tokens
-                else:
-                    last_stage = torch.cat((tok_e, tok_e), dim=0)
+                last_stage = _next_stage(model, summed_e, summed_s, vae_scale_schedule[si + 1], up_mode, n_rows)
 
             # ---- R: refine M for the next scales (growth-only, bounded by Dil(M_0))
-            if si in betas and ctx.ca_map_cnt > 0:
+            if si in betas:
                 with torch.autocast('cuda', enabled=False):
                     _, h, w_ = pn
-                    C_cue = (ctx.ca_map_sum / ctx.ca_map_cnt).view(h, w_)
                     Dm = D_cue.view(h, w_)
-                    E_cue = cfg.refine_alpha * _qnorm(C_cue, cfg.refine_quantile) + \
-                        (1 - cfg.refine_alpha) * _qnorm(Dm, cfg.refine_quantile)
+                    if ctx.ca_map_cnt > 0:
+                        C_cue = (ctx.ca_map_sum / ctx.ca_map_cnt).view(h, w_)
+                        alpha = cfg.refine_alpha
+                    else:                                  # no cross-attention block observed: D alone
+                        C_cue, alpha = torch.zeros_like(Dm), 0.0
+                    E_cue = alpha * _qnorm(C_cue, cfg.refine_quantile) + \
+                        (1 - alpha) * _qnorm(Dm, cfg.refine_quantile)
                     E_f = F.interpolate(E_cue[None, None], size=(fh, fw), mode='bilinear', align_corners=False)[0, 0]
                     beta = betas[si]
                     R = E_f if R is None else (1 - beta) * R + beta * E_f
-                    R_pix = F.interpolate(R[None, None], size=masks.base.shape, mode='bilinear', align_corners=False)[0, 0]
-                    vals = R_pix[bound]
-                    if cfg.refine_thresh >= 0:
-                        thr = float(cfg.refine_thresh)
-                    else:
-                        thr = _otsu(vals) if vals.numel() else 1.0
-                    grow = ((R_pix > thr) & bound).float()
-                    masks.base = torch.maximum(masks.base, grow)
-                    if grow.sum() > 0:
-                        masks.obj = grow
+                    thr = float('nan')
+                    if si >= cfg.apply_start:                  # observe-only scales leave M unchanged
+                        R_pix = F.interpolate(R[None, None], size=masks.base.shape, mode='bilinear',
+                                              align_corners=False)[0, 0]
+                        vals = R_pix[bound]
+                        if cfg.refine_thresh >= 0:
+                            thr = float(cfg.refine_thresh)
+                        else:
+                            thr = _otsu(vals) if vals.numel() else 1.0
+                        grow = ((R_pix > thr) & bound).float()
+                        masks.base = torch.maximum(masks.base, grow)
+                        if grow.sum() > 0:
+                            masks.obj = grow
                 log_refine['scales'].append(si)
                 log_refine['C'].append(_to_np(C_cue))
                 log_refine['D'].append(_to_np(Dm))
@@ -683,6 +791,16 @@ def cpam_edit(
                 log_refine['R'].append(_to_np(R))
                 log_refine['M'].append(_to_np(MaskPyramid.frac(masks.base, fh, fw)))
                 log_refine['thresh'].append(thr)
+
+            # ---- loose region ends: M was refined at this scale -> rebuild F' = M e + (1 - M) s and the next input
+            if loose and si == cfg.apply_start:
+                loose = False
+                masks.region = None
+                with torch.autocast('cuda', enabled=False):
+                    m_h = masks.blend_mask(si).to(summed_e.dtype).view(1, 1, 1, fh, fw)
+                summed_e = m_h * summed_e + (1 - m_h) * summed_s
+                if si != n - 1:
+                    last_stage = _next_stage(model, summed_e, summed_s, vae_scale_schedule[si + 1], up_mode, n_rows)
     finally:
         for b in model.unregistered_blocks:
             b.sa.kv_caching(False)
@@ -697,15 +815,56 @@ def cpam_edit(
                 blend=log_blend, refine=log_refine)
 
 
-def find_object_token_ids(tokenizer, target_text: str, object_prompt: Optional[str]) -> List[int]:
-    """Positions of object_prompt's tokens inside target_text's T5 tokens (for the cross-attention cue)."""
+_HEAD_STOP = {'with', 'in', 'on', 'of', 'to', 'next', 'over', 'from', 'for', 'at', 'behind', 'facing', 'and', 'under',
+              'holding', 'wearing', 'near', 'by', 'hits', 'sawed'}      # last two: verbs in CPAM object prompts
+
+
+def head_word(object_prompt: str) -> str:
+    """Head noun of an object phrase, heuristically: cut at the first preposition / conjunction, then the last word
+    that is not an -ing form ('a sitting dog' -> dog, 'A goat jumping over a cat' -> goat, 'A cyclist riding' ->
+    cyclist, 'a cat facing the camera' -> cat)."""
+    words = [w.strip('.,!?;:"\'') for w in object_prompt.split()]
+    words = [w for w in words if w]
+    for j, w in enumerate(words):
+        if j > 0 and w.lower() in _HEAD_STOP:
+            words = words[:j]
+            break
+    cand = [w for w in words if not w.lower().endswith('ing')] or words
+    return cand[-1] if cand else object_prompt
+
+
+def _find_sub(seq: List[int], sub: List[int], lo: int = 0, hi: Optional[int] = None) -> int:
+    hi = len(seq) if hi is None else hi
+    for s in range(lo, hi - len(sub) + 1):
+        if sub and seq[s:s + len(sub)] == sub:
+            return s
+    return -1
+
+
+def find_object_token_ids(tokenizer, target_text: str, object_prompt: Optional[str], mode: str = 'object') -> List[int]:
+    """
+    Positions of the object's tokens inside target_text's T5 tokens (for the cross-attention cue).
+    mode 'object': all tokens of object_prompt; 'head': only the head noun of object_prompt (falls back to 'object').
+    """
     tgt = tokenizer(target_text, add_special_tokens=True).input_ids
     if not object_prompt:
         return list(range(max(len(tgt) - 1, 1)))
     obj = tokenizer(object_prompt, add_special_tokens=False).input_ids
-    for s in range(len(tgt) - len(obj) + 1):                    # exact sub-sequence
-        if obj and tgt[s:s + len(obj)] == obj:
-            return list(range(s, s + len(obj)))
+    span = None
+    s = _find_sub(tgt, obj)                                     # exact sub-sequence
+    if s >= 0:
+        span = list(range(s, s + len(obj)))
+    if mode == 'head':
+        word = head_word(object_prompt)
+        lo, hi = (span[0], span[-1] + 1) if span else (0, len(tgt) - 1)
+        for variant in (word, word.lower(), word.capitalize()):
+            sub = tokenizer(variant, add_special_tokens=False).input_ids
+            for a, b in ((lo, hi), (0, len(tgt) - 1)):          # inside the object span first, then anywhere
+                s = _find_sub(tgt, sub, a, b)
+                if s >= 0:
+                    return list(range(s, s + len(sub)))
+    if span:
+        return span
     lower = tokenizer(object_prompt.lower(), add_special_tokens=False).input_ids
     ids = [i for i, t in enumerate(tgt[:-1]) if t in set(obj) | set(lower)]
     return ids if ids else list(range(max(len(tgt) - 1, 1)))
