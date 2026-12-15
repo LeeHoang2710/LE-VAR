@@ -110,10 +110,15 @@ cd LE-VAR
 # git fetch origin edit1 && git switch -c edit1 --track origin/edit1
 ```
 
-### 2. Copy the CPAM dataset (not in git)
+### 2. CPAM/IMBA dataset
 
-The editor expects `data/CPAM/datasets/final_dataset_IMBA/data.json` (with `images/` and `masks/`).
-From your local machine:
+The edit1 branch **includes** the IMBA benchmark under
+`data/CPAM/datasets/final_dataset_IMBA/` (`data.json`, `images/`, `masks/`), together with
+`data/CPAM/README.md` and the upstream `data/CPAM/CPAM-LICENSE`, so cloning the branch is enough.
+The editor's default `DATA_ROOT` is `data/CPAM/datasets/final_dataset_IMBA`.
+
+If files are missing (for example an older checkout or a fresh `git clone` made before the data
+commit), copy them in from a machine that has them:
 
 ```bash
 rsync -avz -e "ssh -p <PORT>" \
@@ -121,7 +126,7 @@ rsync -avz -e "ssh -p <PORT>" \
   root@<HOST>:/workspace/LE-VAR/data/CPAM/datasets/final_dataset_IMBA/
 ```
 
-Or on the same machine / an existing checkout:
+Or on the same machine:
 
 ```bash
 mkdir -p data/CPAM/datasets
