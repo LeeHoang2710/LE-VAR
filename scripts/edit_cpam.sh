@@ -107,6 +107,7 @@ python3 "${SCRIPT:-tools/run_cpam_edit.py}" \
     --out_dir "${OUT_DIR:-outputs/${METHOD}_edit_${MODEL}}" \
     --start "${START:-0}" \
     --limit "${LIMIT:--1}" \
+    --per_image "${PER_IMAGE:-0}" \
     --names "${NAMES:-}" \
     --retain_filter "${RETAIN_FILTER:-}" \
     --object_filter "${OBJECT_FILTER:-}" \
@@ -119,6 +120,8 @@ python3 "${SCRIPT:-tools/run_cpam_edit.py}" \
     --retain_mode "${RETAIN_MODE:-${D_RETAIN_MODE}}" \
     --retain_start_scale "${RETAIN_START_SCALE:-${D_RETAIN_START_SCALE}}" \
     --retain_start_layer_frac "${RETAIN_START_LAYER_FRAC:-0.45}" \
+    --retain_layer_bands "${RETAIN_LAYER_BANDS:-}" \
+    --retain_scale_bands "${RETAIN_SCALE_BANDS:-}" \
     --retain_src_min_scale "${RETAIN_SRC_MIN_SCALE:-${D_RETAIN_SRC_MIN_SCALE}}" \
     --retain_src_logit "${RETAIN_SRC_LOGIT:-0}" \
     --retain_src_rope "${RETAIN_SRC_ROPE:-1}" \

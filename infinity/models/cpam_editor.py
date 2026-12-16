@@ -135,6 +135,10 @@ class EditConfig:
     retain_mode: str = 'soft'           # 'soft': own K/V + source object K/V; 'hard' (CPAM): source object K/V only
     retain_start_scale: int = 8
     retain_start_layer: int = 14
+    # Optional inclusive bands overriding the monotonic starts above. Layer bands use block indices
+    # 0..depth-1; scale bands use zero-based scale indices (runner converts 1-based CLI scale bands).
+    retain_layer_bands: Optional[Sequence[Tuple[int, int]]] = None
+    retain_scale_bands: Optional[Sequence[Tuple[int, int]]] = None
     retain_src_min_scale: int = 8       # attend only to source object keys of scales >= this (0 = all scales)
     # soft retain: added to the attention logits of the SOURCE keys (own keys unchanged), i.e. each source key's
     # softmax weight is multiplied by exp(retain_src_logit) (1.39 = x4). 0 = plain concatenation (old behaviour)
@@ -376,7 +380,19 @@ class EditContext:
 
     def retain_active(self, layer_idx: int) -> bool:
         c = self.cfg
-        return c.retain_object and self.si >= c.retain_start_scale and layer_idx >= c.retain_start_layer
+        if not c.retain_object:
+            return False
+        if c.retain_layer_bands:
+            if not any(lo <= layer_idx <= hi for lo, hi in c.retain_layer_bands):
+                return False
+        elif layer_idx < c.retain_start_layer:
+            return False
+        if c.retain_scale_bands:
+            if not any(lo <= self.si <= hi for lo, hi in c.retain_scale_bands):
+                return False
+        elif self.si < c.retain_start_scale:
+            return False
+        return True
 
     def refine_scale(self) -> bool:
         """Scale whose maps are observed (accumulated into R)."""
@@ -392,7 +408,10 @@ class EditContext:
         return c.refine_layer_start <= layer_idx < c.refine_layer_end
 
     def probe_active(self) -> bool:
-        return self.ca_probe is not None and self.si <= self.ca_probe.max_scale
+        if self.ca_probe is None or self.si > self.ca_probe.max_scale:
+            return False
+        scales = getattr(self.ca_probe, 'scales', None)
+        return scales is None or self.si in scales
 
 
 # ---------------------------------------------------------------------------------------------------------------------

@@ -75,8 +75,31 @@ def parse_sample_mix(spec):
     return out
 
 
+def parse_bands(spec, one_based=False):
+    """Parse 'lo-hi,lo-hi' (inclusive) into [(lo, hi), ...]; empty -> None.
+    If one_based=True, subtract 1 from both ends (for 1-based scale bands in CLI/env)."""
+    if not spec or not str(spec).strip():
+        return None
+    out = []
+    for part in str(spec).split(','):
+        part = part.strip()
+        if not part:
+            continue
+        if '-' in part:
+            a, b = part.split('-', 1)
+            a, b = int(a.strip()), int(b.strip())
+        else:
+            a = b = int(part)
+        if one_based:
+            a, b = a - 1, b - 1
+        if a > b:
+            raise ValueError(f'invalid band {part!r}: start > end')
+        out.append((a, b))
+    return out or None
+
+
 def select_records(records, *, names='', retain_filter='', object_filter='', sample_mix='',
-                   start=0, limit=-1):
+                   per_image=0, start=0, limit=-1):
     """Select (index, record) pairs independently of data.json row order.
 
     Filters are applied first (image stems, retain_object, object type), then start/limit count the
@@ -95,6 +118,14 @@ def select_records(records, *, names='', retain_filter='', object_filter='', sam
         selected = [(i, r) for i, r in selected if bool(r.get('retain_object')) == want_retain]
     if object_filter:
         selected = [(i, r) for i, r in selected if r.get('object', 'foreground') == object_filter]
+    if per_image and per_image > 0:
+        count, kept = {}, []
+        for i, r in selected:
+            stem = osp.splitext(r['img_name'])[0]
+            count[stem] = count.get(stem, 0) + 1
+            if count[stem] <= per_image:
+                kept.append((i, r))
+        selected = kept
     if sample_mix:
         pool = selected
         picked = []
@@ -139,6 +170,8 @@ def build_parser():
     parser.add_argument('--out_dir', type=str, default='outputs/cpam_edit')
     parser.add_argument('--start', type=int, default=0, help='first selected record after filters')
     parser.add_argument('--limit', type=int, default=-1, help='number of selected records (-1 = all)')
+    parser.add_argument('--per_image', type=int, default=0,
+                        help='keep at most N records per source-image stem (0 = all); useful for 5-object experiments')
     parser.add_argument('--names', type=str, default='', help='comma list of img_name stems to run (empty = all)')
     parser.add_argument('--retain_filter', type=str, default='', choices=['', 'true', 'false'],
                         help='select records by retain_object (empty = any)')
@@ -217,6 +250,10 @@ def build_parser():
     parser.add_argument('--retain_mode', type=str, default='soft', choices=['soft', 'hard'])
     parser.add_argument('--retain_start_scale', type=int, default=8)
     parser.add_argument('--retain_start_layer_frac', type=float, default=0.45, help='first retain block / depth')
+    parser.add_argument('--retain_layer_bands', type=str, default='',
+                        help='optional inclusive layer/block bands 0..31 overriding start layer, e.g. 3-13,23-26')
+    parser.add_argument('--retain_scale_bands', type=str, default='',
+                        help='optional inclusive 1-based scale bands overriding start scale, e.g. 6-8,11-13')
     parser.add_argument('--retain_src_min_scale', type=int, default=8)
     parser.add_argument('--refine_obj_scale', type=int, default=-1,
                         help='refine: target (new-object) map only from refined scales >= this (-1 = every one)')
@@ -244,6 +281,8 @@ def finish_args(args):
     args.cfg = _floats(args.cfg)
     args.src_bias = _floats(args.src_bias)
     args.refine_beta = _floats(args.refine_beta)
+    args.retain_layer_bands_t = parse_bands(args.retain_layer_bands, one_based=False)
+    args.retain_scale_bands_t = parse_bands(args.retain_scale_bands, one_based=True)
     args.refine_ca_pairs = None
     if args.refine_ca_select:
         with open(args.refine_ca_select) as f:
@@ -285,6 +324,8 @@ def edit_config(args, depth: int, refine: bool, retain: bool, src_bias) -> EditC
         aredit_reassembly=bool(args.aredit_reassembly),
         retain_object=retain, retain_mode=args.retain_mode, retain_start_scale=args.retain_start_scale,
         retain_start_layer=int(round(args.retain_start_layer_frac * depth)),
+        retain_layer_bands=args.retain_layer_bands_t,
+        retain_scale_bands=args.retain_scale_bands_t,
         retain_src_min_scale=args.retain_src_min_scale, retain_src_logit=args.retain_src_logit,
         retain_src_rope=bool(args.retain_src_rope),
         retain_bg_kv=bool(args.retain_bg_kv),
@@ -402,7 +443,7 @@ def main():
     # Select records first, then apply start/limit: --limit counts matching records, not rows of data.json.
     todo = select_records(records, names=args.names, retain_filter=args.retain_filter,
                           object_filter=args.object_filter, sample_mix=args.sample_mix,
-                          start=args.start, limit=args.limit)
+                          per_image=args.per_image, start=args.start, limit=args.limit)
     variants = [('refine' if v.strip() == 'expand' else v.strip()) for v in args.variants.split(',') if v.strip()]
     assert all(v in ('fixed', 'refine') for v in variants), variants
 
@@ -514,6 +555,8 @@ def main():
                             mask_area_input=area0, mask_area_pred=area,
                             change_in=change_in, change_out=change_out, recon_err_in=recon_in,
                             refine_thresh=out['refine']['thresh'], src_bias=src_bias,
+                            retain_layer_bands=args.retain_layer_bands,
+                            retain_scale_bands=args.retain_scale_bands,
                             edited=prefix + '_edited.png', mask_pred=prefix + '_mask_pred.png',
                         )) + '\n')
                     print(f'  saved {prefix}_edited.png  (mask area {area0:.3f} -> {area:.3f}; '

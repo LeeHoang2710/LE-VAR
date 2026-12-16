@@ -167,3 +167,82 @@ Outputs: `layer_probe_summary.md`, `layer_probe_metrics.json`, `layer_probe_prof
 - **Experiment 2 (layer probe)** answers: *which depth layers actually localize the object cleanly?*
   Those layers should be trusted for the mask cue and for source-KV injection; noisy layers should
   not be averaged/used uniformly.
+
+---
+
+## Running the two experiments in code (5 different objects)
+
+Both experiments use the same default 5-object record set, one record per source image:
+
+```text
+dog2_standing (dog) · cat_3 (cat) · bird (bird) · giraffe (giraffe) · teddy_1 (teddy bear)
+```
+
+Selection is `NAMES=dog2_standing,cat_3,bird,giraffe,teddy_1 RETAIN_FILTER=true OBJECT_FILTER=foreground PER_IMAGE=1`
+(one record per source image stem; `PER_IMAGE` is a new option in `tools/run_cpam_edit.py`).
+
+New retain schedule options in the editor:
+
+- `RETAIN_LAYER_BANDS`: inclusive block/layer bands, indices `0..31`, e.g. `3-13` or `3-13,23-26`;
+  overrides `RETAIN_START_LAYER_FRAC`.
+- `RETAIN_SCALE_BANDS`: inclusive **1-based** scale bands, e.g. `6-8` or `6-6,11-13`;
+  runner converts to zero-based scales; overrides `RETAIN_START_SCALE`.
+
+### Experiment 2 — per-layer attention maps
+
+```bash
+# edit mode, scales 4,5,6 (mask refinement) + 13 (final detail reference)
+bash scripts/exp2_layer_probe.sh
+
+# only mask scales, or only scale 13 (plain generation)
+PROBE_SCALES=4,5,6 bash scripts/exp2_layer_probe.sh
+PROBE_MODE=gen PROBE_SCALES=13 bash scripts/exp2_layer_probe.sh
+```
+
+Outputs per record/scale under `outputs/exp2_layer_probe/<idx>_<stem>/`:
+
+- `layer_probe_s<scale>.png`: 4×8 grid of `Layer 00..31` target-probe attention maps
+- `layer_probe_s<scale>.npz`: raw maps `[32, h, w]`
+- `meta.json`, `records.jsonl`
+
+Then feed the grids to `tools/interpret_layer_probe.py`:
+
+```bash
+python tools/interpret_layer_probe.py \
+  --image outputs/exp2_layer_probe/000_dog2_standing/layer_probe_s13.png \
+  --rows 4 --cols 8 --out_dir outputs/interpret/layer_probe_s13_dog
+```
+
+### Experiment 1 — retain schedule sweep
+
+**1B: layer-position schedules at retain scales 6–13 (1-based `RETAIN_SCALE_BANDS=6-13`)**
+
+```bash
+PART=1B bash scripts/exp1_retain_schedules.sh
+```
+
+Runs under `outputs/exp1_retain_schedules/1B/<schedule>/`:
+`none`, `all_0_31`, `early_0_7`, `early_mid_8_15`, `mid_late_16_23`, `late_24_31`,
+`clean_3_13`, `noisy_14_22`, `clean_iso_3_13_23_26`, `monotonic_14_31`.
+
+**1C: scale-position schedules on the best layer band from 1B**
+
+```bash
+BEST_LAYER_BANDS=3-13 PART=1C bash scripts/exp1_retain_schedules.sh
+```
+
+(Replace `3-13` with the best layer schedule from 1B.)
+Runs under `outputs/exp1_retain_schedules/1C/<schedule>/`:
+`s5_6`, `s6_6`, `s6_8`, `s7_8`, `s9_10`, `s11_13`, `s6_13`.
+
+Score each part:
+
+```bash
+source scripts/env.sh
+python3 tools/score_edits.py --out outputs/exp1_retain_schedules/1B/scores.csv \
+  outputs/exp1_retain_schedules/1B/*/
+python3 tools/score_edits.py --out outputs/exp1_retain_schedules/1C/scores.csv \
+  outputs/exp1_retain_schedules/1C/*/
+```
+
+Schedule-to-directory maps are written to `outputs/exp1_retain_schedules/<part>/schedules.tsv`.
