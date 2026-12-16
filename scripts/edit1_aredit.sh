@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# edit1 experiment: keep scales 0-2 from source, modify the target mask through one-based scale 6
-# (zero-based s3-s5) and freeze it for the detail scales; keep AREdit bit reassembly on s4-s5.
+# edit1 experiment: keep scales 0-2 from source, AREdit-style mask on scales 4-6 (one-based),
+# continue refining the mask through the final scale, and form a substantial target mask at scale 4.
 #
 # Scale indices in edit_cpam.sh / cpam_editor.py are ZERO-BASED:
 #   s0=1x1, s1=2x2, s2=4x4, s3=6x6, s4=8x8, s5=12x12, s6=16x16, ...
 #   keep scales = 3        -> KEEP_SCALES=3 copies source residuals for s0-s2 (one-based scales 1-3)
 #   AREdit scales 4-6      -> AREDIT_START_SCALE=3 .. AREDIT_END_SCALE=5 (s3 6x6, s4 8x8, s5 12x12)
-#   mask window            -> REFINE_OBSERVE_START=3 / REFINE_APPLY_START=3 / REFINE_END_SCALE=6: the target
-#                             mask T is updated only through one-based scale 6 (zero-based s5), then frozen so
-#                             detail scales s6-s12 have a stable support. s3 is free inside the loose bound;
-#                             s4-s5 are rebuilt with the refined mask.
-#   identity bits          -> AREdit reassembly is gated to T on s4-s5 (after the loose coarse pose scale).
+#   significant scale 4    -> REFINE_OBSERVE_START=3 / REFINE_APPLY_START=3; at s3 the first AREdit mask
+#                             selects at least AREDIT_INIT_COVERAGE of the bound and the running sum is
+#                             rebuilt with that mask before s4.
+#   refine to end scale    -> REFINE_END_SCALE=13 (includes the final scale); after s5 the existing
+#                             token-CA + prompt-contrast refinement continues through the remaining scales.
 #
 # Usage (from repo root on the GPU server):
 #   # default: 5 retain_object=true foreground records: 2 dog, 2 cat, 1 other
@@ -38,22 +38,16 @@ export LIMIT="${LIMIT-5}"
 export AREDIT_MASK="${AREDIT_MASK:-1}"
 export AREDIT_START_SCALE="${AREDIT_START_SCALE:-3}"
 export AREDIT_END_SCALE="${AREDIT_END_SCALE:-5}"
-export AREDIT_BIT_THRESH="${AREDIT_BIT_THRESH:-0.05}"
+export AREDIT_BIT_THRESH="${AREDIT_BIT_THRESH:-0.2}"
 # Coverage floor is removed: forcing 35% of the dilated bound over-expanded the target mask.
 export AREDIT_INIT_COVERAGE="${AREDIT_INIT_COVERAGE:-0}"
-# AREdit reassembly preserves source bits where drop <= tau AND target p(source bit) >= 0.5,
-# gated to the current target mask T.
+# AREdit reassembly preserves source bits where drop <= tau, gated to the current target mask T.
 export AREDIT_REASSEMBLY="${AREDIT_REASSEMBLY:-1}"
-export AREDIT_MIN_KEEP_PROB="${AREDIT_MIN_KEEP_PROB:-0.5}"
-# Close small holes/gaps in the coarse target mask T.
-export REFINE_CLOSE_PX="${REFINE_CLOSE_PX:-8}"
-# Free the last kept coarse scale (s2=4x4) INSIDE the loose canvas; s0-s1 stay source everywhere.
-export LOOSE_FREE_LAST_KEEP="${LOOSE_FREE_LAST_KEEP:-1}"
 
-# Observe from s3; mask is updated at s3-s5 only (one-based scales 4-6), then frozen from s6.
+# Observe and apply from s3; refine through the final scale (s12 = 64x64).
 export REFINE_OBSERVE_START="${REFINE_OBSERVE_START:-3}"
 export REFINE_APPLY_START="${REFINE_APPLY_START:-3}"
-export REFINE_END_SCALE="${REFINE_END_SCALE:-6}"
+export REFINE_END_SCALE="${REFINE_END_SCALE:-13}"
 export REFINE_PRIOR="${REFINE_PRIOR:-0}"
 export REFINE_BOUND="${REFINE_BOUND:-0.2}"
 export REFINE_BETA="${REFINE_BETA:-0.5}"
@@ -65,7 +59,7 @@ export REFINE_CA_SELECT="${REFINE_CA_SELECT:-}"
 # r20-style coarse freedom + soft retain schedule.
 export LOOSE_REGION="${LOOSE_REGION:-bound}"
 export RETAIN_MODE="${RETAIN_MODE:-soft}"
-export RETAIN_START_SCALE="${RETAIN_START_SCALE:-6}"
+export RETAIN_START_SCALE="${RETAIN_START_SCALE:-5}"
 export RETAIN_SRC_MIN_SCALE="${RETAIN_SRC_MIN_SCALE:-0}"
 export RETAIN_START_LAYER_FRAC="${RETAIN_START_LAYER_FRAC:-0.45}"
 

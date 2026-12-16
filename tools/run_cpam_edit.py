@@ -203,12 +203,6 @@ def build_parser():
                         help='deprecated: coverage floor removed (must stay 0 in edit1)')
     parser.add_argument('--aredit_reassembly', type=int, default=1, choices=[0, 1],
                         help='ARedit bit reassembly gated to target mask T: keep source bit when drop <= tau')
-    parser.add_argument('--aredit_min_keep_prob', type=float, default=0.5,
-                        help='reassembly also requires target probability of source bit >= this')
-    parser.add_argument('--refine_close_px', type=int, default=0,
-                        help='morphological closing radius in pixels for target mask T (0 = off)')
-    parser.add_argument('--loose_free_last_keep', type=int, default=0, choices=[0, 1],
-                        help='free the last kept coarse scale (s2 4x4) inside the loose canvas')
     # S: retain
     parser.add_argument('--retain_mode', type=str, default='soft', choices=['soft', 'hard'])
     parser.add_argument('--retain_start_scale', type=int, default=8)
@@ -275,9 +269,6 @@ def edit_config(args, depth: int, refine: bool, retain: bool, src_bias) -> EditC
         aredit_bit_thresh=args.aredit_bit_thresh,
         aredit_init_coverage=args.aredit_init_coverage,
         aredit_reassembly=bool(args.aredit_reassembly),
-        aredit_min_keep_prob=args.aredit_min_keep_prob,
-        refine_close_px=args.refine_close_px,
-        loose_free_last_keep=bool(args.loose_free_last_keep),
         retain_object=retain, retain_mode=args.retain_mode, retain_start_scale=args.retain_start_scale,
         retain_start_layer=int(round(args.retain_start_layer_frac * depth)),
         retain_src_min_scale=args.retain_src_min_scale, retain_src_logit=args.retain_src_logit,

@@ -121,9 +121,6 @@ class EditConfig:
     aredit_bit_thresh: float = 0.2      # tau in p_src(source_bit) - p_tgt(source_bit) > tau
     aredit_init_coverage: float = 0.0   # deprecated; >0 is ignored (forcing bound coverage over-expanded the mask)
     aredit_reassembly: bool = False     # keep source bit if drop <= tau, gated to the target mask T (edit1 enables it)
-    aredit_min_keep_prob: float = 0.5   # reassembly keeps a source bit only if target also assigns it >= this probability
-    refine_close_px: int = 0            # morphological closing radius (pixels) for the target mask T (0 = off)
-    loose_free_last_keep: bool = False  # free the last kept coarse scale (4x4) INSIDE the loose canvas; source outside
 
     # ---- S: identity (self-attention to the source object), for records with retain_object
     retain_object: bool = False
@@ -242,17 +239,6 @@ def dilate_mask(mask: torch.Tensor, scale: float) -> torch.Tensor:
     if k % 2 == 0:
         k += 1
     return _box_max(mask, k)
-
-
-def close_mask_px(mask: torch.Tensor, radius: int) -> torch.Tensor:
-    """Morphological closing on a [H, W] mask with a square radius in pixels (fills small holes/gaps)."""
-    if radius <= 0:
-        return mask
-    m = mask.float()[None, None]
-    k = 2 * int(radius) + 1
-    m = F.max_pool2d(m, k, stride=1, padding=radius)                 # dilate
-    m = 1.0 - F.max_pool2d(1.0 - m, k, stride=1, padding=radius)     # erode
-    return m[0, 0].clamp(0, 1)
 
 
 def _otsu(x: torch.Tensor, bins: int = 64) -> float:
@@ -618,7 +604,7 @@ def aredit_bit_drop(logits_e: torch.Tensor, logits_s: torch.Tensor,
     logits_e/logits_s: raw [1, L, V] bit logits before CFG and temperature (target row E; source row S
     teacher-forced with the source bits under the null prompt). source_bits: [L, d'] source bit labels.
     drop = p_src(R_k) - p_tgt(R_k); bit_mask = drop > thresh. Returns (bit_mask [L,d'], token_score [L],
-    drop [L,d'], p_src [L,d'], p_tgt [L,d']).
+    drop [L,d']), where token_score is the fraction of editable bits per token.
     """
     L, n_bits = source_bits.shape
     if logits_e.numel() != L * n_bits * 2 or logits_s.numel() != L * n_bits * 2:
@@ -630,7 +616,7 @@ def aredit_bit_drop(logits_e: torch.Tensor, logits_s: torch.Tensor,
     p_src = ps.gather(-1, idx).squeeze(-1)
     drop = p_src - p_tgt
     bit_mask = drop > thresh
-    return bit_mask, bit_mask.float().mean(-1), drop, p_src, p_tgt
+    return bit_mask, bit_mask.float().mean(-1), drop
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -842,9 +828,8 @@ def cpam_edit(
             # ---- AREdit: per-bit adaptive mask from source-vs-target bit probability drop
             aredit_bit_mask = None
             aredit_score = None
-            aredit_p_tgt = None
             if logits_src is not None:
-                aredit_bit_mask, aredit_token_score, _, _, aredit_p_tgt = aredit_bit_drop(
+                aredit_bit_mask, aredit_token_score, _ = aredit_bit_drop(
                     raw_logits_e, logits_src, b_tok, cfg.aredit_bit_thresh)
                 aredit_score = aredit_token_score.view(pn[1], pn[2])
 
@@ -876,8 +861,6 @@ def cpam_edit(
                         else:
                             thr = _otsu(vals) if vals.numel() else 1.0
                         grow = ((R_pix > thr) & bound).float()
-                        if cfg.refine_close_px > 0 and grow.sum() > 0:
-                            grow = close_mask_px(grow, cfg.refine_close_px) * bound.float()
                         if grow.sum() > 0 and si >= cfg.refine_obj_scale:
                             masks.obj = grow
                         if masks.obj is not None:
@@ -894,15 +877,14 @@ def cpam_edit(
                 log_refine['M'].append(_to_np(MaskPyramid.frac(masks.base, fh, fw)))
                 log_refine['thresh'].append(thr)
 
-            # Keep the loose bound through the FIRST applied scale so the coarse target residual can draw the
-            # new pose freely; close the loose phase from the next scale on, after CA/D observed that loose state.
-            if mask_updated and loose and si > cfg.apply_start:
+            # Close the loose phase when the mask is first applied, before blending this scale's residual.
+            if mask_updated and loose and si == cfg.apply_start:
                 loose = False
                 masks.region = None
 
-            # Rebuild previous running sums with the updated mask once loose is closed: residuals outside the
-            # current edit mask are replaced by the exact source sum (stops earlier growth/old edits propagating).
-            if (mask_updated and not loose and cfg.blend_bg and summed_e is not None
+            # Rebuild previous running sums with the updated mask: residuals outside the current edit mask
+            # are replaced by the exact source sum (stops earlier over-growth/old-mask edits propagating).
+            if (mask_updated and cfg.blend_bg and summed_e is not None
                     and si >= max(cfg.keep_scales, cfg.blend_start_scale)):
                 with torch.autocast('cuda', enabled=False):
                     m_h = masks.blend_mask(si).to(summed_e.dtype).view(1, 1, 1, fh, fw)
@@ -917,15 +899,12 @@ def cpam_edit(
             idx = sample_with_top_k_top_p_also_inplace_modifying_logits_(
                 logits.reshape(1, -1, 2), rng=rng, top_k=cfg.top_k, top_p=cfg.top_p, num_samples=1)[:, :, 0]
             idx = idx.reshape(1, pn[1], pn[2], -1)                                      # [1, h, w, d']
-            if (cfg.aredit_reassembly and aredit_bit_mask is not None
-                    and masks.obj is not None and si > cfg.apply_start):
+            if cfg.aredit_reassembly and aredit_bit_mask is not None:
                 # Literal AREdit reassembly, gated to the NEW target mask T: keep the source bit where the
-                # target prompt does not disfavour it. Skipped on the first loose apply scale (s3) so the coarse
-                # pose is sampled freely; active on s4-s5 after CA/D has localised the new pose.
-                gate_tok = MaskPyramid.frac(masks.obj, pn[1], pn[2]).flatten() > cfg.q_fg_thresh
-                keep_source = ((~aredit_bit_mask)
-                               & (aredit_p_tgt >= cfg.aredit_min_keep_prob)
-                               & gate_tok.unsqueeze(-1))
+                # target prompt does not disfavour it; do not preserve source bits in vacated old-pose cells.
+                gate = masks.obj if masks.obj is not None else masks.base
+                gate_tok = MaskPyramid.frac(gate, pn[1], pn[2]).flatten() > cfg.q_fg_thresh
+                keep_source = (~aredit_bit_mask) & gate_tok.unsqueeze(-1)
                 src_tok = b_tok.view(1, pn[1], pn[2], -1).to(idx.dtype)
                 idx = torch.where(keep_source.view(1, pn[1], pn[2], -1), src_tok, idx)
             if model.apply_spatial_patchify:
@@ -934,20 +913,7 @@ def cpam_edit(
             bits_src = bits_src.reshape(bits_edit.shape).to(bits_edit.dtype)
 
             # ---- edited residual of this scale
-            if si < cfg.keep_scales:
-                if (cfg.loose_free_last_keep and si == cfg.keep_scales - 1
-                        and cfg.loose_region != 'none' and masks.region is not None):
-                    # Keep s0-s1 source everywhere; at the last kept scale (s2, 4x4) allow the target
-                    # residual INSIDE the loose canvas while the source is kept outside it. This gives the
-                    # coarse pose freedom without losing the source prefix for background/other tokens.
-                    tok_h, tok_w = bits_edit.shape[2], bits_edit.shape[3]
-                    region_tok = MaskPyramid.frac(masks.region, tok_h, tok_w) > cfg.q_fg_thresh
-                    bits = torch.where(region_tok.view(1, 1, tok_h, tok_w, 1).bool(),
-                                       bits_edit, bits_src)
-                else:
-                    bits = bits_src
-            else:
-                bits = bits_edit
+            bits = bits_src if si < cfg.keep_scales else bits_edit
             codes_e = vae.quantizer.lfq.indices_to_codes(bits, label_type='bit_label')      # [1, d, 1, h', w']
             codes_s = vae.quantizer.lfq.indices_to_codes(bits_src, label_type='bit_label')
 

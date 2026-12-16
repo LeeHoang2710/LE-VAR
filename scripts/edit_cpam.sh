@@ -156,7 +156,4 @@ python3 "${SCRIPT:-tools/run_cpam_edit.py}" \
     --aredit_bit_thresh "${AREDIT_BIT_THRESH:-0.2}" \
     --aredit_init_coverage "${AREDIT_INIT_COVERAGE:-0.35}" \
     --aredit_reassembly "${AREDIT_REASSEMBLY:-1}" \
-    --aredit_min_keep_prob "${AREDIT_MIN_KEEP_PROB:-0.5}" \
-    --refine_close_px "${REFINE_CLOSE_PX:-0}" \
-    --loose_free_last_keep "${LOOSE_FREE_LAST_KEEP:-0}" \
     "$@"
