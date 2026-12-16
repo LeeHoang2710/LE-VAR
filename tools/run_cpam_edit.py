@@ -204,45 +204,11 @@ def build_parser():
     parser.add_argument('--aredit_reassembly', type=int, default=1, choices=[0, 1],
                         help='ARedit bit reassembly gated to target mask T: keep source bit when drop <= tau')
     parser.add_argument('--aredit_min_keep_prob', type=float, default=0.5,
-                        help='deprecated; kept for CLI compatibility')
-    parser.add_argument('--aredit_flip_max_prob', type=float, default=0.25,
-                        help='flip a source bit only if target assigns it <= this probability (strong opposite)')
+                        help='reassembly also requires target probability of source bit >= this')
     parser.add_argument('--refine_close_px', type=int, default=0,
                         help='morphological closing radius in pixels for target mask T (0 = off)')
     parser.add_argument('--loose_free_last_keep', type=int, default=0, choices=[0, 1],
                         help='free the last kept coarse scale (s2 4x4) inside the loose canvas')
-    # DINOv2 correspondence identity transfer + old-pose cleanup (edit1)
-    parser.add_argument('--corr_retain', type=int, default=0, choices=[0, 1],
-                        help='enable DINOv2 dense correspondence source K/V injection from corr_start_scale')
-    parser.add_argument('--corr_model', type=str, default='facebook/dinov2-base')
-    parser.add_argument('--corr_dino_size', type=int, default=448,
-                        help='longest DINOv2 input side (multiple of patch size 14; 448 -> 32x32 patches)')
-    parser.add_argument('--corr_anchor_scale', type=int, default=5,
-                        help='zero-based scale after which the partial edit is decoded for correspondence (5=12x12)')
-    parser.add_argument('--corr_start_scale', type=int, default=6,
-                        help='first zero-based scale using correspondence injection (6=16x16)')
-    parser.add_argument('--corr_start_layer_frac', type=float, default=0.45,
-                        help='first block using correspondence injection / depth')
-    parser.add_argument('--corr_topk', type=int, default=4,
-                        help='top-k source object tokens matched per target token')
-    parser.add_argument('--corr_alpha', type=float, default=1.0,
-                        help='strength of injected matched source value residual')
-    parser.add_argument('--corr_sim_temp', type=float, default=1.0,
-                        help='temperature on content similarity among top-k matched source keys')
-    parser.add_argument('--corr_dino_logit', type=float, default=0.0,
-                        help='optional weight of DINO cosine similarity in top-k injection logits')
-    parser.add_argument('--corr_src_mask_thresh', type=float, default=0.25,
-                        help='source DINO patch is an object candidate if M_0 area fraction > this')
-    parser.add_argument('--corr_src_scale', type=int, default=-1,
-                        help='source K/V scale to gather (-1 = current scale)')
-    parser.add_argument('--corr_disable_retain', type=int, default=0, choices=[0, 1],
-                        help='disable old pooled/RoPE soft retain when correspondence is enabled')
-    parser.add_argument('--vacate_cleanup', type=int, default=0, choices=[0, 1],
-                        help='fill M_0 \\ T latent cells with propagated source background at rebuild')
-    parser.add_argument('--vacate_fill_iters', type=int, default=64,
-                        help='3x3 background latent propagation steps for vacate cleanup')
-    parser.add_argument('--vacate_fill_thresh', type=float, default=0.25,
-                        help='latent cell is vacated if its pixel fraction of M_0 \\ T exceeds this')
     # S: retain
     parser.add_argument('--retain_mode', type=str, default='soft', choices=['soft', 'hard'])
     parser.add_argument('--retain_start_scale', type=int, default=8)
@@ -310,25 +276,8 @@ def edit_config(args, depth: int, refine: bool, retain: bool, src_bias) -> EditC
         aredit_init_coverage=args.aredit_init_coverage,
         aredit_reassembly=bool(args.aredit_reassembly),
         aredit_min_keep_prob=args.aredit_min_keep_prob,
-        aredit_flip_max_prob=args.aredit_flip_max_prob,
         refine_close_px=args.refine_close_px,
         loose_free_last_keep=bool(args.loose_free_last_keep),
-        corr_retain=bool(args.corr_retain),
-        corr_model=args.corr_model,
-        corr_dino_size=args.corr_dino_size,
-        corr_anchor_scale=args.corr_anchor_scale,
-        corr_start_scale=args.corr_start_scale,
-        corr_start_layer=int(round(args.corr_start_layer_frac * depth)),
-        corr_topk=args.corr_topk,
-        corr_alpha=args.corr_alpha,
-        corr_sim_temp=args.corr_sim_temp,
-        corr_dino_logit=args.corr_dino_logit,
-        corr_src_mask_thresh=args.corr_src_mask_thresh,
-        corr_src_scale=args.corr_src_scale,
-        corr_disable_retain=bool(args.corr_disable_retain),
-        vacate_cleanup=bool(args.vacate_cleanup),
-        vacate_fill_iters=args.vacate_fill_iters,
-        vacate_fill_thresh=args.vacate_fill_thresh,
         retain_object=retain, retain_mode=args.retain_mode, retain_start_scale=args.retain_start_scale,
         retain_start_layer=int(round(args.retain_start_layer_frac * depth)),
         retain_src_min_scale=args.retain_src_min_scale, retain_src_logit=args.retain_src_logit,
@@ -505,13 +454,10 @@ def main():
                         print(f'  skip {prefix}_edited.png')
                         continue
                     cfg = edit_config(args, depth, refine, retain, src_bias)
-                    out = cpam_edit(infinity, vae, scale_schedule, src_bits, text_cond, mask_t, cfg,
-                                    obj_token_ids=obj_ids, source_image=src_np)
+                    out = cpam_edit(infinity, vae, scale_schedule, src_bits, text_cond, mask_t, cfg, obj_token_ids=obj_ids)
 
                     save_png(prefix + '_edited.png', out['edited'])
                     save_png(prefix + '_mask_pred.png', mask_png(out['mask']))
-                    if out.get('corr') is not None:
-                        np.savez_compressed(prefix + '_corr.npz', **out['corr'])
                     if out.get('obj') is not None:                       # target (new-object) map, last refined scale
                         save_png(prefix + '_mask_obj.png', mask_png(out['obj']))
                     if not osp.exists(osp.join(rec_dir, 'recon.png')):
@@ -539,7 +485,6 @@ def main():
                             mask_area_input=area0, mask_area_pred=area,
                             change_in=change_in, change_out=change_out, recon_err_in=recon_in,
                             refine_thresh=out['refine']['thresh'], src_bias=src_bias,
-                            corr_stats=out.get('corr_stats', {}), vacate_stats=out.get('vacate_stats', []),
                             edited=prefix + '_edited.png', mask_pred=prefix + '_mask_pred.png',
                         )) + '\n')
                     print(f'  saved {prefix}_edited.png  (mask area {area0:.3f} -> {area:.3f}; '

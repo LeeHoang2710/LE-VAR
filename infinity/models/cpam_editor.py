@@ -44,8 +44,6 @@ from torch.nn.functional import scaled_dot_product_attention as slow_attn
 
 from infinity.models.basic import AdaLNBeforeHead, apply_rotary_emb
 from infinity.models.infinity import sample_with_top_k_top_p_also_inplace_modifying_logits_
-from infinity.models.corr_utils import (extract_dino_features, compute_correspondence, grid_matches,
-                                        fill_vacated_latent)
 
 ROW_E, ROW_U, ROW_S = 0, 1, 2
 EDIT_ROWS = slice(0, 2)      # rows E and U
@@ -123,32 +121,9 @@ class EditConfig:
     aredit_bit_thresh: float = 0.2      # tau in p_src(source_bit) - p_tgt(source_bit) > tau
     aredit_init_coverage: float = 0.0   # deprecated; >0 is ignored (forcing bound coverage over-expanded the mask)
     aredit_reassembly: bool = False     # keep source bit if drop <= tau, gated to the target mask T (edit1 enables it)
-    aredit_min_keep_prob: float = 0.5   # deprecated (kept for CLI compatibility); flip_max_prob is used instead
-    aredit_flip_max_prob: float = 0.25  # flip a source bit only if target assigns it <= this probability (strong opposite)
+    aredit_min_keep_prob: float = 0.5   # reassembly keeps a source bit only if target also assigns it >= this probability
     refine_close_px: int = 0            # morphological closing radius (pixels) for the target mask T (0 = off)
     loose_free_last_keep: bool = False  # free the last kept coarse scale (4x4) INSIDE the loose canvas; source outside
-
-    # ---- C: DINOv2 dense-correspondence identity transfer (edit1)
-    # After the coarse pose is formed (at corr_anchor_scale), match target object tokens to source object
-    # tokens in M_0 by DINOv2 dense feature cosine similarity, then inject the matched source K/V into the
-    # self-attention output of the target queries from corr_start_scale / corr_start_layer on.
-    corr_retain: bool = False
-    corr_model: str = 'facebook/dinov2-base'
-    corr_dino_size: int = 448           # longest input side to DINOv2 (multiple of patch size 14)
-    corr_anchor_scale: int = 5          # decode partial edit after this zero-based scale (s5 = 12x12)
-    corr_start_scale: int = 6           # first zero-based scale using correspondence injection (s6 = 16x16)
-    corr_start_layer: int = 14          # first block using correspondence injection
-    corr_topk: int = 4                  # top-k matched source object tokens per target token
-    corr_alpha: float = 1.0             # residual strength of injected source values
-    corr_sim_temp: float = 1.0          # temperature on query-key content similarity over top-k matches
-    corr_dino_logit: float = 0.0        # optional weight on DINO cosine similarity in the top-k logits
-    corr_src_mask_thresh: float = 0.25  # candidate source patch if M_0 area fraction > this
-    corr_src_scale: int = -1            # source K/V scale (-1 = same scale as the current target scale)
-    corr_disable_retain: bool = False   # disable the old pooled/RoPE soft retain when correspondence is on
-    # ---- old-pose cleanup (edit1)
-    vacate_cleanup: bool = False        # fill M_0 \ T latent cells from surrounding source background at rebuild
-    vacate_fill_iters: int = 64         # background latent propagation steps
-    vacate_fill_thresh: float = 0.25    # latent cell is vacated if its pixel fraction of M_0 \ T exceeds this
 
     # ---- S: identity (self-attention to the source object), for records with retain_object
     retain_object: bool = False
@@ -185,10 +160,8 @@ class EditConfig:
 
     @property
     def needs_source_row(self) -> bool:
-        # vacate reads the source background K/V; AREdit reads the source stream's bit probabilities;
-        # correspondence retain injects matched source K/V
-        return (self.route or self.retain_object or self.vacate_bg_kv or self.aredit_mask
-                or self.corr_retain)
+        # vacate reads the source background K/V; AREdit reads the source stream's bit probabilities
+        return self.route or self.retain_object or self.vacate_bg_kv or self.aredit_mask
 
     @property
     def observe_start(self) -> int:
@@ -396,12 +369,6 @@ class EditContext:
                 self.ca_select.setdefault(int(b), []).append(int(h))
         # optional probe (tools/ca_probe.py): callable(si, layer_idx, attn [H, L, N]) with attribute max_scale
         self.ca_probe = None
-        # DINOv2 correspondence state (edit1)
-        self.corr_ready = False
-        self.corr_state = None              # dict from corr_utils.compute_correspondence
-        self.corr_cur = None                # per-scale matched source indices / similarities
-        self.corr_stats = {}
-        self.vacate_stats = []
 
     def prompt_mask_active(self) -> bool:
         return self.cfg.prompt_mask and self.si >= self.cfg.prompt_mask_start
@@ -415,14 +382,7 @@ class EditContext:
 
     def retain_active(self, layer_idx: int) -> bool:
         c = self.cfg
-        if c.corr_retain and c.corr_disable_retain:
-            return False
         return c.retain_object and self.si >= c.retain_start_scale and layer_idx >= c.retain_start_layer
-
-    def corr_active(self, layer_idx: int) -> bool:
-        c = self.cfg
-        return (c.corr_retain and self.corr_ready and self.corr_cur is not None
-                and self.si >= c.corr_start_scale and layer_idx >= c.corr_start_layer)
 
     def refine_scale(self) -> bool:
         """Scale whose maps are observed (accumulated into R)."""
@@ -516,11 +476,9 @@ def edited_self_attention(sa, x: torch.Tensor, ctx: EditContext, layer_idx: int)
         v = v.contiguous()
     else:
         q, k, v = q.contiguous(), k.contiguous(), v.contiguous()
-    # Raw (pre-RoPE) queries / source keys are needed by no-RoPE retain and by DINO correspondence injection.
     no_rope = (not ctx.cfg.retain_src_rope) and ctx.cfg.retain_object and B > ROW_S
-    need_raw_src = B > ROW_S and (no_rope or ctx.cfg.corr_retain)
-    q_raw = q if need_raw_src else None                     # un-rotated queries
-    k_src_raw = k[ROW_S:ROW_S + 1] if need_raw_src else None
+    q_raw = q if no_rope else None                          # un-rotated queries / source keys (retain without RoPE)
+    k_src_raw = k[ROW_S:ROW_S + 1] if no_rope else None
     q, k = apply_rotary_emb(q, k, ctx.scale_schedule, ctx.rope2d_freqs_grid, sa.pad_to_multiplier, sa.rope2d_normalized_by_hw, ctx.si)
 
     # KV cache over scales (one cache per row; row S's cache is the source K/V)
@@ -528,11 +486,8 @@ def edited_self_attention(sa, x: torch.Tensor, ctx: EditContext, layer_idx: int)
         sa.cached_k, sa.cached_v = k, v
         sa.cached_k_src_raw = k_src_raw
     else:
-        if k_src_raw is not None:
-            if getattr(sa, 'cached_k_src_raw', None) is None:
-                sa.cached_k_src_raw = k_src_raw
-            else:
-                k_src_raw = sa.cached_k_src_raw = torch.cat((sa.cached_k_src_raw, k_src_raw), dim=2)
+        if no_rope:
+            k_src_raw = sa.cached_k_src_raw = torch.cat((sa.cached_k_src_raw, k_src_raw), dim=2)
         k = sa.cached_k = torch.cat((sa.cached_k, k), dim=2)
         v = sa.cached_v = torch.cat((sa.cached_v, v), dim=2)
 
@@ -555,27 +510,6 @@ def edited_self_attention(sa, x: torch.Tensor, ctx: EditContext, layer_idx: int)
         oup[EDIT_ROWS, :, m.q_vac_idx] = vattn(q, k, v, m.q_vac_idx, m.key_bg, sa.scale).to(oup.dtype)
     if ctx.cfg.retain_bg_kv and not ctx.cfg.route and m.q_bg_idx.numel() and ctx.retain_active(layer_idx):
         oup[EDIT_ROWS, :, m.q_bg_idx] = _masked_source_attn(q, k, v, m.q_bg_idx, m.key_bg, sa.scale).to(oup.dtype)
-
-    # ---- C: DINOv2 correspondence identity injection.
-    # Target queries in T attend (content-only, pre-RoPE) to the matched source object K/V from the source
-    # row cache, with source tokens chosen by dense semantic correspondence instead of coordinates/RoPE.
-    if (ctx.corr_active(layer_idx) and m.q_fg_idx.numel()
-            and q_raw is not None and getattr(sa, 'cached_k_src_raw', None) is not None):
-        q_idx = m.q_fg_idx
-        src_idx = ctx.corr_cur['src_idx_abs'][q_idx]                 # [nq, k] flat indices into source cache
-        k_src = sa.cached_k_src_raw[:, :, src_idx]                   # [1, H, nq, k, c]
-        v_src = sa.cached_v[ROW_S:ROW_S + 1][:, :, src_idx]          # [1, H, nq, k, c]
-        qs = q_raw[EDIT_ROWS][:, :, q_idx].float()                   # [2, H, nq, c]
-        ks = k_src.float().expand(qs.shape[0], -1, -1, -1, -1)
-        vs = v_src.to(qs.dtype).expand(qs.shape[0], -1, -1, -1, -1)
-        scores = torch.einsum('bhnc,bhnkc->bhnk', qs, ks) / max(float(ctx.cfg.corr_sim_temp), 1e-6)
-        if ctx.cfg.corr_dino_logit != 0.0:
-            sims = ctx.corr_cur['sims'][q_idx].to(device=scores.device, dtype=scores.dtype)
-            scores = scores + float(ctx.cfg.corr_dino_logit) * sims.unsqueeze(0).unsqueeze(0)
-        w_src = scores.softmax(-1)
-        inj = torch.einsum('bhnk,bhnkc->bhnc', w_src, vs)            # [2, H, nq, c]
-        oup[EDIT_ROWS, :, q_idx] = (oup[EDIT_ROWS, :, q_idx].float()
-                                    + float(ctx.cfg.corr_alpha) * inj).to(oup.dtype)
 
     oup = oup.transpose(1, 2).reshape(B, L, C)
     return sa.proj_drop(sa.proj(oup))
@@ -752,13 +686,6 @@ def _to_np(t: torch.Tensor) -> np.ndarray:
     return t.detach().float().cpu().numpy()
 
 
-def _decode_summed(vae, summed: torch.Tensor) -> np.ndarray:
-    """Running residual sum [1, d, 1, fh, fw] -> uint8 HxWx3 RGB image."""
-    img = vae.decode(summed.squeeze(-3))
-    img = (img + 1) / 2
-    return img[0].permute(1, 2, 0).mul(255).clamp(0, 255).to(torch.uint8).cpu().numpy()
-
-
 @torch.no_grad()
 def cpam_edit(
     model,
@@ -770,7 +697,6 @@ def cpam_edit(
     cfg: EditConfig,
     obj_token_ids: Optional[List[int]] = None,
     ca_probe=None,
-    source_image=None,
 ):
     """
     :param scale_schedule: [(1, h_i, w_i)] token grid of each scale (Infinity's scale_schedule)
@@ -778,8 +704,6 @@ def cpam_edit(
     :param tgt_text_cond: encode_prompt(target_text) = (kv_compact, lens, cu_seqlens_k, Ltext), batch of 1
     :param mask_hw: [H, W] float {0,1} edit mask M_0 on the pixel grid of the encoded image
     :param ca_probe: optional callable(si, layer_idx, attn [H, L, N]) with attribute max_scale (tools/ca_probe.py)
-    :param source_image: optional source RGB image (PIL / uint8 HxWx3 / tensor) for DINOv2 correspondence;
-                         when None and corr_retain is on, the partial source decode is used instead
     :return: dict(edited, recon: uint8 HxWx3 RGB; mask: final M [H, W]; mask0: M_0 [H, W];
                   blend: per-scale m_i on the finest grid; refine: per-scale maps of the refinement window)
     """
@@ -856,26 +780,6 @@ def cpam_edit(
         loose = True
     log_refine = dict(scales=[], C=[], D=[], E=[], R=[], M=[], thresh=[])
     log_blend = []
-    corr_out = None
-
-    def _clean_vacated(summed_e_cur, summed_s_cur, si_, stage_):
-        """Fill M_0 \\ T cells of the running edit sum with propagated clean source background latent."""
-        if (not cfg.vacate_cleanup or masks.obj is None or summed_e_cur is None or summed_s_cur is None
-                or si_ < cfg.apply_start):
-            return summed_e_cur
-        vac_px = ((masks.base0 > 0.5) & (masks.obj <= cfg.vacate_thresh)).float()
-        if not bool(vac_px.any()):
-            return summed_e_cur
-        fill_lat = MaskPyramid.frac(vac_px, fh, fw) > cfg.vacate_fill_thresh
-        known_lat = MaskPyramid.frac(masks.base0, fh, fw) <= 0.5
-        before = summed_e_cur.float()
-        filled = fill_vacated_latent(summed_e_cur, fill_lat, known_lat, reference=summed_s_cur,
-                                     iters=cfg.vacate_fill_iters)
-        delta = float((filled.float() - before).abs().mean().item()) if filled.numel() else 0.0
-        ctx.vacate_stats.append(dict(scale=int(si_), stage=str(stage_),
-                                     fill_cells=int(fill_lat.sum().item()),
-                                     known_cells=int(known_lat.sum().item()), delta=delta))
-        return filled
 
     rng = None
     if cfg.seed is not None:
@@ -898,17 +802,6 @@ def cpam_edit(
             ctx.si = si
             ctx.ca_map_sum, ctx.ca_map_cnt = None, 0
             masks.prepare(si)
-
-            # Per-scale DINO correspondence -> source token indices on the chosen source scale grid.
-            ctx.corr_cur = None
-            if (cfg.corr_retain and ctx.corr_ready and ctx.corr_state is not None
-                    and si >= cfg.corr_start_scale and si > cfg.corr_anchor_scale):
-                s_src = si if cfg.corr_src_scale < 0 else min(int(cfg.corr_src_scale), si)
-                hs, ws = scale_schedule[s_src][1], scale_schedule[s_src][2]
-                src_offset = sum(scale_schedule[t][1] * scale_schedule[t][2] for t in range(s_src))
-                gm = grid_matches(ctx.corr_state, pn[1], pn[2], hs, ws)
-                ctx.corr_cur = dict(src_idx_abs=(gm['src_idx'] + src_offset).to(device),
-                                    sims=gm['sims'].to(device), src_scale=s_src)
 
             layer_idx = 0
             for chunk_idx, chunk in enumerate(chunks):
@@ -1015,11 +908,6 @@ def cpam_edit(
                     m_h = masks.blend_mask(si).to(summed_e.dtype).view(1, 1, 1, fh, fw)
                 summed_e = m_h * summed_e + (1 - m_h) * summed_s
 
-            # Old-pose cleanup at rebuild: M_0 \ T (vacated old silhouette) must be background, not an
-            # old-object residual. Fill those coarse latent cells from surrounding clean source background.
-            if mask_updated and not loose:
-                summed_e = _clean_vacated(summed_e, summed_s, si, 'rebuild')
-
             # ---- L: soft source bias on object tokens
             if lam > 0:
                 fgw = masks.q_fg_bool.view(L, 1, 1).float()
@@ -1030,18 +918,14 @@ def cpam_edit(
                 logits.reshape(1, -1, 2), rng=rng, top_k=cfg.top_k, top_p=cfg.top_p, num_samples=1)[:, :, 0]
             idx = idx.reshape(1, pn[1], pn[2], -1)                                      # [1, h, w, d']
             if (cfg.aredit_reassembly and aredit_bit_mask is not None
-                    and si >= cfg.aredit_start_scale):
-                # Source-anchored AREdit reassembly:
-                #   gate = new-object target mask T when available, else M0 (s2 before refinement)
-                #   keep the source bit by default inside the gate; flip to the target sample ONLY when the
-                #   source-row probability drops (drop > tau) AND the target assigns the source bit a low
-                #   probability (<= flip_max_prob) - i.e. the target strongly prefers the opposite bit.
-                # This keeps colour/breed/coat identity at coarse scales s2-s3 (which is where the previous
-                # runs lost the breed) instead of flipping every bit whose probability merely moved.
-                gate = masks.obj if masks.obj is not None else masks.base0
-                gate_tok = MaskPyramid.frac(gate, pn[1], pn[2]).flatten() > cfg.q_fg_thresh
-                flip_source = aredit_bit_mask & (aredit_p_tgt <= cfg.aredit_flip_max_prob)
-                keep_source = (~flip_source) & gate_tok.unsqueeze(-1)
+                    and masks.obj is not None and si > cfg.apply_start):
+                # Literal AREdit reassembly, gated to the NEW target mask T: keep the source bit where the
+                # target prompt does not disfavour it. Skipped on the first loose apply scale (s3) so the coarse
+                # pose is sampled freely; active on s4-s5 after CA/D has localised the new pose.
+                gate_tok = MaskPyramid.frac(masks.obj, pn[1], pn[2]).flatten() > cfg.q_fg_thresh
+                keep_source = ((~aredit_bit_mask)
+                               & (aredit_p_tgt >= cfg.aredit_min_keep_prob)
+                               & gate_tok.unsqueeze(-1))
                 src_tok = b_tok.view(1, pn[1], pn[2], -1).to(idx.dtype)
                 idx = torch.where(keep_source.view(1, pn[1], pn[2], -1), src_tok, idx)
             if model.apply_spatial_patchify:
@@ -1085,59 +969,21 @@ def cpam_edit(
                 up_e = m_i * up_e + (1 - m_i) * up_s
             summed_e = up_e if summed_e is None else summed_e + up_e
             summed_s = up_s if summed_s is None else summed_s + up_s
-
-            # Keep the vacated old-pose region as clean background after every detail-scale residual too
-            # (no old-pose ghost can survive from a single coarse/detail residual or from s0-s2 source bits).
-            if not loose:
-                summed_e = _clean_vacated(summed_e, summed_s, si, 'after')
-
-            # ---- C: DINOv2 correspondence anchor.
-            # Decode the partial edited image after the coarse pose is formed, extract dense source/target
-            # features, and cache the top-k semantic source matches for all later scales.
-            if (cfg.corr_retain and si == cfg.corr_anchor_scale and si < n - 1
-                    and summed_e is not None and not ctx.corr_ready):
-                try:
-                    src_img = source_image if source_image is not None else _decode_summed(vae, summed_s)
-                    ed_partial = _decode_summed(vae, summed_e)
-                    f_src = extract_dino_features(src_img, model_name=cfg.corr_model,
-                                                  device=summed_e.device, size=cfg.corr_dino_size)
-                    f_tgt = extract_dino_features(ed_partial, model_name=cfg.corr_model,
-                                                  device=summed_e.device, size=cfg.corr_dino_size)
-                    sh, sw = f_src.shape[0], f_src.shape[1]
-                    m0_patch = MaskPyramid.frac(masks.base0, sh, sw) > cfg.corr_src_mask_thresh
-                    corr_state = compute_correspondence(f_tgt, f_src, m0_patch, topk=cfg.corr_topk)
-                    ctx.corr_state = corr_state
-                    ctx.corr_ready = True
-                    ctx.corr_stats = dict(
-                        anchor_scale=int(si), src_grid=[int(sh), int(sw)],
-                        tgt_grid=[int(f_tgt.shape[0]), int(f_tgt.shape[1])],
-                        candidates=int(m0_patch.sum().item()),
-                        mean_sim=float(corr_state['sims'].mean().item()),
-                        min_sim=float(corr_state['sims'].min().item()),
-                    )
-                    corr_out = dict(coords=_to_np(corr_state['coords']),
-                                    sims=_to_np(corr_state['sims']),
-                                    src_grid=np.asarray([sh, sw]),
-                                    tgt_grid=_to_np(corr_state['tgt_grid']))
-                    print(f'[corr] anchor s{si}: dino grid {f_tgt.shape[0]}x{f_tgt.shape[1]} <- {sh}x{sw}, '
-                          f'candidates={int(m0_patch.sum().item())}, '
-                          f'mean_sim={corr_state["sims"].mean().item():.3f}')
-                except Exception as e:
-                    import traceback
-                    traceback.print_exc()
-                    print(f'[corr] disabled after error at scale {si}: {e}')
-                    ctx.corr_ready = False
             if si != n - 1:
                 last_stage = _next_stage(model, summed_e, summed_s, vae_scale_schedule[si + 1], up_mode, n_rows)
     finally:
         for b in model.unregistered_blocks:
             b.sa.kv_caching(False)
 
-    return dict(edited=_decode_summed(vae, summed_e), recon=_decode_summed(vae, summed_s),
+    def _decode(summed):
+        img = vae.decode(summed.squeeze(-3))                          # [1, 3, H, W] in [-1, 1], RGB
+        img = (img + 1) / 2
+        return img[0].permute(1, 2, 0).mul(255).clamp(0, 255).to(torch.uint8).cpu().numpy()
+
+    return dict(edited=_decode(summed_e), recon=_decode(summed_s),
                 mask=_to_np(masks.base), mask0=_to_np(masks.base0),
                 obj=None if masks.obj is None else _to_np(masks.obj),        # new-object (target) map, refine only
-                blend=log_blend, refine=log_refine,
-                corr=corr_out, corr_stats=ctx.corr_stats, vacate_stats=ctx.vacate_stats)
+                blend=log_blend, refine=log_refine)
 
 
 _HEAD_STOP = {'with', 'in', 'on', 'of', 'to', 'next', 'over', 'from', 'for', 'at', 'behind', 'facing', 'and', 'under',

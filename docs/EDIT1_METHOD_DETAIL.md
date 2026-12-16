@@ -27,7 +27,7 @@ The method has four phases by scale:
 | Zero-based scales | One-based scales | What happens |
 |---|---|---|
 | `s0-s2` | 1–3 | source prefix: `s0-s1` copied from source everywhere; `s2` copied from source **outside** the loose canvas and target-sampled **inside** it |
-| `s2-s5` | 3–6 | target generation; source-anchored AREdit bit reassembly from `s2`; target mask `T` refinement on `s3-s5`; `s3` is free inside the loose canvas |
+| `s3-s5` | 4–6 | target generation + target mask `T` refinement; AREdit bit reassembly on `s4-s5`; `s3` is free inside the loose canvas |
 | `s6` | 7 | mask is frozen; soft source-object retain starts |
 | `s6-s12` | 7–13 | detail/polish scales under a fixed mask `M = M0 ∪ T`; no more mask updates or running-sum rebuilds |
 
@@ -228,28 +228,28 @@ summed_s += up(source_residual)
 - At `s2`, because `s2 < keep_scales`, the target-sampled bits are selected directly by this
   token rule (no blend at `s2`).
 
-### 3.7 Source-anchored AREdit bit reassembly (`s2-s5`)
+### 3.7 AREdit bit reassembly (`s4-s5`)
 
-When `aredit_reassembly=1` and `si >= AREDIT_START_SCALE=2`, the sampled target bits are reassembled
-on the current token grid before patchify. The spatial gate is `M0` at `s2` (no target mask exists
-yet) and the current target mask `T = masks.obj` at `s3-s5`:
+When `aredit_reassembly=1`, row-S bits exist, `masks.obj` exists, and `si > apply_start`
+(so not on the loose `s3` scale), the sampled target bits are reassembled on the current
+token grid before patchify:
 
 ```
-gate_tok = area_fraction(gate on token grid) > q_fg_thresh
-flip_source = editable_bit & (p_tgt(source_bit) <= AREDIT_FLIP_MAX_PROB)   # 0.25
-keep_source = (~flip_source) & gate_tok
+gate_tok = area_fraction(T on token grid) > q_fg_thresh      # token in target mask T
+keep_source = (~editable_bit)
+              & (p_tgt(source_bit) >= AREDIT_MIN_KEEP_PROB)  # 0.5
+              & gate_tok
 idx = where(keep_source, source_bits, sampled_target_bits)
 ```
 
-- Inside the gate: source bits are kept **by default** (colour/breed/coat/face). A bit flips to the
-  target sample only if `drop > tau` (0.05) AND the target strongly prefers the opposite bit
-  (`p_tgt(source_bit) <= 0.25`).
-- Applying this from `s2` is essential: the trajectory images showed the breed/colour changed by
-  scale 4 (`s3`), before the old `s4-s5`-only reassembly could act; bit anchor now protects `s2-s5`.
-- At `s2` the gate is `M0` (source object); target bits are still free outside `M0` inside the loose
-  canvas for new pose extension. At `s3-s5` the gate is `T`; vacated old-pose cells outside `T` do not
-  keep source bits.
-- After `s5` reassembly stops; `s6+` samples pure target bits under the frozen mask.
+- Inside `T`: bits the target prompt does not disfavour **and** still assigns ≥ 0.5 probability
+  keep the source bit (identity/coat/face); other bits use the target sample (pose/action).
+- Outside `T`: no source-bit reuse (`keep_source` false), so vacated old-pose cells cannot
+  reintroduce old-pose bits.
+- The `p_tgt >= 0.5` condition prevents hybrid source/target bit combinations that produced
+  blurry/melted detail; `tau=0.05` allows more pose bits to flip.
+- Active only on `s4, s5` (within the AREdit window `s3-s5`); `s6+` samples pure target bits
+  under the frozen mask.
 
 ### 3.8 Decode and outputs
 
@@ -276,11 +276,11 @@ thresholds, blend masks), plus `results.jsonl` and `args.json`.
 | `KEEP_SCALES` | 3 | copy source residuals for `s0-s2`; `s2` is freed inside the loose canvas by `LOOSE_FREE_LAST_KEEP` |
 | `LOOSE_FREE_LAST_KEEP` | 1 | target-sample `s2` (4×4) inside the loose canvas; source outside |
 | `AREDIT_MASK` | 1 | enable AREdit source-vs-target bit-drop mask |
-| `AREDIT_START_SCALE` / `AREDIT_END_SCALE` | 2 / 5 | zero-based `s2-s5` (one-based scales 3–6) |
+| `AREDIT_START_SCALE` / `AREDIT_END_SCALE` | 3 / 5 | zero-based `s3-s5` (one-based scales 4–6) |
 | `AREDIT_BIT_THRESH` | 0.05 | `tau` on `p_src(source_bit) - p_tgt(source_bit)` |
 | `AREDIT_INIT_COVERAGE` | 0 | disabled (deprecated coverage floor) |
-| `AREDIT_REASSEMBLY` | 1 | source-anchored bit reassembly from `s2-s5` (gate `M0` at `s2`, `T` at `s3-s5`) |
-| `AREDIT_FLIP_MAX_PROB` | 0.25 | flip source bit only if target assigns it probability ≤ 0.25 (strong opposite) |
+| `AREDIT_REASSEMBLY` | 1 | enable bit reassembly, gated to `T` and active on `s4-s5` |
+| `AREDIT_MIN_KEEP_PROB` | 0.5 | reassembly keeps source bit only if `p_tgt(source_bit) >= 0.5` |
 | `REFINE_OBSERVE_START` / `REFINE_APPLY_START` | 3 / 3 | observe and update `T` from `s3` |
 | `REFINE_END_SCALE` | 6 | refinement window stops before `s6`; `s3,s4,s5` only, then frozen |
 | `REFINE_BOUND` | 0.2 | growth bound = dilation of `M0` by `2*0.2*sqrt(area)` |
@@ -342,9 +342,13 @@ the mask is frozen at `s5`) lets pose formation finish first, then retain recove
 appearance/identity at detail scales. Retain queries are restricted to `T` (new-object
 support), not `M0` or the full historical union.
 
-### 5.5 Why reassembly is source-anchored (`p_tgt <= 0.25` to flip)
+### 5.5 Why reassembly has the `p_tgt >= 0.5` check
 
-Sampling only some bits from source and others from target can create a code that is neither the source nor a clean target token, causing hybrid/melted detail. The earlier rule flipped every source bit whose drop exceeded 0.05 or whose target probability fell below 0.5; because the target prompt only says "a dog" (no breed), it flipped breed/colour bits at `s2-s3` and produced a different dog. The current rule keeps source bits inside the gate by default and flips only when target strongly prefers the opposite (`p_tgt <= 0.25` AND `drop > 0.05`), applied from `s2` through `s5`.
+Sampling only some bits from source and others from target can create a code that is neither
+the source nor a clean target token, causing hybrid/melted detail. Requiring the target model
+to also assign the source bit at least 0.5 probability keeps only bits that are compatible
+with the target generation; lowering `tau` to 0.05 lets pose bits flip while low-drop
+identity bits remain source.
 
 ### 5.6 What was inherited from CPAM / c2f / r20, and what is different
 
@@ -409,13 +413,6 @@ SAMPLE_MIX= LIMIT=-1 VARIANTS=refine OUT_DIR=outputs/edit1_42cases \
 python3 -I tools/score_edits.py --out outputs/edit1_42cases/scores.csv outputs/edit1_42cases
 python3 -I tools/montage_runs.py --variant refine \
   --out outputs/edit1_42cases/montage.png outputs/edit1_42cases
-
-# per-record scale trajectory sheet (source row / target row, scales 1..13),
-# saved as <record_dir>/refine_trajectory.png
-python3 -I tools/render_trajectory.py \
-  --out_dir outputs/edit1_42cases \
-  --vae_path weights/infinity_vae_d32reg.pth \
-  --vae_type 32 --variants refine
 ```
 
 Key code locations:
@@ -426,7 +423,5 @@ Key code locations:
   `parse_sample_mix`), saving, `edit_config`.
 - `scripts/edit1_aredit.sh` — edit1 experiment defaults.
 - `scripts/edit_cpam.sh` — environment-to-CLI bridge.
-- `tools/render_trajectory.py` — post-hoc trajectory visualisation (re-encodes source and
-  edited PNGs with Infinity VAE and decodes cumulative sums at scales 1–13).
 - `docs/EDIT1_AREDIT_MASK.md` — earlier notes/setup/troubleshooting; this file is the
   current step-by-step method description.
