@@ -250,3 +250,33 @@ python3 tools/score_edits.py --out outputs/exp1_retain_schedules/1C/scores.csv \
 ```
 
 Schedule-to-directory maps are written to `outputs/exp1_retain_schedules/<part>/schedules.tsv`.
+
+### Estimating the Table-6 layer-range table from Experiment 2
+
+`tools/estimate_layer_range_table.py` builds an estimated Table-6-style ablation
+(`IoU / estimated PSNR / estimated LPIPS`) from the per-layer probe `.npz` files:
+
+```bash
+# 5 cases at scale 13 (default ranges: Early 0-2, Middle 3-15, Middle 3-21, Late 22-31, All 0-31)
+python tools/estimate_layer_range_table.py \
+  --probe_dir outputs/exp2_layer_probe \
+  --data_root data/CPAM/datasets/final_dataset_IMBA \
+  --scales 13 \
+  --out_dir outputs/exp2_layer_probe/layer_range_table
+
+# multi-scale average over scales 4-6 and 13
+python tools/estimate_layer_range_table.py \
+  --probe_dir outputs/exp2_layer_probe --scales 4,5,6,13 \
+  --out_dir outputs/exp2_layer_probe/layer_range_table_all
+```
+
+What each column means:
+- **IoU (%)**: measured proxy — average per-layer normalized attention maps within the layer range,
+  thresholded at the top `100 - 0.quantile` percent (`--quantile 80`, matching the paper's q=80),
+  compared with the source object mask `M0` resized to that scale grid; averaged over available
+  probe records.
+- **Est. PSNR / Est. LPIPS**: linear calibration fitted to the published Table-6 reference points
+  `(IoU, PSNR, LPIPS) = (41,28.6,0.151), (63,29.7,0.118), (52,29.2,0.134), (61,29.6,0.123)`.
+  These are estimates, not measured image metrics; pass `--calibration your.csv` to use another
+  reference, or measure real PSNR/LPIPS from generated layers separately.
+- Outputs: `layer_range_table_estimate.md` and `layer_range_table_estimate.json`.
