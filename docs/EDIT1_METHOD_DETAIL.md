@@ -413,6 +413,13 @@ SAMPLE_MIX= LIMIT=-1 VARIANTS=refine OUT_DIR=outputs/edit1_42cases \
 python3 -I tools/score_edits.py --out outputs/edit1_42cases/scores.csv outputs/edit1_42cases
 python3 -I tools/montage_runs.py --variant refine \
   --out outputs/edit1_42cases/montage.png outputs/edit1_42cases
+
+# per-record scale trajectory sheet (source row / target row, scales 1..13),
+# saved as <record_dir>/refine_trajectory.png
+python3 -I tools/render_trajectory.py \
+  --out_dir outputs/edit1_42cases \
+  --vae_path weights/infinity_vae_d32reg.pth \
+  --vae_type 32 --variants refine
 ```
 
 Key code locations:
@@ -423,5 +430,7 @@ Key code locations:
   `parse_sample_mix`), saving, `edit_config`.
 - `scripts/edit1_aredit.sh` — edit1 experiment defaults.
 - `scripts/edit_cpam.sh` — environment-to-CLI bridge.
+- `tools/render_trajectory.py` — post-hoc trajectory visualisation (re-encodes source and
+  edited PNGs with Infinity VAE and decodes cumulative sums at scales 1–13).
 - `docs/EDIT1_AREDIT_MASK.md` — earlier notes/setup/troubleshooting; this file is the
   current step-by-step method description.
