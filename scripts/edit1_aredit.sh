@@ -45,6 +45,8 @@ export AREDIT_BIT_THRESH="${AREDIT_BIT_THRESH:-0.2}"
 export AREDIT_INIT_COVERAGE="${AREDIT_INIT_COVERAGE:-0}"
 # AREdit reassembly preserves source bits where drop <= tau, gated to the current target mask T.
 export AREDIT_REASSEMBLY="${AREDIT_REASSEMBLY:-1}"
+# Scales 5-6: keep source bit only if p_src AND p_tgt(source bit) >= this and drop <= tau.
+export REASSEMBLY_MIN_KEEP_PROB="${REASSEMBLY_MIN_KEEP_PROB:-0.5}"
 
 # Free the last kept coarse scale (s2=4x4) inside the loose canvas; s0-s1 stay source everywhere.
 export LOOSE_FREE_LAST_KEEP="${LOOSE_FREE_LAST_KEEP:-1}"

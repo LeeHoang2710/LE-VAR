@@ -163,4 +163,5 @@ python3 "${SCRIPT:-tools/run_cpam_edit.py}" \
     --aredit_bit_thresh "${AREDIT_BIT_THRESH:-0.2}" \
     --aredit_init_coverage "${AREDIT_INIT_COVERAGE:-0.35}" \
     --aredit_reassembly "${AREDIT_REASSEMBLY:-1}" \
+    --reassembly_min_keep_prob "${REASSEMBLY_MIN_KEEP_PROB:-0.5}" \
     "$@"
