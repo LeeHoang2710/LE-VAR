@@ -5,7 +5,7 @@
 # Scale indices in edit_cpam.sh / cpam_editor.py are ZERO-BASED:
 #   s0=1x1, s1=2x2, s2=4x4, s3=6x6, s4=8x8, s5=12x12, s6=16x16, ...
 #   keep scales = 3        -> KEEP_SCALES=3 copies source residuals for s0-s2 (one-based scales 1-3)
-#   AREdit scales 4-6      -> AREDIT_START_SCALE=3 .. AREDIT_END_SCALE=5 (s3 6x6, s4 8x8, s5 12x12)
+#   AREdit scales 3-6      -> AREDIT_START_SCALE=2 .. AREDIT_END_SCALE=5 (s2 4x4, s3 6x6, s4 8x8, s5 12x12)
 #   mask window            -> REFINE_OBSERVE_START=3 / REFINE_APPLY_START=3 / REFINE_END_SCALE=6: the target
 #                             mask T is updated only through one-based scale 6 (zero-based s5), then frozen so
 #                             detail scales s6-s12 have a stable support. s3 is free inside the loose bound;
@@ -34,17 +34,17 @@ export OBJECT_FILTER="${OBJECT_FILTER-foreground}"
 export SAMPLE_MIX="${SAMPLE_MIX-dog:2,cat:2,other:1}"
 export LIMIT="${LIMIT-5}"
 
-# AREdit adaptive mask window: zero-based s3..s5 = one-based scales 4..6 (6x6, 8x8, 12x12)
+# AREdit adaptive bit mask window: zero-based s2..s5 = one-based scales 3..6 (4x4, 6x6, 8x8, 12x12)
 export AREDIT_MASK="${AREDIT_MASK:-1}"
-export AREDIT_START_SCALE="${AREDIT_START_SCALE:-3}"
+export AREDIT_START_SCALE="${AREDIT_START_SCALE:-2}"
 export AREDIT_END_SCALE="${AREDIT_END_SCALE:-5}"
 export AREDIT_BIT_THRESH="${AREDIT_BIT_THRESH:-0.05}"
 # Coverage floor is removed: forcing 35% of the dilated bound over-expanded the target mask.
 export AREDIT_INIT_COVERAGE="${AREDIT_INIT_COVERAGE:-0}"
-# AREdit reassembly preserves source bits where drop <= tau AND target p(source bit) >= 0.5,
-# gated to the current target mask T.
+# Source-anchored AREdit reassembly: keep the source bit inside T/M0 by default; flip only when
+# target strongly prefers the opposite bit (p_tgt(source_bit) <= AREdit_FLIP_MAX_PROB).
 export AREDIT_REASSEMBLY="${AREDIT_REASSEMBLY:-1}"
-export AREDIT_MIN_KEEP_PROB="${AREDIT_MIN_KEEP_PROB:-0.5}"
+export AREDIT_FLIP_MAX_PROB="${AREDIT_FLIP_MAX_PROB:-0.25}"
 # Close small holes/gaps in the coarse target mask T.
 export REFINE_CLOSE_PX="${REFINE_CLOSE_PX:-8}"
 # Free the last kept coarse scale (s2=4x4) INSIDE the loose canvas; s0-s1 stay source everywhere.

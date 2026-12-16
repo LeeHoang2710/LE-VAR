@@ -121,7 +121,8 @@ class EditConfig:
     aredit_bit_thresh: float = 0.2      # tau in p_src(source_bit) - p_tgt(source_bit) > tau
     aredit_init_coverage: float = 0.0   # deprecated; >0 is ignored (forcing bound coverage over-expanded the mask)
     aredit_reassembly: bool = False     # keep source bit if drop <= tau, gated to the target mask T (edit1 enables it)
-    aredit_min_keep_prob: float = 0.5   # reassembly keeps a source bit only if target also assigns it >= this probability
+    aredit_min_keep_prob: float = 0.5   # deprecated (kept for CLI compatibility); flip_max_prob is used instead
+    aredit_flip_max_prob: float = 0.25  # flip a source bit only if target assigns it <= this probability (strong opposite)
     refine_close_px: int = 0            # morphological closing radius (pixels) for the target mask T (0 = off)
     loose_free_last_keep: bool = False  # free the last kept coarse scale (4x4) INSIDE the loose canvas; source outside
 
@@ -918,14 +919,18 @@ def cpam_edit(
                 logits.reshape(1, -1, 2), rng=rng, top_k=cfg.top_k, top_p=cfg.top_p, num_samples=1)[:, :, 0]
             idx = idx.reshape(1, pn[1], pn[2], -1)                                      # [1, h, w, d']
             if (cfg.aredit_reassembly and aredit_bit_mask is not None
-                    and masks.obj is not None and si > cfg.apply_start):
-                # Literal AREdit reassembly, gated to the NEW target mask T: keep the source bit where the
-                # target prompt does not disfavour it. Skipped on the first loose apply scale (s3) so the coarse
-                # pose is sampled freely; active on s4-s5 after CA/D has localised the new pose.
-                gate_tok = MaskPyramid.frac(masks.obj, pn[1], pn[2]).flatten() > cfg.q_fg_thresh
-                keep_source = ((~aredit_bit_mask)
-                               & (aredit_p_tgt >= cfg.aredit_min_keep_prob)
-                               & gate_tok.unsqueeze(-1))
+                    and si >= cfg.aredit_start_scale):
+                # Source-anchored AREdit reassembly:
+                #   gate = new-object target mask T when available, else M0 (s2 before refinement)
+                #   keep the source bit by default inside the gate; flip to the target sample ONLY when the
+                #   source-row probability drops (drop > tau) AND the target assigns the source bit a low
+                #   probability (<= flip_max_prob) - i.e. the target strongly prefers the opposite bit.
+                # This keeps colour/breed/coat identity at coarse scales s2-s3 (which is where the previous
+                # runs lost the breed) instead of flipping every bit whose probability merely moved.
+                gate = masks.obj if masks.obj is not None else masks.base0
+                gate_tok = MaskPyramid.frac(gate, pn[1], pn[2]).flatten() > cfg.q_fg_thresh
+                flip_source = aredit_bit_mask & (aredit_p_tgt <= cfg.aredit_flip_max_prob)
+                keep_source = (~flip_source) & gate_tok.unsqueeze(-1)
                 src_tok = b_tok.view(1, pn[1], pn[2], -1).to(idx.dtype)
                 idx = torch.where(keep_source.view(1, pn[1], pn[2], -1), src_tok, idx)
             if model.apply_spatial_patchify:

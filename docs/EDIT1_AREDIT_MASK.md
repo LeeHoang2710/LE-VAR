@@ -21,12 +21,12 @@ The run script is [`scripts/edit1_aredit.sh`](../scripts/edit1_aredit.sh). It se
 |---|---|---|
 | `KEEP_SCALES` | 3 | copy source residuals for `s0-s2` (1×1, 2×2, 4×4) |
 | `AREDIT_MASK` | 1 | enable AREdit per-bit source-vs-target probability-drop mask |
-| `AREDIT_START_SCALE` | 3 | first AREdit bit-mask scale: `s3` = 6×6 (one-based scale 4) |
+| `AREDIT_START_SCALE` | 2 | first AREdit bit-mask scale: `s2` = 4×4 (one-based scale 3) |
 | `AREDIT_END_SCALE` | 5 | last AREdit bit-mask scale: `s5` = 12×12 (one-based scale 6), inclusive |
 | `AREDIT_BIT_THRESH` | 0.05 | `tau` in `p_src(source_bit) - p_tgt(source_bit) > tau` |
 | `AREDIT_INIT_COVERAGE` | 0 | disabled (coverage-floor forcing was removed; it over-expanded the spatial mask) |
-| `AREDIT_REASSEMBLY` | 1 | literal AREdit bit reassembly gated to `T`, active `s4-s5` |
-| `AREDIT_MIN_KEEP_PROB` | 0.5 | reassembly keeps a source bit only if target gives it probability ≥ 0.5 |
+| `AREDIT_REASSEMBLY` | 1 | source-anchored bit reassembly from `s2-s5`: gate `M0` at `s2`, `T` at `s3-s5` |
+| `AREDIT_FLIP_MAX_PROB` | 0.25 | flip a source bit only if target probability of it is ≤ 0.25 (strong opposite) |
 | `LOOSE_FREE_LAST_KEEP` | 1 | free the last kept coarse scale (`s2`, 4×4) **inside** the loose canvas; source outside |
 | `REFINE_CLOSE_PX` | 8 | morphological closing radius (px) on `T` to fill holes/gaps |
 | `REFINE_OBSERVE_START` | 3 | observe CA/D maps from `s3` (no refinement on copied source scales) |
@@ -94,11 +94,12 @@ drop  = p_src - p_tgt
 editable_bit = drop > AREDIT_BIT_THRESH      # tau=0.05
 ```
 
-`AREDIT_REASSEMBLY=1` reassembles sampled bits **only inside the current target mask T**, starting
-from `s4` (after the loose coarse-pose scale `s3`):
+`AREDIT_REASSEMBLY=1` uses a **source-anchored** rule from `s2` through `s5`. The gate is `M0` at `s2`
+(before spatial refinement exists) and the current target mask `T` at `s3-s5`:
 
 ```
-keep_source = (drop <= tau) & (p_tgt(source_bit) >= 0.5) & token_in(T)
+flip_source = (drop > tau) & (p_tgt(source_bit) <= AREDIT_FLIP_MAX_PROB)  # 0.25
+keep_source = (~flip_source) & token_in(gate)
 idx = where(keep_source, source_bits, sampled_target_bits)
 ```
 
@@ -203,7 +204,7 @@ with `/workspace`.
 
 Default experiment: `KEEP_SCALES=3`, AREdit cue on zero-based `s3-s5` (one-based scales 4–6,
 6×6/8×8/12×12), spatial target mask `T` from CA/D refinement (no coverage floor; `REFINE_BOUND=0.2`),
-ARedit bit reassembly gated to `T` on `s3-s5`, mask refinement continues through the final scale
+ARedit bit reassembly source-anchored from `s2-s5`, mask refinement continues through the final scale
 (`REFINE_END_SCALE=6`), mask frozen from `s6`, soft retain from `s6`, blocks ≥ 14.
 
 **Default sample selection:** `scripts/edit1_aredit.sh` now runs **5 sample cases with
@@ -275,7 +276,7 @@ The experiment script is just an env wrapper around `scripts/edit_cpam.sh`. Any 
 can also be passed directly:
 
 ```bash
-KEEP_SCALES=3 AREDIT_MASK=1 AREDIT_START_SCALE=3 AREDIT_END_SCALE=5 AREDIT_REASSEMBLY=1 \
+KEEP_SCALES=3 AREDIT_MASK=1 AREDIT_START_SCALE=2 AREDIT_END_SCALE=5 AREDIT_REASSEMBLY=1 AREDIT_FLIP_MAX_PROB=0.25 \
 REFINE_OBSERVE_START=3 REFINE_APPLY_START=3 REFINE_END_SCALE=6 REFINE_BOUND=0.2 \
 LOOSE_REGION=bound VARIANTS=refine OUT_DIR=outputs/edit1_aredit \
 bash scripts/edit_cpam.sh
