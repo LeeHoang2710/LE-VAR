@@ -112,6 +112,7 @@ python3 "${SCRIPT:-tools/run_cpam_edit.py}" \
     --object_filter "${OBJECT_FILTER:-}" \
     --sample_mix "${SAMPLE_MIX:-}" \
     --variants "${VARIANTS:-fixed,refine}" \
+    --trajectory "${TRAJECTORY:-1}" \
     --overwrite "${OVERWRITE:-0}" \
     --mask_dilate "${MASK_DILATE:-0.1}" \
     --route "${ROUTE:-${D_ROUTE}}" \

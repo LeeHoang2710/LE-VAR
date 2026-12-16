@@ -147,6 +147,8 @@ def build_parser():
     parser.add_argument('--sample_mix', type=str, default='',
                         help="category mix after filters, e.g. 'dog:2,cat:2,other:1' (empty = disabled)")
     parser.add_argument('--variants', type=str, default='fixed,refine', help='comma list of fixed / refine')
+    parser.add_argument('--trajectory', type=int, default=1, choices=[0, 1],
+                        help='render <variant>_trajectory.png (source vs edited, scales 1-13 + given mask) per record')
     parser.add_argument('--overwrite', type=int, default=0, choices=[0, 1])
     # sampling
     parser.add_argument('--top_k', type=int, default=900)
@@ -360,6 +362,21 @@ def save_maps(prefix, out, scale_schedule, size=160):
     np.savez_compressed(prefix + '_maps.npz', **arrays)
 
 
+def save_trajectory(prefix, source_path, edited_path, mask_arr, idx, variant, prompt,
+                    vae, tgt_h, tgt_w, vae_scale_schedule, device, tile=150):
+    """Render source vs edited scale trajectories (re-encoded with Infinity VAE) for one record."""
+    from render_trajectory import encode_image, partial_images, compose_trajectory_sheet
+    src_bits = encode_image(vae, source_path, tgt_h, tgt_w, vae_scale_schedule, device)
+    tgt_bits = encode_image(vae, edited_path, tgt_h, tgt_w, vae_scale_schedule, device)
+    source_scales = partial_images(vae, src_bits, vae_scale_schedule)
+    target_scales = partial_images(vae, tgt_bits, vae_scale_schedule)
+    title = f'IMBA{idx:03d} | {variant} result re-encoded with Infinity VAE'
+    sheet = compose_trajectory_sheet(source_scales, target_scales, mask_arr, title, prompt, tile=tile)
+    out_path = prefix + '_trajectory.png'
+    sheet.save(out_path)
+    print(f'  saved {out_path} ({sheet.width}x{sheet.height})', flush=True)
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # main
 # ---------------------------------------------------------------------------------------------------------------------
@@ -442,6 +459,11 @@ def main():
                         continue
                     prefix = osp.join(rec_dir, variant)
                     if osp.exists(prefix + '_edited.png') and not args.overwrite:
+                        if (args.trajectory and not osp.exists(prefix + '_trajectory.png')
+                                and osp.exists(osp.join(rec_dir, 'source.png'))):
+                            save_trajectory(prefix, osp.join(rec_dir, 'source.png'), prefix + '_edited.png',
+                                            mask_png(mask_t.float().cpu().numpy()), idx, variant, prompt,
+                                            vae, tgt_h, tgt_w, vae_scale_schedule, device)
                         print(f'  skip {prefix}_edited.png')
                         continue
                     cfg = edit_config(args, depth, refine, retain, src_bias)
@@ -457,6 +479,10 @@ def main():
                         src_np, out['recon'], mask_overlay(src_np, out['mask0']),
                         mask_overlay(src_np, out['mask'], color=(0, 200, 0)), out['edited']]))
                     save_maps(prefix, out, scale_schedule)
+                    if args.trajectory:
+                        save_trajectory(prefix, osp.join(rec_dir, 'source.png'), prefix + '_edited.png',
+                                        mask_png(out['mask0']), idx, variant, prompt, vae,
+                                        tgt_h, tgt_w, vae_scale_schedule, device)
 
                     # how much the edit changed the image: mean |edited - source| (0-255) inside / outside M
                     m_px = np.array(Image.fromarray(mask_png(out['mask'])).resize(
