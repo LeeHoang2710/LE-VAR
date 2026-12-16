@@ -9,9 +9,9 @@
 #   AREdit scales 3-6      -> AREDIT_START_SCALE=2 .. AREDIT_END_SCALE=5 (4x4, 6x6, 8x8, 12x12)
 #   scale 3 source-first   -> keep source bits inside loose canvas; allow only strong opposite target bits
 #                             (p_tgt <= SCALE3_FLIP_MAX_PROB) on <= SCALE3_CHANGE_BUDGET of tokens
-#   scale 4 pose-first     -> loose canvas stays through scale 4 (6x6), closed/rebuild at scale 5;
-#                             target samples pose freely, then AREdit reuses source bits inside T only
-#                             where p_src >= min_prob AND p_tgt >= min_prob AND drop <= tau; active 5-6 too
+#   scale 4 source-overlap -> loose canvas stays through scale 4 (6x6), closed/rebuild at scale 5;
+#                             source bits on overlap T∩M0, target bits on new T\M0 and strong flips
+#                             on <= budget of overlap tokens; AREdit consensus active scales 5-6
 #   mask freeze            -> REFINE_END_SCALE=6: mask updated scales 4-6, then frozen from scale 7
 #
 # Usage (from repo root on the GPU server):
@@ -53,9 +53,13 @@ export LOOSE_FREE_LAST_KEEP="${LOOSE_FREE_LAST_KEEP:-1}"
 export SCALE3_KEEP_SOURCE="${SCALE3_KEEP_SOURCE:-1}"
 export SCALE3_CHANGE_BUDGET="${SCALE3_CHANGE_BUDGET:-0.25}"
 export SCALE3_FLIP_MAX_PROB="${SCALE3_FLIP_MAX_PROB:-0.25}"
-# Scale 4 (6x6): pose stays free from target sampling, but inside T keep source bits where both
-# source and target assign the source bit probability >= SCALE4_MIN_KEEP_PROB and drop <= tau.
-export SCALE4_KEEP_SOURCE="${SCALE4_KEEP_SOURCE:-1}"
+# Scale 4 (6x6): source-dominant on overlap T ∩ M0 (keep source identity bits), target bits on
+# new target-only cells T \ M0 and strong opposite flips on <= SCALE4_CHANGE_BUDGET of overlap tokens.
+export SCALE4_SOURCE_DOMINANT="${SCALE4_SOURCE_DOMINANT:-1}"
+export SCALE4_CHANGE_BUDGET="${SCALE4_CHANGE_BUDGET:-0.5}"
+export SCALE4_FLIP_MAX_PROB="${SCALE4_FLIP_MAX_PROB:-0.25}"
+# Old scale-4 target-agreement mode (kept for ablation, disabled by default now).
+export SCALE4_KEEP_SOURCE="${SCALE4_KEEP_SOURCE:-0}"
 export SCALE4_MIN_KEEP_PROB="${SCALE4_MIN_KEEP_PROB:-0.5}"
 
 # Observe from s3; mask is updated at s3-s5 only (one-based scales 4-6), then frozen from s6.

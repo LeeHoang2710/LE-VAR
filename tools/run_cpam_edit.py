@@ -204,6 +204,12 @@ def build_parser():
                         help='scale 4 (6x6): reuse source bits inside T where source and target both agree')
     parser.add_argument('--scale4_min_keep_prob', type=float, default=0.5,
                         help='scale 4 reuse: require p_src(source_bit) and p_tgt(source_bit) >= this')
+    parser.add_argument('--scale4_source_dominant', type=int, default=0, choices=[0, 1],
+                        help='scale 4: source bits on overlap T∩M0, target bits on T\\M0 and strong flips')
+    parser.add_argument('--scale4_change_budget', type=float, default=0.5,
+                        help='scale 4 source-dominant: max fraction of overlap tokens allowed to flip')
+    parser.add_argument('--scale4_flip_max_prob', type=float, default=0.25,
+                        help='scale 4 source-dominant: flip source bit only if target p <= this')
     # AREdit-style adaptive mask (edit1 experiment)
     parser.add_argument('--aredit_mask', type=int, default=0, choices=[0, 1],
                         help='ARedit cue: p_src(source_bit)-p_tgt(source_bit) > tau drives the mask in the AREdit window')
@@ -283,6 +289,9 @@ def edit_config(args, depth: int, refine: bool, retain: bool, src_bias) -> EditC
         scale3_flip_max_prob=args.scale3_flip_max_prob,
         scale4_keep_source=bool(args.scale4_keep_source),
         scale4_min_keep_prob=args.scale4_min_keep_prob,
+        scale4_source_dominant=bool(args.scale4_source_dominant),
+        scale4_change_budget=args.scale4_change_budget,
+        scale4_flip_max_prob=args.scale4_flip_max_prob,
         aredit_mask=bool(args.aredit_mask) and refine,
         aredit_start_scale=args.aredit_start_scale,
         aredit_end_scale=args.aredit_end_scale,

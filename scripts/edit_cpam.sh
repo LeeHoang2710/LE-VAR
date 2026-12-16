@@ -157,6 +157,9 @@ python3 "${SCRIPT:-tools/run_cpam_edit.py}" \
     --scale3_flip_max_prob "${SCALE3_FLIP_MAX_PROB:-0.25}" \
     --scale4_keep_source "${SCALE4_KEEP_SOURCE:-0}" \
     --scale4_min_keep_prob "${SCALE4_MIN_KEEP_PROB:-0.5}" \
+    --scale4_source_dominant "${SCALE4_SOURCE_DOMINANT:-0}" \
+    --scale4_change_budget "${SCALE4_CHANGE_BUDGET:-0.5}" \
+    --scale4_flip_max_prob "${SCALE4_FLIP_MAX_PROB:-0.25}" \
     --aredit_mask "${AREDIT_MASK:-0}" \
     --aredit_start_scale "${AREDIT_START_SCALE:-3}" \
     --aredit_end_scale "${AREDIT_END_SCALE:-5}" \

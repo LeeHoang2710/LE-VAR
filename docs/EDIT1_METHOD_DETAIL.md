@@ -27,7 +27,7 @@ transformer blocks. Everything is inference-only (`torch.no_grad`), no training.
 | 1 | 1×1 | 1×1 | copied from source |
 | 2 | 2×2 | 2×2 | copied from source |
 | 3 | 4×4 | 4×4 | source-dominant, small strong-flip budget |
-| 4 | 6×6 | 6×6 | new pose inside loose bound + target-agreement AREdit reuse in T |
+| 4 | 6×6 | 6×6 | source-dominant overlap T∩M0 + free target cells T\M0 |
 | 5 | 8×8 | 8×8 | AREdit reassembly gated to target mask `T` |
 | 6 | 12×12 | 12×12 | AREdit reassembly gated to `T`; mask frozen after this scale |
 | 7 | 16×16 | 16×16 | target generation + soft source retain |
@@ -142,18 +142,23 @@ bit_mask = drop > AREDIT_BIT_THRESH          # tau = 0.2
 So scale 3 changes only a small, strongly motivated subset of coarse bits; most coarse
 colour/identity content remains from the source.
 
-### 5.2 Scale 4 (6×6): free pose + target-agreement AREdit reuse
+### 5.2 Scale 4 (6×6): source-dominant overlap + free new-pose cells
 
-- Target bits are sampled freely from the target prompt (pose stays free).
-- Mask refinement runs at scale 4 and produces the first target mask `T` from the CA token map.
-- Then AREdit reassembly runs inside `T` in target-agreement mode (`SCALE4_KEEP_SOURCE=1`):
+- Target bits are sampled from the target prompt; mask refinement runs at scale 4 and produces the
+  first target mask `T` from the CA token map.
+- Then AREdit reassembly runs inside `T` in source-dominant overlap mode
+  (`SCALE4_SOURCE_DOMINANT=1`):
   ```text
-  agree = (drop <= tau) & (p_src(source_bit) >= min_prob) & (p_tgt(source_bit) >= min_prob)
-  keep_source = agree & token_in_T
+  overlap = T ∩ M0
+  strong = (drop > tau) & (p_tgt(source_bit) <= SCALE4_FLIP_MAX_PROB)
+  selected = top ceil(SCALE4_CHANGE_BUDGET * |overlap|) overlap tokens by strong-bit fraction
+  keep_source = overlap & ~(strong & selected)
   ```
-  with `tau=0.2` and `min_prob=0.5` (`SCALE4_MIN_KEEP_PROB`). Source bits are kept only where
-  both source and target are confident about the same bit (identity/coat); bits where target
-  strongly disagrees (new pose/background parts) use the target sample.
+  - Tokens in `T` but **not** in `M0` (`T \ M0`, newly occupied pose cells) keep target bits freely.
+  - Tokens in the overlap `T ∩ M0` keep source bits by default; up to `SCALE4_CHANGE_BUDGET`
+    (default 0.5) of overlap tokens may flip only their strongly opposite bits to target.
+  - Old target-agreement mode is still available by setting `SCALE4_SOURCE_DOMINANT=0
+    SCALE4_KEEP_SOURCE=1`.
 - Blending uses the loose bound region (`region`), so the new pose can form outside the old mask
   while source background outside the bound remains exact source.
 
