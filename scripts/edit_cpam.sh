@@ -151,6 +151,7 @@ python3 "${SCRIPT:-tools/run_cpam_edit.py}" \
     --refine_ca_tokens "${REFINE_CA_TOKENS:-object}" \
     --refine_ca_select "${REFINE_CA_SELECT:-}" \
     --loose_region "${LOOSE_REGION:-none}" \
+    --loose_free_last_keep "${LOOSE_FREE_LAST_KEEP:-0}" \
     --aredit_mask "${AREDIT_MASK:-0}" \
     --aredit_start_scale "${AREDIT_START_SCALE:-3}" \
     --aredit_end_scale "${AREDIT_END_SCALE:-5}" \

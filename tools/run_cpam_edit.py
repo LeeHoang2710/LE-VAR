@@ -192,6 +192,8 @@ def build_parser():
                         help='JSON from tools/ca_probe.py with {"pairs": [[block, head], ...]} (empty = block range)')
     parser.add_argument('--loose_region', type=str, default='none', choices=['none', 'bound', 'bbox'],
                         help='refine: blend with a loose region up to refine_apply_start, then rebuild with M')
+    parser.add_argument('--loose_free_last_keep', type=int, default=0, choices=[0, 1],
+                        help='free the last kept coarse scale (s2 4x4) INSIDE the loose canvas; source outside')
     # AREdit-style adaptive mask (edit1 experiment)
     parser.add_argument('--aredit_mask', type=int, default=0, choices=[0, 1],
                         help='ARedit cue: p_src(source_bit)-p_tgt(source_bit) > tau drives the mask in the AREdit window')
@@ -265,6 +267,7 @@ def edit_config(args, depth: int, refine: bool, retain: bool, src_bias) -> EditC
         refine_observe_start=args.refine_observe_start, refine_apply_start=args.refine_apply_start,
         refine_prior=args.refine_prior, refine_obj_scale=args.refine_obj_scale, refine_ca_mode=args.refine_ca_mode,
         refine_ca_select=args.refine_ca_pairs, loose_region=args.loose_region,
+        loose_free_last_keep=bool(args.loose_free_last_keep),
         aredit_mask=bool(args.aredit_mask) and refine,
         aredit_start_scale=args.aredit_start_scale,
         aredit_end_scale=args.aredit_end_scale,

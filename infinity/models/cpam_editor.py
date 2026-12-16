@@ -106,6 +106,7 @@ class EditConfig:
     # place the object away from the old silhouette; right after M is refined at apply_start the running sum (and the
     # next scale's input) is rebuilt as M * edit + (1 - M) * source. 'none' | 'bound' (Dil(M_0)) | 'bbox' (its box)
     loose_region: str = 'none'
+    loose_free_last_keep: bool = False  # free the last kept coarse scale (s2 4x4) INSIDE the loose canvas; source outside
 
     # ---- AREdit-style adaptive mask (edit1 experiment):
     # For each bit, compare the source row's probability of the source bit with row E's target-prompt
@@ -877,14 +878,15 @@ def cpam_edit(
                 log_refine['M'].append(_to_np(MaskPyramid.frac(masks.base, fh, fw)))
                 log_refine['thresh'].append(thr)
 
-            # Close the loose phase when the mask is first applied, before blending this scale's residual.
-            if mask_updated and loose and si == cfg.apply_start:
+            # Keep the loose canvas through the FIRST applied scale so the coarse target residual can draw the
+            # new pose freely; close the loose phase from the next scale on, after CA/D observed that loose state.
+            if mask_updated and loose and si > cfg.apply_start:
                 loose = False
                 masks.region = None
 
-            # Rebuild previous running sums with the updated mask: residuals outside the current edit mask
-            # are replaced by the exact source sum (stops earlier over-growth/old-mask edits propagating).
-            if (mask_updated and cfg.blend_bg and summed_e is not None
+            # Rebuild previous running sums with the updated mask once loose is closed: residuals outside the
+            # current edit mask are replaced by the exact source sum (stops earlier growth/old edits propagating).
+            if (mask_updated and not loose and cfg.blend_bg and summed_e is not None
                     and si >= max(cfg.keep_scales, cfg.blend_start_scale)):
                 with torch.autocast('cuda', enabled=False):
                     m_h = masks.blend_mask(si).to(summed_e.dtype).view(1, 1, 1, fh, fw)
@@ -899,11 +901,12 @@ def cpam_edit(
             idx = sample_with_top_k_top_p_also_inplace_modifying_logits_(
                 logits.reshape(1, -1, 2), rng=rng, top_k=cfg.top_k, top_p=cfg.top_p, num_samples=1)[:, :, 0]
             idx = idx.reshape(1, pn[1], pn[2], -1)                                      # [1, h, w, d']
-            if cfg.aredit_reassembly and aredit_bit_mask is not None:
-                # Literal AREdit reassembly, gated to the NEW target mask T: keep the source bit where the
-                # target prompt does not disfavour it; do not preserve source bits in vacated old-pose cells.
-                gate = masks.obj if masks.obj is not None else masks.base
-                gate_tok = MaskPyramid.frac(gate, pn[1], pn[2]).flatten() > cfg.q_fg_thresh
+            if (cfg.aredit_reassembly and aredit_bit_mask is not None
+                    and masks.obj is not None and si > cfg.apply_start):
+                # AREdit reassembly after the first loose apply scale: keep source bits where the target
+                # prompt does not disfavour them, gated to the NEW target mask T (skipped at s3 so the
+                # coarse new pose is sampled freely; active s4-s5 for identity).
+                gate_tok = MaskPyramid.frac(masks.obj, pn[1], pn[2]).flatten() > cfg.q_fg_thresh
                 keep_source = (~aredit_bit_mask) & gate_tok.unsqueeze(-1)
                 src_tok = b_tok.view(1, pn[1], pn[2], -1).to(idx.dtype)
                 idx = torch.where(keep_source.view(1, pn[1], pn[2], -1), src_tok, idx)
@@ -913,7 +916,19 @@ def cpam_edit(
             bits_src = bits_src.reshape(bits_edit.shape).to(bits_edit.dtype)
 
             # ---- edited residual of this scale
-            bits = bits_src if si < cfg.keep_scales else bits_edit
+            if si < cfg.keep_scales:
+                if (cfg.loose_free_last_keep and si == cfg.keep_scales - 1
+                        and cfg.loose_region != 'none' and masks.region is not None):
+                    # Keep s0-s1 source everywhere; at the last kept scale (s2, 4x4) allow the target
+                    # residual inside the loose canvas while source stays outside it.
+                    tok_h, tok_w = bits_edit.shape[2], bits_edit.shape[3]
+                    region_tok = MaskPyramid.frac(masks.region, tok_h, tok_w) > cfg.q_fg_thresh
+                    bits = torch.where(region_tok.view(1, 1, tok_h, tok_w, 1).bool(),
+                                       bits_edit, bits_src)
+                else:
+                    bits = bits_src
+            else:
+                bits = bits_edit
             codes_e = vae.quantizer.lfq.indices_to_codes(bits, label_type='bit_label')      # [1, d, 1, h', w']
             codes_s = vae.quantizer.lfq.indices_to_codes(bits_src, label_type='bit_label')
 

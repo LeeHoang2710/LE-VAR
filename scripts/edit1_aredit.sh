@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
-# edit1 experiment: keep scales 0-2 from source, AREdit-style mask on scales 4-6 (one-based),
-# continue refining the mask through the final scale, and form a substantial target mask at scale 4.
+# edit1 experiment: keep scales 0-1 from source, free the coarse pose at s2-s3 inside the loose canvas,
+# then anchor identity with AREdit reassembly at s4-s5 and soft retain from s5; freeze mask from s6.
 #
 # Scale indices in edit_cpam.sh / cpam_editor.py are ZERO-BASED:
 #   s0=1x1, s1=2x2, s2=4x4, s3=6x6, s4=8x8, s5=12x12, s6=16x16, ...
-#   keep scales = 3        -> KEEP_SCALES=3 copies source residuals for s0-s2 (one-based scales 1-3)
+#   keep scales = 3        -> KEEP_SCALES=3, but LOOSE_FREE_LAST_KEEP=1 frees s2 (4x4) inside loose bound
 #   AREdit scales 4-6      -> AREDIT_START_SCALE=3 .. AREDIT_END_SCALE=5 (s3 6x6, s4 8x8, s5 12x12)
-#   significant scale 4    -> REFINE_OBSERVE_START=3 / REFINE_APPLY_START=3; at s3 the first AREdit mask
-#                             selects at least AREDIT_INIT_COVERAGE of the bound and the running sum is
-#                             rebuilt with that mask before s4.
-#   refine to end scale    -> REFINE_END_SCALE=13 (includes the final scale); after s5 the existing
-#                             token-CA + prompt-contrast refinement continues through the remaining scales.
+#   pose-first coarse      -> loose canvas stays through s3 (target residual free inside bound), closed/rebuild at s4;
+#                             AREdit reassembly is skipped at s3, active s4-s5 gated to target mask T
+#   mask freeze            -> REFINE_END_SCALE=6: mask updated s3-s5 only, then frozen for detail scales
 #
 # Usage (from repo root on the GPU server):
 #   # default: 5 retain_object=true foreground records: 2 dog, 2 cat, 1 other
@@ -44,10 +42,13 @@ export AREDIT_INIT_COVERAGE="${AREDIT_INIT_COVERAGE:-0}"
 # AREdit reassembly preserves source bits where drop <= tau, gated to the current target mask T.
 export AREDIT_REASSEMBLY="${AREDIT_REASSEMBLY:-1}"
 
-# Observe and apply from s3; refine through the final scale (s12 = 64x64).
+# Free the last kept coarse scale (s2=4x4) inside the loose canvas; s0-s1 stay source everywhere.
+export LOOSE_FREE_LAST_KEEP="${LOOSE_FREE_LAST_KEEP:-1}"
+
+# Observe from s3; mask is updated at s3-s5 only (one-based scales 4-6), then frozen from s6.
 export REFINE_OBSERVE_START="${REFINE_OBSERVE_START:-3}"
 export REFINE_APPLY_START="${REFINE_APPLY_START:-3}"
-export REFINE_END_SCALE="${REFINE_END_SCALE:-13}"
+export REFINE_END_SCALE="${REFINE_END_SCALE:-6}"
 export REFINE_PRIOR="${REFINE_PRIOR:-0}"
 export REFINE_BOUND="${REFINE_BOUND:-0.2}"
 export REFINE_BETA="${REFINE_BETA:-0.5}"
