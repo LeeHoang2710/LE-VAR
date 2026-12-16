@@ -100,23 +100,36 @@ def normalize_layer_map(m: np.ndarray, percentile: float = 99.5) -> Tuple[np.nda
     return np.clip(m / q, 0.0, 1.0), q
 
 
-def render_layer_grid(maps: np.ndarray, title: str, subtitle: str, ncols: int = 8,
-                      tile: int = 128, percentile: float = 99.5) -> Image.Image:
+def _fit_text(draw, text: str, font, max_width: int) -> str:
+    if draw.textlength(text, font=font) <= max_width:
+        return text
+    text = text.rstrip()
+    while len(text) > 4 and draw.textlength(text + '...', font=font) > max_width:
+        text = text[:-1]
+    return text.rstrip() + '...'
+
+
+def render_layer_grid(maps: np.ndarray, title: str, subtitle: str, prompt: str = '',
+                      ncols: int = 8, tile: int = 128, percentile: float = 99.5) -> Image.Image:
     """maps [N, H, W] -> montage with labels above each tile row (Layer 00..N-1)."""
     maps = np.asarray(maps, dtype=np.float32)
     n = maps.shape[0]
     nrows = int(np.ceil(n / max(ncols, 1)))
-    header_h = 58
+    header_h = 82
     label_h = 22
     width = ncols * tile
     height = header_h + nrows * (label_h + tile)
     canvas = Image.new('RGB', (width, height), 'white')
     draw = ImageDraw.Draw(canvas)
     f_title = _font(18, bold=True)
-    f_sub = _font(14)
+    f_prompt = _font(15, bold=True)
+    f_sub = _font(13)
     f_label = _font(13)
-    draw.text((8, 4), title, font=f_title, fill=(20, 20, 20))
-    draw.text((8, 30), subtitle, font=f_sub, fill=(35, 35, 35))
+    draw.text((8, 4), _fit_text(draw, title, f_title, width - 16), font=f_title, fill=(20, 20, 20))
+    if prompt:
+        draw.text((8, 29), _fit_text(draw, f'Target prompt: {prompt}', f_prompt, width - 16),
+                  font=f_prompt, fill=(15, 70, 70))
+    draw.text((8, 52), _fit_text(draw, subtitle, f_sub, width - 16), font=f_sub, fill=(35, 35, 35))
     for i in range(n):
         r, c = divmod(i, ncols)
         y_label = header_h + r * (label_h + tile)
@@ -257,7 +270,10 @@ def probe_record(args, rec, idx, models, out_dir, selected_si, scale_labels):
     meta = dict(idx=idx, img_name=rec['img_name'], object_prompt=obj_prompt, target_text=prompt,
                 probe_source='source_image_bits_conditioned_on_target_prompt',
                 probe_map=args.probe_map, probe_tokens=args.probe_tokens,
-                obj_token_ids=obj_ids, scales={}, depth=depth)
+                obj_token_ids=obj_ids,
+                obj_tokens=[t.replace('\u2581', ' ').strip() or t
+                            for t in text_tokenizer.convert_ids_to_tokens(obj_ids)],
+                scales={}, depth=depth)
     for si, label in zip(selected_si, scale_labels):
         if si not in probe.maps:
             print(f'  [layer-probe] missing scale {label} (si={si}) for {rec["img_name"]}')
@@ -267,12 +283,14 @@ def probe_record(args, rec, idx, models, out_dir, selected_si, scale_labels):
         npz_path = osp.join(rec_dir, f'layer_probe_s{label}.npz')
         np.savez_compressed(npz_path, maps=maps.astype(np.float32),
                             obj_token_ids=np.asarray(obj_ids, dtype=np.int64))
+        obj_tokens = [t.replace('\u2581', ' ').strip() or t
+                      for t in text_tokenizer.convert_ids_to_tokens(obj_ids)]
         title = f'LE-VAR target-probe attention | scale {label}'
-        subtitle = (f'All {depth} layers | source bits + target prompt | {args.probe_map} '
-                    f'tokens={args.probe_tokens} | per-layer {args.probe_percentile:g}th-percentile white | '
-                    f'{rec["img_name"]}')
-        sheet = render_layer_grid(maps, title, subtitle, ncols=args.probe_cols, tile=args.probe_tile,
-                                  percentile=args.probe_percentile)
+        subtitle = (f'All {depth} layers | source bits + target prompt | map={args.probe_map} '
+                    f'tokens={args.probe_tokens} [{", ".join(obj_tokens)}] | '
+                    f'per-layer {args.probe_percentile:g}th-pct white | {rec["img_name"]}')
+        sheet = render_layer_grid(maps, title, subtitle, prompt=prompt, ncols=args.probe_cols,
+                                  tile=args.probe_tile, percentile=args.probe_percentile)
         png_path = osp.join(rec_dir, f'layer_probe_s{label}.png')
         sheet.save(png_path)
         meta['scales'][str(label)] = dict(grid=[int(h), int(w)], png=png_path, npz=npz_path)
