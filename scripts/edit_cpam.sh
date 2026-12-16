@@ -152,6 +152,9 @@ python3 "${SCRIPT:-tools/run_cpam_edit.py}" \
     --refine_ca_select "${REFINE_CA_SELECT:-}" \
     --loose_region "${LOOSE_REGION:-none}" \
     --loose_free_last_keep "${LOOSE_FREE_LAST_KEEP:-0}" \
+    --scale3_keep_source "${SCALE3_KEEP_SOURCE:-0}" \
+    --scale3_change_budget "${SCALE3_CHANGE_BUDGET:-0.25}" \
+    --scale3_flip_max_prob "${SCALE3_FLIP_MAX_PROB:-0.25}" \
     --aredit_mask "${AREDIT_MASK:-0}" \
     --aredit_start_scale "${AREDIT_START_SCALE:-3}" \
     --aredit_end_scale "${AREDIT_END_SCALE:-5}" \

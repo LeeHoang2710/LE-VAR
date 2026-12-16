@@ -194,6 +194,12 @@ def build_parser():
                         help='refine: blend with a loose region up to refine_apply_start, then rebuild with M')
     parser.add_argument('--loose_free_last_keep', type=int, default=0, choices=[0, 1],
                         help='free the last kept coarse scale (s2 4x4) INSIDE the loose canvas; source outside')
+    parser.add_argument('--scale3_keep_source', type=int, default=0, choices=[0, 1],
+                        help='scale 3 (4x4): keep source bits by default and allow only minor strong flips')
+    parser.add_argument('--scale3_change_budget', type=float, default=0.25,
+                        help='scale 3 source-dominant mode: max fraction of gate tokens allowed to change')
+    parser.add_argument('--scale3_flip_max_prob', type=float, default=0.25,
+                        help='scale 3 source-dominant mode: flip source bit only if target p <= this')
     # AREdit-style adaptive mask (edit1 experiment)
     parser.add_argument('--aredit_mask', type=int, default=0, choices=[0, 1],
                         help='ARedit cue: p_src(source_bit)-p_tgt(source_bit) > tau drives the mask in the AREdit window')
@@ -268,6 +274,9 @@ def edit_config(args, depth: int, refine: bool, retain: bool, src_bias) -> EditC
         refine_prior=args.refine_prior, refine_obj_scale=args.refine_obj_scale, refine_ca_mode=args.refine_ca_mode,
         refine_ca_select=args.refine_ca_pairs, loose_region=args.loose_region,
         loose_free_last_keep=bool(args.loose_free_last_keep),
+        scale3_keep_source=bool(args.scale3_keep_source),
+        scale3_change_budget=args.scale3_change_budget,
+        scale3_flip_max_prob=args.scale3_flip_max_prob,
         aredit_mask=bool(args.aredit_mask) and refine,
         aredit_start_scale=args.aredit_start_scale,
         aredit_end_scale=args.aredit_end_scale,

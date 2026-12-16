@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# edit1 experiment: keep scales 0-1 from source, free the coarse pose at s2-s3 inside the loose canvas,
-# then anchor identity with AREdit reassembly at s4-s5 and soft retain from s5; freeze mask from s6.
+# edit1 experiment: keep scales 1-2 from source, keep scale 3 source-dominant with only minor strong
+# flips inside the loose canvas, free pose at scale 4 (6x6), then anchor identity at scales 5-6 and
+# soft retain from scale 6; freeze mask from scale 7.
 #
 # Scale names below are 1-based (scale 1..13 = 1x1, 2x2, 4x4, 6x6, 8x8, 12x12, 16x16, ..., 64x64).
 # Script/env values remain zero-based code indices (scale N = si N-1):
 #   keep scales 1-2        -> KEEP_SCALES=3; LOOSE_FREE_LAST_KEEP=1 frees scale 3 (4x4) inside loose bound
 #   AREdit scales 3-6      -> AREDIT_START_SCALE=2 .. AREDIT_END_SCALE=5 (4x4, 6x6, 8x8, 12x12)
-#   scale 3 selective      -> target samples pose freely, then source bits are kept where drop <= tau
+#   scale 3 source-first   -> keep source bits inside loose canvas; allow only strong opposite target bits
+#                             (p_tgt <= SCALE3_FLIP_MAX_PROB) on <= SCALE3_CHANGE_BUDGET of tokens
 #   scale 4 pose-first     -> loose canvas stays through scale 4 (6x6), closed/rebuild at scale 5;
 #                             AREdit reassembly skipped at scale 4, active scales 5-6 gated to T
 #   mask freeze            -> REFINE_END_SCALE=6: mask updated scales 4-6, then frozen from scale 7
@@ -45,6 +47,11 @@ export AREDIT_REASSEMBLY="${AREDIT_REASSEMBLY:-1}"
 
 # Free the last kept coarse scale (s2=4x4) inside the loose canvas; s0-s1 stay source everywhere.
 export LOOSE_FREE_LAST_KEEP="${LOOSE_FREE_LAST_KEEP:-1}"
+# Scale 3 (4x4): keep source bits by default, allow only minor strong opposite flips on a small
+# fraction of tokens (pose nudge without losing identity).
+export SCALE3_KEEP_SOURCE="${SCALE3_KEEP_SOURCE:-1}"
+export SCALE3_CHANGE_BUDGET="${SCALE3_CHANGE_BUDGET:-0.25}"
+export SCALE3_FLIP_MAX_PROB="${SCALE3_FLIP_MAX_PROB:-0.25}"
 
 # Observe from s3; mask is updated at s3-s5 only (one-based scales 4-6), then frozen from s6.
 export REFINE_OBSERVE_START="${REFINE_OBSERVE_START:-3}"

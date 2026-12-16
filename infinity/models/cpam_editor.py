@@ -107,6 +107,11 @@ class EditConfig:
     # next scale's input) is rebuilt as M * edit + (1 - M) * source. 'none' | 'bound' (Dil(M_0)) | 'bbox' (its box)
     loose_region: str = 'none'
     loose_free_last_keep: bool = False  # free the last kept coarse scale (s2 4x4) INSIDE the loose canvas; source outside
+    # Scale 3 (4x4, zero-based s2) source-dominant mode: start from source bits inside the loose canvas and
+    # allow only strong opposite target bits on at most scale3_change_budget of tokens (minor pose edit).
+    scale3_keep_source: bool = False
+    scale3_change_budget: float = 0.25  # max fraction of gate tokens allowed to change at scale 3
+    scale3_flip_max_prob: float = 0.25  # flip a source bit only if target assigns it <= this probability
 
     # ---- AREdit-style adaptive mask (edit1 experiment):
     # For each bit, compare the source row's probability of the source bit with row E's target-prompt
@@ -605,7 +610,7 @@ def aredit_bit_drop(logits_e: torch.Tensor, logits_s: torch.Tensor,
     logits_e/logits_s: raw [1, L, V] bit logits before CFG and temperature (target row E; source row S
     teacher-forced with the source bits under the null prompt). source_bits: [L, d'] source bit labels.
     drop = p_src(R_k) - p_tgt(R_k); bit_mask = drop > thresh. Returns (bit_mask [L,d'], token_score [L],
-    drop [L,d']), where token_score is the fraction of editable bits per token.
+    drop [L,d'], p_src [L,d'], p_tgt [L,d']), where token_score is the fraction of editable bits per token.
     """
     L, n_bits = source_bits.shape
     if logits_e.numel() != L * n_bits * 2 or logits_s.numel() != L * n_bits * 2:
@@ -617,7 +622,7 @@ def aredit_bit_drop(logits_e: torch.Tensor, logits_s: torch.Tensor,
     p_src = ps.gather(-1, idx).squeeze(-1)
     drop = p_src - p_tgt
     bit_mask = drop > thresh
-    return bit_mask, bit_mask.float().mean(-1), drop
+    return bit_mask, bit_mask.float().mean(-1), drop, p_src, p_tgt
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -829,8 +834,10 @@ def cpam_edit(
             # ---- AREdit: per-bit adaptive mask from source-vs-target bit probability drop
             aredit_bit_mask = None
             aredit_score = None
+            aredit_drop = None
+            aredit_p_tgt = None
             if logits_src is not None:
-                aredit_bit_mask, aredit_token_score, _ = aredit_bit_drop(
+                aredit_bit_mask, aredit_token_score, aredit_drop, _, aredit_p_tgt = aredit_bit_drop(
                     raw_logits_e, logits_src, b_tok, cfg.aredit_bit_thresh)
                 aredit_score = aredit_token_score.view(pn[1], pn[2])
 
@@ -902,20 +909,36 @@ def cpam_edit(
                 logits.reshape(1, -1, 2), rng=rng, top_k=cfg.top_k, top_p=cfg.top_p, num_samples=1)[:, :, 0]
             idx = idx.reshape(1, pn[1], pn[2], -1)                                      # [1, h, w, d']
             reassembly_gate = None
+            scale3_source_mode = False
             if cfg.aredit_reassembly and aredit_bit_mask is not None:
                 if masks.obj is not None and si > cfg.apply_start:
                     # detail/reassembly scales (scale 5-6 = 8x8, 12x12): keep source bits inside T
                     reassembly_gate = masks.obj
                 elif (cfg.loose_free_last_keep and si == cfg.keep_scales - 1
                       and cfg.loose_region != 'none' and masks.region is not None):
-                    # coarse scale 3 (4x4): selective AREdit reuse inside the loose canvas. Keep source
-                    # bits where target agrees (drop <= tau), flip pose/background bits where target
-                    # strongly prefers the opposite bit; this preserves identity without locking pose.
+                    # scale 3 (4x4): source-dominant selective reuse inside the loose canvas
                     reassembly_gate = masks.region
+                    scale3_source_mode = cfg.scale3_keep_source
             if reassembly_gate is not None:
                 gate_tok = MaskPyramid.frac(reassembly_gate, pn[1], pn[2]).flatten() > cfg.q_fg_thresh
-                keep_source = (~aredit_bit_mask) & gate_tok.unsqueeze(-1)
                 src_tok = b_tok.view(1, pn[1], pn[2], -1).to(idx.dtype)
+                if scale3_source_mode:
+                    # Keep source bits by default inside the loose canvas; allow target bits only for
+                    # strong opposite preferences (target assigns the source bit <= flip_max_prob) on at
+                    # most scale3_change_budget of gate tokens (minor pose modification, identity kept).
+                    strong = (aredit_drop > cfg.aredit_bit_thresh) & (aredit_p_tgt <= cfg.scale3_flip_max_prob)
+                    tok_strong = strong.float().mean(-1)
+                    n_gate = int(gate_tok.sum().item())
+                    selected = torch.zeros_like(gate_tok)
+                    if cfg.scale3_change_budget > 0 and n_gate > 0:
+                        k = min(n_gate, max(1, int(np.ceil(cfg.scale3_change_budget * n_gate))))
+                        scores = torch.where(gate_tok, tok_strong, torch.full_like(tok_strong, -1.0))
+                        vals, inds = torch.topk(scores, k)
+                        selected[inds[vals > 0]] = True
+                    flip = strong & selected.unsqueeze(-1) & gate_tok.unsqueeze(-1)
+                    keep_source = gate_tok.unsqueeze(-1) & (~flip)
+                else:
+                    keep_source = (~aredit_bit_mask) & gate_tok.unsqueeze(-1)
                 idx = torch.where(keep_source.view(1, pn[1], pn[2], -1), src_tok, idx)
             if model.apply_spatial_patchify:
                 idx = F.pixel_shuffle(idx.permute(0, 3, 1, 2), 2).permute(0, 2, 3, 1)  # [1, 2h, 2w, d]
