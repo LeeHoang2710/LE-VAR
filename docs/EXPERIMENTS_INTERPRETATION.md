@@ -188,22 +188,26 @@ New retain schedule options in the editor:
 - `RETAIN_SCALE_BANDS`: inclusive **1-based** scale bands, e.g. `6-8` or `6-6,11-13`;
   runner converts to zero-based scales; overrides `RETAIN_START_SCALE`.
 
-### Experiment 2 — per-layer attention maps
+### Experiment 2 — per-layer attention maps (source image + target prompt)
+
+The probe teacher-forces the **source image bit tokens** through Infinity while conditioning on the
+**target prompt**, and records cross-attention from source visual tokens to target prompt object
+tokens at all 32 layers for selected scales. It does not probe the edit stream or generated image.
 
 ```bash
-# edit mode, scales 4,5,6 (mask refinement) + 13 (final detail reference)
+# scales 4,5,6 (mask refinement) + 13 (final detail reference), default 5 objects
 bash scripts/exp2_layer_probe.sh
 
-# only mask scales, or only scale 13 (plain generation)
+# only mask scales, or only scale 13
 PROBE_SCALES=4,5,6 bash scripts/exp2_layer_probe.sh
-PROBE_MODE=gen PROBE_SCALES=13 bash scripts/exp2_layer_probe.sh
+PROBE_SCALES=13 bash scripts/exp2_layer_probe.sh
 ```
 
 Outputs per record/scale under `outputs/exp2_layer_probe/<idx>_<stem>/`:
 
 - `layer_probe_s<scale>.png`: 4×8 grid of `Layer 00..31` target-probe attention maps
 - `layer_probe_s<scale>.npz`: raw maps `[32, h, w]`
-- `meta.json`, `records.jsonl`
+- `edited.png` (reference only), `meta.json`, `records.jsonl`
 
 Then feed the grids to `tools/interpret_layer_probe.py`:
 

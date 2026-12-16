@@ -10,7 +10,7 @@
 # Usage:
 #   bash scripts/exp2_layer_probe.sh
 #   PROBE_SCALES=4,5,6 bash scripts/exp2_layer_probe.sh
-#   PROBE_MODE=gen PROBE_SCALES=13 bash scripts/exp2_layer_probe.sh
+#   PROBE_MAP=sum PROBE_TOKENS=object PROBE_SCALES=13 bash scripts/exp2_layer_probe.sh
 #   NAMES=dog2_standing,cat_3,bird,giraffe,teddy_1 PER_IMAGE=1 bash scripts/exp2_layer_probe.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -28,7 +28,6 @@ export TRAJECTORY="${TRAJECTORY:-0}"
 
 bash scripts/edit1_aredit.sh \
     --probe_scales "${PROBE_SCALES:-4,5,6,13}" \
-    --probe_mode "${PROBE_MODE:-edit}" \
     --probe_map "${PROBE_MAP:-token}" \
     --probe_tokens "${PROBE_TOKENS:-content}" \
     --probe_percentile "${PROBE_PERCENTILE:-99.5}" \

@@ -1,31 +1,28 @@
 """
 Per-layer target-probe attention maps for edit1 (Experiment 2).
 
-Runs the edit1 editor on selected records and records row E's cross-attention to the target
-prompt object tokens for every transformer block at chosen scales. For each record x scale it saves:
-    <out_dir>/<idx>_<stem>/layer_probe_s<scale>.png   grid (default 4x8) of layers 00..31
-    <out_dir>/<idx>_<stem>/layer_probe_s<scale>.npz   maps [layers, h, w] + token ids/meta
-    <out_dir>/records.jsonl                           one line per (record, scale)
+This follows the original target-probe definition: teacher-force the **source image bit tokens**
+through the Infinity blocks conditioned on the **target prompt** (same source bits, target text),
+and record cross-attention from the visual tokens to the target prompt object tokens at every
+transformer layer for selected scales. It does NOT use the edit stream or generated image.
 
 Scales are passed 1-based to match the trajectory figures: e.g. --probe_scales 4,5,6,13
 (mask refinement uses scales 4-6; scale 13 is the final-detail reference).
 
+For each record x scale it saves:
+    <out_dir>/<idx>_<stem>/layer_probe_s<scale>.png   grid (default 4x8) of layers 00..31
+    <out_dir>/<idx>_<stem>/layer_probe_s<scale>.npz   maps [layers, h, w] raw attention
+    <out_dir>/<idx>_<stem>/edited.png                 plain edit output (reference only; not probed)
+    <out_dir>/records.jsonl                           one line per record
+
 Map options:
     --probe_map token      min-max per (head, token) over positions, mean over heads (edit1 cue C)
     --probe_map sum        softmax mass on target object tokens, mean over heads
-    --probe_tokens content tokens of object_prompt inside target_text excluding stop words (cue C default)
+    --probe_tokens content tokens of object_prompt inside target_text excluding stop words (default)
                    object  all object_prompt tokens; head  head noun only
-    --probe_mode edit      run inside the current edit1 settings (default; shows attention during edit)
-                  gen     plain target-prompt generation with a full mask (diagnostic reference)
 
 Example (5 different objects, scales 4-6 and 13):
     bash scripts/exp2_layer_probe.sh
-    # or:
-    SCRIPT=tools/layer_attention_probe.py SAMPLE_MIX= LIMIT=-1 \
-      NAMES=dog2_standing,cat_3,bird,giraffe,teddy_1 PER_IMAGE=1 \
-      RETAIN_FILTER=true OBJECT_FILTER=foreground VARIANTS=refine TRAJECTORY=0 \
-      OUT_DIR=outputs/exp2_layer_probe PROBE_SCALES=4,5,6,13 \
-      bash scripts/edit1_aredit.sh --probe_scales 4,5,6,13
 """
 import json
 import os
@@ -40,6 +37,7 @@ sys.path.insert(0, osp.join(ROOT, 'tools'))
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 from PIL import Image, ImageDraw, ImageFont
 
 
@@ -47,7 +45,7 @@ from PIL import Image, ImageDraw, ImageFont
 # probe hook
 # ---------------------------------------------------------------------------------------------------------------------
 class LayerMapsProbe:
-    """EditContext.ca_probe hook: collects per-layer row-E attention maps at selected zero-based scales."""
+    """Collects per-layer target-prompt cross-attention maps at selected zero-based scales."""
 
     def __init__(self, scales, n_blocks, obj_ids, map_mode='token'):
         self.scales = set(int(s) for s in scales)
@@ -59,7 +57,7 @@ class LayerMapsProbe:
 
     @torch.no_grad()
     def __call__(self, si, layer_idx, attn):
-        # attn: [H, L, N] row E cross-attention probabilities over target text tokens
+        # attn: [H, L, N] cross-attention probabilities from visual tokens to target text tokens
         if si not in self.scales:
             return
         if self.map_mode == 'sum':
@@ -133,6 +131,77 @@ def render_layer_grid(maps: np.ndarray, title: str, subtitle: str, ncols: int = 
 
 
 # ---------------------------------------------------------------------------------------------------------------------
+# source-conditioned forward (teacher-forced source bits + target prompt)
+# ---------------------------------------------------------------------------------------------------------------------
+def _block_forward_source(blk, x, ada, ca_kv, kv_tgt_proj, si, scale_schedule, rope_grid, probe, layer_idx):
+    """One CrossAttnBlock forward with correct scale_ind for self-attn; records cross-attention if selected."""
+    from infinity.models.cpam_editor import ca_probs
+    gamma1, gamma2, scale1, scale2, shift1, shift2 = (blk.ada_gss + ada).unbind(2)   # [1,1,C] each
+    x_sa = blk.ln_wo_grad(x.float()) * scale1.add(1) + shift1
+    # call SelfAttention with the current scale index so 2D RoPE uses this scale's positions
+    x_sa = blk.sa(x_sa, None, None, scale_schedule, rope_grid, si)
+    x = x + blk.drop_path(x_sa.mul(gamma1))
+    xn = blk.ca_norm(x)
+    if probe is not None and si in probe.scales:
+        attn = ca_probs(blk, xn, kv_tgt_proj)                     # [H, L, N] to target text tokens
+        probe(si, layer_idx, attn)
+    ca_out = blk.ca(xn, ca_kv).float()
+    x = x + ca_out.mul_(blk.ca_gamma) if torch.is_tensor(blk.ca_gamma) else x + ca_out * blk.ca_gamma
+    x_ffn = blk.ln_wo_grad(x.float()) * scale2.add(1) + shift2
+    x = x + blk.drop_path(blk.ffn(x_ffn).mul(gamma2))
+    return x
+
+
+@torch.no_grad()
+def source_conditioned_layer_maps(model, vae, src_bits, tgt_kv_raw, scale_schedule, vae_scale_schedule,
+                                  selected_si, probe):
+    """Teacher-force source bits through all scales, conditioning on target prompt text; probe layer maps.
+
+    Returns the last hidden state per probe; maps are stored into `probe.maps`.
+    """
+    from infinity.models.cpam_editor import _encode_text, _pack, _bits_to_tokens
+    device = src_bits[0].device
+    cond_tgt, kvp_tgt = _encode_text(model, tgt_kv_raw)
+    ca_kv = _pack([kvp_tgt])
+    with torch.autocast('cuda', enabled=False):
+        ada = model.shared_ada_lin(cond_tgt.float()).float().contiguous()    # [1,1,6,C]
+    if model.num_block_chunks > 1:
+        chunks = [list(c.module) for c in model.block_chunks]
+    else:
+        chunks = [list(model.blocks)]
+    blocks = [b for ch in chunks for b in ch]
+    for b in blocks:
+        b.sa.kv_caching(True)
+    max_si = max(selected_si) if selected_si else len(scale_schedule) - 1
+    up_mode = vae.quantizer.z_interplote_up
+    stage = cond_tgt.unsqueeze(1) + model.pos_start.expand(1, 1, -1)         # [1,1,C] SOS
+    summed = None
+    last_hidden = None
+    try:
+        for si in range(min(len(scale_schedule), max_si + 1)):
+            hidden = model.add_lvl_embeding(stage.clone(), si, scale_schedule)
+            layer_idx = 0
+            for ch in chunks:
+                for blk in ch:
+                    hidden = _block_forward_source(blk, hidden, ada, ca_kv, kvp_tgt, si,
+                                                   scale_schedule, model.rope2d_freqs_grid, probe, layer_idx)
+                    layer_idx += 1
+            last_hidden = hidden
+            if si < max_si:
+                bits_src = src_bits[si].to(device).reshape(1, 1,
+                                                           vae_scale_schedule[si][1],
+                                                           vae_scale_schedule[si][2], -1)
+                codes = vae.quantizer.lfq.indices_to_codes(bits_src, label_type='bit_label')
+                up = F.interpolate(codes, size=vae_scale_schedule[-1], mode=up_mode)
+                summed = up if summed is None else summed + up
+                stage = _bits_to_tokens(model, summed, vae_scale_schedule[si + 1], up_mode)
+    finally:
+        for b in blocks:
+            b.sa.kv_caching(False)
+    return last_hidden
+
+
+# ---------------------------------------------------------------------------------------------------------------------
 # one record
 # ---------------------------------------------------------------------------------------------------------------------
 def probe_record(args, rec, idx, models, out_dir, selected_si, scale_labels):
@@ -160,46 +229,34 @@ def probe_record(args, rec, idx, models, out_dir, selected_si, scale_labels):
     vae_scale_schedule = [(pt, 2 * ph, 2 * pw) for pt, ph, pw in scale_schedule] if args.apply_spatial_patchify \
         else scale_schedule
 
-    if args.probe_mode == 'gen':
-        mask_t = torch.ones(tgt_h, tgt_w, device=device)
-    else:
-        mask_np = load_cpam_mask(osp.join(args.data_root, 'masks', f'{rec.get("alter_mask") or stem}.png'))
-        if kind == 'background':
-            mask_np = ~mask_np
-        mask_np = transform_mask(mask_np, tgt_h, tgt_w)
-        mask_t = torch.from_numpy(mask_np).to(device)
-        mask_t = dilate_mask(mask_t, 0.001 if kind == 'background' else args.mask_dilate)
-
     obj_ids = find_object_token_ids(text_tokenizer, prompt, obj_prompt, mode=args.probe_tokens)
-    retain = bool(rec.get('retain_object')) and args.probe_mode == 'edit'
-    src_bias = args.src_bias if (retain or not args.src_bias_retain_only) else [0.0]
-    cfg = edit_config(args, depth, refine=True, retain=retain, src_bias=src_bias)
-    if args.probe_mode == 'gen':
-        cfg.refine = False
-        cfg.aredit_mask = False
-        cfg.aredit_reassembly = False
-        cfg.scale3_keep_source = False
-        cfg.loose_free_last_keep = False
-        cfg.retain_object = False
-        cfg.route = False
-        cfg.loose_region = 'none'
-        cfg.prompt_mask = False
-        cfg.vacate_bg_kv = False
-        cfg.keep_scales = 0
-        cfg.retain_layer_bands = None
-        cfg.retain_scale_bands = None
-
     probe = LayerMapsProbe(selected_si, depth, obj_ids, map_mode=args.probe_map)
+
+    # source bits + target prompt cross-attention (teacher-forced source, target text condition)
     with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16, cache_enabled=True):
         inp = transform(pil_img, tgt_h, tgt_w).unsqueeze(0).to(device)
         src_bits = vae.encode(inp, scale_schedule=vae_scale_schedule)[3]
         text_cond = encode_prompt(text_tokenizer, text_encoder, prompt)
+        tgt_kv_raw = text_cond[0]
+        source_conditioned_layer_maps(infinity, vae, src_bits, tgt_kv_raw, scale_schedule,
+                                      vae_scale_schedule, selected_si, probe)
+        # save an edited reference separately (does not affect probe maps)
+        mask_np = load_cpam_mask(osp.join(args.data_root, 'masks', f'{rec.get("alter_mask") or stem}.png'))
+        if kind == 'background':
+            mask_np = ~mask_np
+        mask_np = transform_mask(mask_np, tgt_h, tgt_w)
+        mask_t = dilate_mask(torch.from_numpy(mask_np).to(device),
+                             0.001 if kind == 'background' else args.mask_dilate)
+        retain = bool(rec.get('retain_object'))
+        src_bias = args.src_bias if (retain or not args.src_bias_retain_only) else [0.0]
+        cfg = edit_config(args, depth, refine=True, retain=retain, src_bias=src_bias)
         out = cpam_edit(infinity, vae, scale_schedule, src_bits, text_cond, mask_t, cfg,
-                        obj_token_ids=obj_ids, ca_probe=probe)
+                        obj_token_ids=obj_ids)
     save_png(osp.join(rec_dir, 'edited.png'), out['edited'])
 
     meta = dict(idx=idx, img_name=rec['img_name'], object_prompt=obj_prompt, target_text=prompt,
-                probe_mode=args.probe_mode, probe_map=args.probe_map, probe_tokens=args.probe_tokens,
+                probe_source='source_image_bits_conditioned_on_target_prompt',
+                probe_map=args.probe_map, probe_tokens=args.probe_tokens,
                 obj_token_ids=obj_ids, scales={}, depth=depth)
     for si, label in zip(selected_si, scale_labels):
         if si not in probe.maps:
@@ -208,10 +265,12 @@ def probe_record(args, rec, idx, models, out_dir, selected_si, scale_labels):
         _, h, w = scale_schedule[si]
         maps = probe.maps[si].view(depth, h, w).numpy()
         npz_path = osp.join(rec_dir, f'layer_probe_s{label}.npz')
-        np.savez_compressed(npz_path, maps=maps.astype(np.float32), obj_token_ids=np.asarray(obj_ids, dtype=np.int64))
+        np.savez_compressed(npz_path, maps=maps.astype(np.float32),
+                            obj_token_ids=np.asarray(obj_ids, dtype=np.int64))
         title = f'LE-VAR target-probe attention | scale {label}'
-        subtitle = (f'All {depth} layers | {args.probe_map} tokens={args.probe_tokens} | '
-                    f'per-layer {args.probe_percentile:g}th-percentile white | {rec["img_name"]}')
+        subtitle = (f'All {depth} layers | source bits + target prompt | {args.probe_map} '
+                    f'tokens={args.probe_tokens} | per-layer {args.probe_percentile:g}th-percentile white | '
+                    f'{rec["img_name"]}')
         sheet = render_layer_grid(maps, title, subtitle, ncols=args.probe_cols, tile=args.probe_tile,
                                   percentile=args.probe_percentile)
         png_path = osp.join(rec_dir, f'layer_probe_s{label}.png')
@@ -231,7 +290,6 @@ def main():
     parser = build_parser()
     parser.add_argument('--probe_scales', type=str, default='4,5,6,13',
                         help='comma list of 1-based scales to probe (default 4,5,6,13)')
-    parser.add_argument('--probe_mode', type=str, default='edit', choices=['edit', 'gen'])
     parser.add_argument('--probe_map', type=str, default='token', choices=['token', 'sum'])
     parser.add_argument('--probe_tokens', type=str, default='content', choices=['content', 'object', 'head'])
     parser.add_argument('--probe_percentile', type=float, default=99.5)
@@ -250,8 +308,8 @@ def main():
     todo = select_records(records, names=args.names, retain_filter=args.retain_filter,
                           object_filter=args.object_filter, sample_mix=args.sample_mix,
                           per_image=args.per_image, start=args.start, limit=args.limit)
-    print(f'[layer-probe] mode={args.probe_mode} scales(1-based)={scale_labels} records={len(todo)} '
-          f'indices={[i for i, _ in todo]}', flush=True)
+    print(f'[layer-probe] source bits + target prompt; scales(1-based)={scale_labels} '
+          f'records={len(todo)} indices={[i for i, _ in todo]}', flush=True)
     with open(osp.join(args.out_dir, 'args.json'), 'w') as f:
         json.dump(vars(args), f, indent=2, default=str)
 
