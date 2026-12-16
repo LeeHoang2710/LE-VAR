@@ -49,9 +49,18 @@ from infinity.utils.dynamic_resolution import dynamic_resolution_h_w, h_div_w_te
 
 DEFAULT_RANGES = [
     ('Early (0-2)', 0, 2),
+    ('Early-mid (3-13)', 3, 13),
+    ('Middle (4-13)', 4, 13),
+    ('Middle (8-13)', 8, 13),
+    ('Middle (8-15)', 8, 15),
     ('Middle (3-15)', 3, 15),
+    ('Middle (4-15)', 4, 15),
     ('Middle (3-21)', 3, 21),
+    ('Middle (4-21)', 4, 21),
+    ('Middle (3-27)', 3, 27),
+    ('Mid-late (16-21)', 16, 21),
     ('Late (22-31)', 22, 31),
+    ('Late (28-31)', 28, 31),
     ('All (0-31)', 0, 31),
 ]
 DEFAULT_CALIBRATION = [

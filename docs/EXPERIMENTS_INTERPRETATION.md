@@ -257,7 +257,7 @@ Schedule-to-directory maps are written to `outputs/exp1_retain_schedules/<part>/
 (`IoU / estimated PSNR / estimated LPIPS`) from the per-layer probe `.npz` files:
 
 ```bash
-# 5 cases at scale 13 (default ranges: Early 0-2, Middle 3-15, Middle 3-21, Late 22-31, All 0-31)
+# 5 cases at scale 13 (default has Early/Middle/Late variants incl. 3-13, 4-13, 8-15, 3-15, 3-21, 22-31, all)
 python tools/estimate_layer_range_table.py \
   --probe_dir outputs/exp2_layer_probe \
   --data_root data/CPAM/datasets/final_dataset_IMBA \
@@ -280,3 +280,5 @@ What each column means:
   These are estimates, not measured image metrics; pass `--calibration your.csv` to use another
   reference, or measure real PSNR/LPIPS from generated layers separately.
 - Outputs: `layer_range_table_estimate.md` and `layer_range_table_estimate.json`.
+- Custom ranges can be passed explicitly, e.g.
+  `--ranges "4-13:4-13,4-15:4-15,16-21:16-21,22-31:22-31"`.
