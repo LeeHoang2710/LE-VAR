@@ -160,4 +160,20 @@ python3 "${SCRIPT:-tools/run_cpam_edit.py}" \
     --aredit_flip_max_prob "${AREDIT_FLIP_MAX_PROB:-0.25}" \
     --refine_close_px "${REFINE_CLOSE_PX:-0}" \
     --loose_free_last_keep "${LOOSE_FREE_LAST_KEEP:-0}" \
+    --corr_retain "${CORR_RETAIN:-0}" \
+    --corr_model "${CORR_MODEL:-facebook/dinov2-base}" \
+    --corr_dino_size "${CORR_DINO_SIZE:-448}" \
+    --corr_anchor_scale "${CORR_ANCHOR_SCALE:-5}" \
+    --corr_start_scale "${CORR_START_SCALE:-6}" \
+    --corr_start_layer_frac "${CORR_START_LAYER_FRAC:-0.45}" \
+    --corr_topk "${CORR_TOPK:-4}" \
+    --corr_alpha "${CORR_ALPHA:-1.0}" \
+    --corr_sim_temp "${CORR_SIM_TEMP:-1.0}" \
+    --corr_dino_logit "${CORR_DINO_LOGIT:-0.0}" \
+    --corr_src_mask_thresh "${CORR_SRC_MASK_THRESH:-0.25}" \
+    --corr_src_scale "${CORR_SRC_SCALE:--1}" \
+    --corr_disable_retain "${CORR_DISABLE_RETAIN:-0}" \
+    --vacate_cleanup "${VACATE_CLEANUP:-0}" \
+    --vacate_fill_iters "${VACATE_FILL_ITERS:-64}" \
+    --vacate_fill_thresh "${VACATE_FILL_THRESH:-0.25}" \
     "$@"
