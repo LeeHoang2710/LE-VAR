@@ -117,12 +117,10 @@ class EditConfig:
     # strongly opposing pose/background bits still flip to the target sample.
     scale4_keep_source: bool = False
     scale4_min_keep_prob: float = 0.5   # require p_src(source_bit) >= this AND p_tgt(source_bit) >= this
-    # Scale 4 source-dominant overlap mode: on tokens in T ∩ M0 keep source bits by default; target bits
-    # are used for new target-only tokens (T \\ M0) and for strong opposite flips on at most
-    # scale4_change_budget of overlap tokens.
+    # Scale 4 overlap mutual-agreement mode: on overlap T ∩ M0 keep a source bit only when BOTH source
+    # and target assign that source bit probability >= scale4_min_keep_prob; otherwise use target bit.
+    # New target-only cells T \\ M0 remain target-sampled (pose free). No token budget: each bit decides.
     scale4_source_dominant: bool = False
-    scale4_change_budget: float = 0.5   # max fraction of overlap tokens allowed to flip strong bits
-    scale4_flip_max_prob: float = 0.25  # flip a source bit only if target assigns it <= this probability
 
     # ---- AREdit-style adaptive mask (edit1 experiment):
     # For each bit, compare the source row's probability of the source bit with row E's target-prompt
@@ -961,22 +959,14 @@ def cpam_edit(
                     flip = strong & selected.unsqueeze(-1) & gate_tok.unsqueeze(-1)
                     keep_source = gate_tok.unsqueeze(-1) & (~flip)
                 elif scale4_dom_mode:
-                    # Scale 4 source-dominant overlap: source bits by default on T ∩ M0; target-only
-                    # tokens (T \ M0) stay target-sampled. Up to scale4_change_budget of overlap tokens
-                    # (top strong-flip score) may flip only their strongly opposite bits to target.
+                    # Scale 4 overlap mutual agreement: for tokens in T ∩ M0 keep each source bit only
+                    # if both source and target assign that source bit probability >= min_keep_prob.
+                    # Target-opposed pose bits and new target-only tokens (T \ M0) use target bits.
                     src_obj_tok = MaskPyramid.frac(masks.base0, pn[1], pn[2]).flatten() > cfg.k_obj_thresh
                     overlap = gate_tok & src_obj_tok
-                    strong = (aredit_drop > cfg.aredit_bit_thresh) & (aredit_p_tgt <= cfg.scale4_flip_max_prob)
-                    tok_strong = strong.float().mean(-1)
-                    n_overlap = int(overlap.sum().item())
-                    selected = torch.zeros_like(gate_tok)
-                    if cfg.scale4_change_budget > 0 and n_overlap > 0:
-                        k = min(n_overlap, max(1, int(np.ceil(cfg.scale4_change_budget * n_overlap))))
-                        scores = torch.where(overlap, tok_strong, torch.full_like(tok_strong, -1.0))
-                        vals, inds = torch.topk(scores, k)
-                        selected[inds[vals > 0]] = True
-                    flip = strong & selected.unsqueeze(-1) & overlap.unsqueeze(-1)
-                    keep_source = overlap.unsqueeze(-1) & (~flip)
+                    agree = ((aredit_p_src >= cfg.scale4_min_keep_prob)
+                             & (aredit_p_tgt >= cfg.scale4_min_keep_prob))
+                    keep_source = overlap.unsqueeze(-1) & agree
                 elif scale4_source_mode:
                     # Keep source bit only where both source and target assign it high probability and
                     # source does not strongly beat target (drop <= tau); pose/background bits that
