@@ -27,7 +27,7 @@ transformer blocks. Everything is inference-only (`torch.no_grad`), no training.
 | 1 | 1×1 | 1×1 | copied from source |
 | 2 | 2×2 | 2×2 | copied from source |
 | 3 | 4×4 | 4×4 | source-dominant, small strong-flip budget |
-| 4 | 6×6 | 6×6 | per-bit mutual agreement on overlap T∩M0 + free target cells T\M0 |
+| 4 | 6×6 | 6×6 | target samples pose freely, then AREdit reassembly inside T (same rule as scales 5–6) |
 | 5 | 8×8 | 8×8 | AREdit reassembly gated to target mask `T` |
 | 6 | 12×12 | 12×12 | AREdit reassembly gated to `T`; mask frozen after this scale |
 | 7 | 16×16 | 16×16 | target generation + soft source retain |
@@ -142,30 +142,22 @@ bit_mask = drop > AREDIT_BIT_THRESH          # tau = 0.2
 So scale 3 changes only a small, strongly motivated subset of coarse bits; most coarse
 colour/identity content remains from the source.
 
-### 5.2 Scale 4 (6×6): per-bit mutual agreement on overlap + free new-pose cells
+### 5.2 Scale 4 (6×6): free pose + AREdit reassembly like scales 5–6
 
-- Target bits are sampled from the target prompt; mask refinement runs at scale 4 and produces the
-  first target mask `T` from the CA token map.
-- Then AREdit reassembly runs inside `T` in overlap mutual-agreement mode
-  (`SCALE4_SOURCE_DOMINANT=1`):
+- Target bits are sampled freely from the target prompt (pose freedom inside the loose canvas).
+- Mask refinement runs at scale 4 and produces the first target mask `T` from the CA token map.
+- Then AREdit reassembly runs inside `T` with the **same rule as scales 5–6**:
   ```text
-  overlap = T ∩ M0
-  agree = (p_src(source_bit) >= SCALE4_MIN_KEEP_PROB)
-          & (p_tgt(source_bit) >= SCALE4_MIN_KEEP_PROB)
-  keep_source = overlap & agree
+  keep_source = (~bit_mask) & token_in_T   # drop <= tau=0.2 keeps source, otherwise target bit
+  idx = where(keep_source, source_bits, sampled_target_bits)
   ```
-  - Each bit decides independently (no token budget): on overlap `T ∩ M0`, a source bit is kept
-    only when both source and target assign it probability >= 0.5 (`SCALE4_MIN_KEEP_PROB`).
-  - Target-opposed pose bits on overlap flip to the target sample; tokens in `T` but not in `M0`
-    (`T \ M0`, newly occupied pose cells) keep target bits freely.
-  - Old target-agreement mode is still available by setting `SCALE4_SOURCE_DOMINANT=0
-    SCALE4_KEEP_SOURCE=1`.
-- Blending uses the loose bound region (`region`), so the new pose can form outside the old mask
-  while source background outside the bound remains exact source.
+- Blending uses the loose bound region (`region`) at scale 4, so the new pose can form outside the
+  old mask while source background outside the bound remains exact source.
+- The loose phase is not rebuilt yet at scale 4; it closes and rebuilds at scale 5.
 
-### 5.3 Scales 5–6 (8×8, 12×12): AREdit reassembly gated to `T`
+### 5.3 Scales 4–6 (6×6, 8×8, 12×12): AREdit reassembly gated to `T`
 
-After the pose is formed, AREdit reassembly runs inside the current target mask `T`:
+AREdit reassembly uses the same rule from scale 4 through scale 6:
 
 ```text
 keep_source = (~bit_mask) & token_in_T
@@ -174,10 +166,8 @@ idx = where(keep_source, source_bits, sampled_target_bits)
 
 - A source bit is kept where source and target do not disagree by more than `tau=0.2`.
 - Bits where target strongly prefers the opposite flip to the target sample.
-- No target-agreement probability threshold (`p_tgt >= 0.5`) is applied in the current version;
-  this is why low-confidence source bits can still survive.
-- Scale 5 closes the loose phase and rebuilds the running sum with `M`; scale 6 rebuilds again after
-  its mask update. Mask is frozen from scale 7.
+- At scale 4 `T` is the first refined target mask; scale 5 closes the loose phase and rebuilds the
+  running sum with `M`; scale 6 rebuilds again after its mask update. Mask is frozen from scale 7.
 
 ### 5.4 Scales 7–13
 
@@ -269,12 +259,12 @@ python3 tools/render_trajectory.py --out_dir outputs/edit1_42cases \
 
 ## 10. Current observed problems (from the 5-case test)
 
-1. **Local source-bit ghosting at scales 5–6**
+1. **Local source-bit ghosting at scales 4–6**
    - IMBA017 cat: extra ear/horn spikes above the head.
    - IMBA000 dog: strange hind leg/paw area and purple smear.
    - IMBA019 Shiba: purple/white ghost patch at hind leg/groin.
    - IMBA040 cat: fused/extra paws and odd leg anatomy.
-   Cause: scale 5–6 reassembly keeps source bits whenever `drop <= 0.2`, even when target assigns
+   Cause: scales 4–6 reassembly keeps source bits whenever `drop <= 0.2`, even when target assigns
    the source bit a low probability (e.g. `p_src=0.5, p_tgt=0.3`); old ear/limb bits at coordinates
    inside `T` survive. `M_0 \ T` also has no dedicated background cleanup.
 
@@ -293,7 +283,7 @@ python3 tools/render_trajectory.py --out_dir outputs/edit1_42cases \
 
 Ordered from lowest to highest implementation effort:
 
-1. **Add target-agreement check to scales 5–6 reassembly** (small code change):
+1. **Add target-agreement check to scales 4–6 reassembly** (small code change):
    keep a source bit only if `drop <= 0.2` **and** `p_tgt(source_bit) >= 0.5` (or 0.6). This keeps
    confident identity bits but flips old-pose/low-confidence bits that cause extra ears/limbs.
 2. **Start soft retain one scale earlier** (env only):
@@ -315,7 +305,7 @@ Ordered from lowest to highest implementation effort:
 Recommended first test (identity-focused, all existing env except one code change):
 
 ```bash
-# after adding p_tgt >= 0.5 check to scales 5-6 reassembly:
+# after adding p_tgt >= 0.5 check to scales 4-6 reassembly:
 RETAIN_START_SCALE=4 RETAIN_SRC_LOGIT=0.5 VARIANTS=refine \
 OUT_DIR=outputs/edit1_5cases_identity bash scripts/edit1_aredit.sh
 ```
