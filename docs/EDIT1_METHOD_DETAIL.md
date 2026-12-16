@@ -159,20 +159,17 @@ colour/identity content remains from the source.
 
 ### 5.3 Scales 5–6 (8×8, 12×12): AREdit reassembly gated to `T`
 
-After the pose is formed, AREdit reassembly runs inside the current target mask `T` with the
-same target-agreement check as scale 4:
+After the pose is formed, AREdit reassembly runs inside the current target mask `T`:
 
 ```text
-agree = (drop <= tau=0.2)
-        AND (p_src(source_bit) >= REASSEMBLY_MIN_KEEP_PROB)
-        AND (p_tgt(source_bit) >= REASSEMBLY_MIN_KEEP_PROB)
-keep_source = agree & token_in_T
+keep_source = (~bit_mask) & token_in_T
 idx = where(keep_source, source_bits, sampled_target_bits)
 ```
 
-- Default `REASSEMBLY_MIN_KEEP_PROB=0.5`.
-- A source bit is kept only when source and target are both confident about it and do not strongly
-  disagree; low-confidence or target-opposed source bits flip to the target sample.
+- A source bit is kept where source and target do not disagree by more than `tau=0.2`.
+- Bits where target strongly prefers the opposite flip to the target sample.
+- No target-agreement probability threshold (`p_tgt >= 0.5`) is applied in the current version;
+  this is why low-confidence source bits can still survive.
 - Scale 5 closes the loose phase and rebuilds the running sum with `M`; scale 6 rebuilds again after
   its mask update. Mask is frozen from scale 7.
 

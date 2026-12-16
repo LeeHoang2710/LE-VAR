@@ -132,7 +132,6 @@ class EditConfig:
     aredit_bit_thresh: float = 0.2      # tau in p_src(source_bit) - p_tgt(source_bit) > tau
     aredit_init_coverage: float = 0.0   # deprecated; >0 is ignored (forcing bound coverage over-expanded the mask)
     aredit_reassembly: bool = False     # keep source bit if drop <= tau, gated to the target mask T (edit1 enables it)
-    reassembly_min_keep_prob: float = 0.5  # scales 5-6 reassembly: require p_src AND p_tgt(source bit) >= this
 
     # ---- S: identity (self-attention to the source object), for records with retain_object
     retain_object: bool = False
@@ -959,12 +958,7 @@ def cpam_edit(
                              & (aredit_p_tgt >= cfg.scale4_min_keep_prob))
                     keep_source = gate_tok.unsqueeze(-1) & agree
                 else:
-                    # scales 5-6: same target-agreement check as scale 4: keep source bit only when
-                    # source and target are both confident about it and do not strongly disagree.
-                    agree = ((aredit_drop <= cfg.aredit_bit_thresh)
-                             & (aredit_p_src >= cfg.reassembly_min_keep_prob)
-                             & (aredit_p_tgt >= cfg.reassembly_min_keep_prob))
-                    keep_source = gate_tok.unsqueeze(-1) & agree
+                    keep_source = (~aredit_bit_mask) & gate_tok.unsqueeze(-1)
                 idx = torch.where(keep_source.view(1, pn[1], pn[2], -1), src_tok, idx)
             if model.apply_spatial_patchify:
                 idx = F.pixel_shuffle(idx.permute(0, 3, 1, 2), 2).permute(0, 2, 3, 1)  # [1, 2h, 2w, d]

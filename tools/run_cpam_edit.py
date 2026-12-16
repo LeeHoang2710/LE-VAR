@@ -217,8 +217,6 @@ def build_parser():
                         help='deprecated: coverage floor removed (must stay 0 in edit1)')
     parser.add_argument('--aredit_reassembly', type=int, default=1, choices=[0, 1],
                         help='ARedit bit reassembly gated to target mask T: keep source bit when drop <= tau')
-    parser.add_argument('--reassembly_min_keep_prob', type=float, default=0.5,
-                        help='scales 5-6 reassembly: require p_src and p_tgt(source bit) >= this')
     # S: retain
     parser.add_argument('--retain_mode', type=str, default='soft', choices=['soft', 'hard'])
     parser.add_argument('--retain_start_scale', type=int, default=8)
@@ -291,7 +289,6 @@ def edit_config(args, depth: int, refine: bool, retain: bool, src_bias) -> EditC
         aredit_bit_thresh=args.aredit_bit_thresh,
         aredit_init_coverage=args.aredit_init_coverage,
         aredit_reassembly=bool(args.aredit_reassembly),
-        reassembly_min_keep_prob=args.reassembly_min_keep_prob,
         retain_object=retain, retain_mode=args.retain_mode, retain_start_scale=args.retain_start_scale,
         retain_start_layer=int(round(args.retain_start_layer_frac * depth)),
         retain_src_min_scale=args.retain_src_min_scale, retain_src_logit=args.retain_src_logit,
