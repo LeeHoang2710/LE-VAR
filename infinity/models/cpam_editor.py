@@ -901,12 +901,19 @@ def cpam_edit(
             idx = sample_with_top_k_top_p_also_inplace_modifying_logits_(
                 logits.reshape(1, -1, 2), rng=rng, top_k=cfg.top_k, top_p=cfg.top_p, num_samples=1)[:, :, 0]
             idx = idx.reshape(1, pn[1], pn[2], -1)                                      # [1, h, w, d']
-            if (cfg.aredit_reassembly and aredit_bit_mask is not None
-                    and masks.obj is not None and si > cfg.apply_start):
-                # AREdit reassembly after the first loose apply scale: keep source bits where the target
-                # prompt does not disfavour them, gated to the NEW target mask T (skipped at s3 so the
-                # coarse new pose is sampled freely; active s4-s5 for identity).
-                gate_tok = MaskPyramid.frac(masks.obj, pn[1], pn[2]).flatten() > cfg.q_fg_thresh
+            reassembly_gate = None
+            if cfg.aredit_reassembly and aredit_bit_mask is not None:
+                if masks.obj is not None and si > cfg.apply_start:
+                    # detail/reassembly scales (scale 5-6 = 8x8, 12x12): keep source bits inside T
+                    reassembly_gate = masks.obj
+                elif (cfg.loose_free_last_keep and si == cfg.keep_scales - 1
+                      and cfg.loose_region != 'none' and masks.region is not None):
+                    # coarse scale 3 (4x4): selective AREdit reuse inside the loose canvas. Keep source
+                    # bits where target agrees (drop <= tau), flip pose/background bits where target
+                    # strongly prefers the opposite bit; this preserves identity without locking pose.
+                    reassembly_gate = masks.region
+            if reassembly_gate is not None:
+                gate_tok = MaskPyramid.frac(reassembly_gate, pn[1], pn[2]).flatten() > cfg.q_fg_thresh
                 keep_source = (~aredit_bit_mask) & gate_tok.unsqueeze(-1)
                 src_tok = b_tok.view(1, pn[1], pn[2], -1).to(idx.dtype)
                 idx = torch.where(keep_source.view(1, pn[1], pn[2], -1), src_tok, idx)

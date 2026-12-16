@@ -2,13 +2,14 @@
 # edit1 experiment: keep scales 0-1 from source, free the coarse pose at s2-s3 inside the loose canvas,
 # then anchor identity with AREdit reassembly at s4-s5 and soft retain from s5; freeze mask from s6.
 #
-# Scale indices in edit_cpam.sh / cpam_editor.py are ZERO-BASED:
-#   s0=1x1, s1=2x2, s2=4x4, s3=6x6, s4=8x8, s5=12x12, s6=16x16, ...
-#   keep scales = 3        -> KEEP_SCALES=3, but LOOSE_FREE_LAST_KEEP=1 frees s2 (4x4) inside loose bound
-#   AREdit scales 4-6      -> AREDIT_START_SCALE=3 .. AREDIT_END_SCALE=5 (s3 6x6, s4 8x8, s5 12x12)
-#   pose-first coarse      -> loose canvas stays through s3 (target residual free inside bound), closed/rebuild at s4;
-#                             AREdit reassembly is skipped at s3, active s4-s5 gated to target mask T
-#   mask freeze            -> REFINE_END_SCALE=6: mask updated s3-s5 only, then frozen for detail scales
+# Scale names below are 1-based (scale 1..13 = 1x1, 2x2, 4x4, 6x6, 8x8, 12x12, 16x16, ..., 64x64).
+# Script/env values remain zero-based code indices (scale N = si N-1):
+#   keep scales 1-2        -> KEEP_SCALES=3; LOOSE_FREE_LAST_KEEP=1 frees scale 3 (4x4) inside loose bound
+#   AREdit scales 3-6      -> AREDIT_START_SCALE=2 .. AREDIT_END_SCALE=5 (4x4, 6x6, 8x8, 12x12)
+#   scale 3 selective      -> target samples pose freely, then source bits are kept where drop <= tau
+#   scale 4 pose-first     -> loose canvas stays through scale 4 (6x6), closed/rebuild at scale 5;
+#                             AREdit reassembly skipped at scale 4, active scales 5-6 gated to T
+#   mask freeze            -> REFINE_END_SCALE=6: mask updated scales 4-6, then frozen from scale 7
 #
 # Usage (from repo root on the GPU server):
 #   # default: 5 retain_object=true foreground records: 2 dog, 2 cat, 1 other
@@ -32,9 +33,9 @@ export OBJECT_FILTER="${OBJECT_FILTER-foreground}"
 export SAMPLE_MIX="${SAMPLE_MIX-dog:2,cat:2,other:1}"
 export LIMIT="${LIMIT-5}"
 
-# AREdit adaptive mask window: zero-based s3..s5 = one-based scales 4..6 (6x6, 8x8, 12x12)
+# AREdit adaptive mask window: scales 3..6 (4x4, 6x6, 8x8, 12x12); scale 3 uses selective bit reuse
 export AREDIT_MASK="${AREDIT_MASK:-1}"
-export AREDIT_START_SCALE="${AREDIT_START_SCALE:-3}"
+export AREDIT_START_SCALE="${AREDIT_START_SCALE:-2}"
 export AREDIT_END_SCALE="${AREDIT_END_SCALE:-5}"
 export AREDIT_BIT_THRESH="${AREDIT_BIT_THRESH:-0.2}"
 # Coverage floor is removed: forcing 35% of the dilated bound over-expanded the target mask.
