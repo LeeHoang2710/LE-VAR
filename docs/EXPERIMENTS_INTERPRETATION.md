@@ -282,3 +282,24 @@ What each column means:
 - Outputs: `layer_range_table_estimate.md` and `layer_range_table_estimate.json`.
 - Custom ranges can be passed explicitly, e.g.
   `--ranges "4-13:4-13,4-15:4-15,16-21:16-21,22-31:22-31"`.
+
+### Current retain-band test default in `scripts/edit1_aredit.sh`
+
+The edit1 runner now defaults to the clean Experiment-2 layer band with no scale >= 6 restriction:
+
+```bash
+RETAIN_LAYER_BANDS=3-15
+RETAIN_SCALE_BANDS=1-13
+```
+
+To compare against the previous schedule (blocks 14-31, scales 6-13):
+
+```bash
+RETAIN_LAYER_BANDS=14-31 RETAIN_SCALE_BANDS=6-13 VARIANTS=refine OUT_DIR=outputs/edit1_5cases_retain_old bash scripts/edit1_aredit.sh
+```
+
+To keep the new layer band but restrict retain to scales 6-13 again:
+
+```bash
+RETAIN_LAYER_BANDS=3-15 RETAIN_SCALE_BANDS=6-13 VARIANTS=refine OUT_DIR=outputs/edit1_5cases_retain_3_15_s6 bash scripts/edit1_aredit.sh
+```
