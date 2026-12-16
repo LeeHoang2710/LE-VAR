@@ -112,6 +112,11 @@ class EditConfig:
     scale3_keep_source: bool = False
     scale3_change_budget: float = 0.25  # max fraction of gate tokens allowed to change at scale 3
     scale3_flip_max_prob: float = 0.25  # flip a source bit only if target assigns it <= this probability
+    # Scale 4 (6x6, zero-based s3): target-agreement AREdit reuse inside T. Keep source bit only when
+    # source and target are both confident about it and do not strongly disagree (identity bits);
+    # strongly opposing pose/background bits still flip to the target sample.
+    scale4_keep_source: bool = False
+    scale4_min_keep_prob: float = 0.5   # require p_src(source_bit) >= this AND p_tgt(source_bit) >= this
 
     # ---- AREdit-style adaptive mask (edit1 experiment):
     # For each bit, compare the source row's probability of the source bit with row E's target-prompt
@@ -835,9 +840,10 @@ def cpam_edit(
             aredit_bit_mask = None
             aredit_score = None
             aredit_drop = None
+            aredit_p_src = None
             aredit_p_tgt = None
             if logits_src is not None:
-                aredit_bit_mask, aredit_token_score, aredit_drop, _, aredit_p_tgt = aredit_bit_drop(
+                aredit_bit_mask, aredit_token_score, aredit_drop, aredit_p_src, aredit_p_tgt = aredit_bit_drop(
                     raw_logits_e, logits_src, b_tok, cfg.aredit_bit_thresh)
                 aredit_score = aredit_token_score.view(pn[1], pn[2])
 
@@ -910,10 +916,16 @@ def cpam_edit(
             idx = idx.reshape(1, pn[1], pn[2], -1)                                      # [1, h, w, d']
             reassembly_gate = None
             scale3_source_mode = False
+            scale4_source_mode = False
             if cfg.aredit_reassembly and aredit_bit_mask is not None:
                 if masks.obj is not None and si > cfg.apply_start:
                     # detail/reassembly scales (scale 5-6 = 8x8, 12x12): keep source bits inside T
                     reassembly_gate = masks.obj
+                elif (cfg.scale4_keep_source and si == cfg.apply_start and masks.obj is not None):
+                    # scale 4 (6x6): target forms the new pose, but keep mutually confident identity bits
+                    # inside T when source and target both support the source bit
+                    reassembly_gate = masks.obj
+                    scale4_source_mode = True
                 elif (cfg.loose_free_last_keep and si == cfg.keep_scales - 1
                       and cfg.loose_region != 'none' and masks.region is not None):
                     # scale 3 (4x4): source-dominant selective reuse inside the loose canvas
@@ -937,6 +949,14 @@ def cpam_edit(
                         selected[inds[vals > 0]] = True
                     flip = strong & selected.unsqueeze(-1) & gate_tok.unsqueeze(-1)
                     keep_source = gate_tok.unsqueeze(-1) & (~flip)
+                elif scale4_source_mode:
+                    # Keep source bit only where both source and target assign it high probability and
+                    # source does not strongly beat target (drop <= tau); pose/background bits that
+                    # target strongly opposes flip to the sampled target bit.
+                    agree = ((aredit_drop <= cfg.aredit_bit_thresh)
+                             & (aredit_p_src >= cfg.scale4_min_keep_prob)
+                             & (aredit_p_tgt >= cfg.scale4_min_keep_prob))
+                    keep_source = gate_tok.unsqueeze(-1) & agree
                 else:
                     keep_source = (~aredit_bit_mask) & gate_tok.unsqueeze(-1)
                 idx = torch.where(keep_source.view(1, pn[1], pn[2], -1), src_tok, idx)

@@ -27,7 +27,7 @@ transformer blocks. Everything is inference-only (`torch.no_grad`), no training.
 | 1 | 1×1 | 1×1 | copied from source |
 | 2 | 2×2 | 2×2 | copied from source |
 | 3 | 4×4 | 4×4 | source-dominant, small strong-flip budget |
-| 4 | 6×6 | 6×6 | new pose formed freely inside loose bound |
+| 4 | 6×6 | 6×6 | new pose inside loose bound + target-agreement AREdit reuse in T |
 | 5 | 8×8 | 8×8 | AREdit reassembly gated to target mask `T` |
 | 6 | 12×12 | 12×12 | AREdit reassembly gated to `T`; mask frozen after this scale |
 | 7 | 16×16 | 16×16 | target generation + soft source retain |
@@ -142,10 +142,18 @@ bit_mask = drop > AREDIT_BIT_THRESH          # tau = 0.2
 So scale 3 changes only a small, strongly motivated subset of coarse bits; most coarse
 colour/identity content remains from the source.
 
-### 5.2 Scale 4 (6×6): free pose
+### 5.2 Scale 4 (6×6): free pose + target-agreement AREdit reuse
 
-- AREdit reassembly is skipped at scale 4 (`si > apply_start` is false for scale 4).
-- Target bits are sampled freely from the target prompt.
+- Target bits are sampled freely from the target prompt (pose stays free).
+- Mask refinement runs at scale 4 and produces the first target mask `T` from the CA token map.
+- Then AREdit reassembly runs inside `T` in target-agreement mode (`SCALE4_KEEP_SOURCE=1`):
+  ```text
+  agree = (drop <= tau) & (p_src(source_bit) >= min_prob) & (p_tgt(source_bit) >= min_prob)
+  keep_source = agree & token_in_T
+  ```
+  with `tau=0.2` and `min_prob=0.5` (`SCALE4_MIN_KEEP_PROB`). Source bits are kept only where
+  both source and target are confident about the same bit (identity/coat); bits where target
+  strongly disagrees (new pose/background parts) use the target sample.
 - Blending uses the loose bound region (`region`), so the new pose can form outside the old mask
   while source background outside the bound remains exact source.
 

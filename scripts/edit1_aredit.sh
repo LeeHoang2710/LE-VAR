@@ -10,7 +10,8 @@
 #   scale 3 source-first   -> keep source bits inside loose canvas; allow only strong opposite target bits
 #                             (p_tgt <= SCALE3_FLIP_MAX_PROB) on <= SCALE3_CHANGE_BUDGET of tokens
 #   scale 4 pose-first     -> loose canvas stays through scale 4 (6x6), closed/rebuild at scale 5;
-#                             AREdit reassembly skipped at scale 4, active scales 5-6 gated to T
+#                             target samples pose freely, then AREdit reuses source bits inside T only
+#                             where p_src >= min_prob AND p_tgt >= min_prob AND drop <= tau; active 5-6 too
 #   mask freeze            -> REFINE_END_SCALE=6: mask updated scales 4-6, then frozen from scale 7
 #
 # Usage (from repo root on the GPU server):
@@ -52,6 +53,10 @@ export LOOSE_FREE_LAST_KEEP="${LOOSE_FREE_LAST_KEEP:-1}"
 export SCALE3_KEEP_SOURCE="${SCALE3_KEEP_SOURCE:-1}"
 export SCALE3_CHANGE_BUDGET="${SCALE3_CHANGE_BUDGET:-0.25}"
 export SCALE3_FLIP_MAX_PROB="${SCALE3_FLIP_MAX_PROB:-0.25}"
+# Scale 4 (6x6): pose stays free from target sampling, but inside T keep source bits where both
+# source and target assign the source bit probability >= SCALE4_MIN_KEEP_PROB and drop <= tau.
+export SCALE4_KEEP_SOURCE="${SCALE4_KEEP_SOURCE:-1}"
+export SCALE4_MIN_KEEP_PROB="${SCALE4_MIN_KEEP_PROB:-0.5}"
 
 # Observe from s3; mask is updated at s3-s5 only (one-based scales 4-6), then frozen from s6.
 export REFINE_OBSERVE_START="${REFINE_OBSERVE_START:-3}"
