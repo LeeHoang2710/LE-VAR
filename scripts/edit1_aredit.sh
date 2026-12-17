@@ -85,10 +85,10 @@ export REFINE_CA_SELECT="${REFINE_CA_SELECT:-}"
 # r20-style coarse freedom + soft retain schedule.
 export LOOSE_REGION="${LOOSE_REGION:-bound}"
 export RETAIN_MODE="${RETAIN_MODE:-soft}"
-# Soft source retain is OFF by default (no layer matches band 99-99).
-# Re-enable scales 6-13 with all blocks via: RETAIN_LAYER_BANDS=0-31 RETAIN_SCALE_BANDS=6-13
-export RETAIN_LAYER_BANDS="${RETAIN_LAYER_BANDS:-99-99}"
-export RETAIN_SCALE_BANDS="${RETAIN_SCALE_BANDS:-6-13}"
+# Soft source retain: ON for scales 5-6 only, using the clean layers 3-15 (not all 32 blocks).
+# Override e.g. RETAIN_LAYER_BANDS=14-31 for the old PDF band, or 99-99 to disable.
+export RETAIN_LAYER_BANDS="${RETAIN_LAYER_BANDS:-3-15}"
+export RETAIN_SCALE_BANDS="${RETAIN_SCALE_BANDS:-5-6}"
 # Old monotonic starts remain as fallback when the band variables are empty.
 export RETAIN_START_SCALE="${RETAIN_START_SCALE:-5}"
 export RETAIN_SRC_MIN_SCALE="${RETAIN_SRC_MIN_SCALE:-0}"
