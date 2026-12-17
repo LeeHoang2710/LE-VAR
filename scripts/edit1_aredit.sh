@@ -49,13 +49,16 @@ export AREDIT_REASSEMBLY="${AREDIT_REASSEMBLY:-1}"
 export LOOSE_FREE_LAST_KEEP="${LOOSE_FREE_LAST_KEEP:-1}"
 # Scale 3 (4x4): keep source bits by default, allow only minor strong opposite flips on a small
 # fraction of tokens (pose nudge without losing identity).
+# Source-dominant = keep source bits unless target prefers the opposite (p_tgt <= 0.5) and drop > tau.
+# No token budget (1.0 = all gate tokens can flip disagreeing bits) so pose can change freely while
+# agreed identity bits stay from source.
 export SCALE3_KEEP_SOURCE="${SCALE3_KEEP_SOURCE:-1}"
-export SCALE3_CHANGE_BUDGET="${SCALE3_CHANGE_BUDGET:-0.25}"
-export SCALE3_FLIP_MAX_PROB="${SCALE3_FLIP_MAX_PROB:-0.25}"
-# Scale 4 (6x6): source-dominant like scale 3, gated to target mask T (when refinement has produced it).
+export SCALE3_CHANGE_BUDGET="${SCALE3_CHANGE_BUDGET:-1.0}"
+export SCALE3_FLIP_MAX_PROB="${SCALE3_FLIP_MAX_PROB:-0.5}"
+# Scale 4 (6x6): same source-dominant rule, gated to target mask T (when refinement has produced it).
 export SCALE4_SOURCE_DOMINANT="${SCALE4_SOURCE_DOMINANT:-1}"
-export SCALE4_CHANGE_BUDGET="${SCALE4_CHANGE_BUDGET:-0.5}"
-export SCALE4_FLIP_MAX_PROB="${SCALE4_FLIP_MAX_PROB:-0.25}"
+export SCALE4_CHANGE_BUDGET="${SCALE4_CHANGE_BUDGET:-1.0}"
+export SCALE4_FLIP_MAX_PROB="${SCALE4_FLIP_MAX_PROB:-0.5}"
 
 # Unified coarse scale 3-4 stage: refine target mask T from scale 3 (observe/apply scale 3),
 # through scale 6, frozen from scale 7. CA map uses clean layers 3-15 from Experiment 2; E cue mixes
@@ -67,7 +70,7 @@ export REFINE_LAYER_START_FRAC="${REFINE_LAYER_START_FRAC:-0.0938}"
 export REFINE_LAYER_END_FRAC="${REFINE_LAYER_END_FRAC:-0.5}"
 export REFINE_AREDIT_WEIGHT="${REFINE_AREDIT_WEIGHT:-0.5}"
 export REFINE_PRIOR="${REFINE_PRIOR:-0}"
-export REFINE_BOUND="${REFINE_BOUND:-0.2}"
+export REFINE_BOUND="${REFINE_BOUND:-0.3}"
 export REFINE_BETA="${REFINE_BETA:-0.5}"
 export REFINE_ALPHA="${REFINE_ALPHA:-1}"
 export REFINE_CA_MODE="${REFINE_CA_MODE:-token}"
