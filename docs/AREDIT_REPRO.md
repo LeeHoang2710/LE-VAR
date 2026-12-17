@@ -76,6 +76,98 @@ difference; only source-prefix vs edited-prefix drop).
 - `scripts/aredit_repro.sh` — default 5-case runner.
 - `tools/test_aredit_repro.py` — helper unit checks (no GPU/weights needed).
 
+## Pull code and set up everything
+
+### 1. Push from the local repo (once)
+
+```bash
+cd /home/ubuntu/Hoang/Research/LE-VAR-edit1
+git push -u origin aredit-repro
+```
+
+### 2. Pull/checkout on the GPU server
+
+Fresh clone:
+
+```bash
+git clone -b aredit-repro https://github.com/LeeHoang2710/LE-VAR.git
+cd LE-VAR
+```
+
+Existing clone:
+
+```bash
+cd /workspace/LE-VAR
+git fetch origin aredit-repro
+git switch -c aredit-repro --track origin/aredit-repro
+# if the branch already exists locally:
+# git switch aredit-repro && git pull --ff-only origin aredit-repro
+```
+
+### 3. Dataset (git-ignored)
+
+If `data/CPAM/datasets/final_dataset_IMBA/` is missing on the server, copy it from your machine:
+
+```bash
+# from your local machine (replace PORT/HOST)
+rsync -avz -e "ssh -p <PORT>" \
+  /home/ubuntu/Hoang/Research/LE-VAR-edit1/data/CPAM/datasets/final_dataset_IMBA/ \
+  root@<HOST>:/workspace/LE-VAR/data/CPAM/datasets/final_dataset_IMBA/
+```
+
+or from another copy on the same machine:
+
+```bash
+mkdir -p data/CPAM/datasets
+cp -a /path/to/final_dataset_IMBA data/CPAM/datasets/
+```
+
+### 4. Packages, weights, and checks
+
+Run once on the server (installs Python packages, Infinity-2B + VAE + flan-t5-xl weights, evaluation models, and
+checks GPU/imports/weights/dataset):
+
+```bash
+cd /workspace/LE-VAR
+bash scripts/setup.sh
+```
+
+What it runs:
+
+```bash
+# pip packages (torch 2.5.1 cu124 only if CUDA torch is missing), flash-attn optional
+VENV=/venv/main              # scripts/env.sh activates this if present; VENV=none keeps current Python
+# Infinite-2B weights + VAE + flan-t5-xl -> weights/
+# CLIP-L/14, DINOv2-base, CLIPSeg -> HF cache
+bash scripts/setup.sh
+```
+
+Subset or model override:
+
+```bash
+STEPS=check bash scripts/setup.sh          # only verify environment after setup
+STEPS=weights bash scripts/setup.sh        # download weights only
+MODEL=8b bash scripts/setup.sh             # 8B weights instead of 2B
+MODEL=all bash scripts/setup.sh
+```
+
+If the dataset was copied after `setup.sh` ran, just re-check:
+
+```bash
+STEPS=check bash scripts/setup.sh
+```
+
+Quick manual verification before running AREdit:
+
+```bash
+source scripts/env.sh
+require_env 2b
+python3 -c "import json; print(len(json.load(open('data/CPAM/datasets/final_dataset_IMBA/data.json'))), 'records')"
+python3 tools/test_aredit_repro.py
+```
+
+Expected dataset size: `104` records (42 `retain_object=true` foreground records used by the default experiments).
+
 ## Run
 
 ```bash
