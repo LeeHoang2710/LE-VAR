@@ -332,3 +332,20 @@ VARIANTS=refine OUT_DIR=outputs/edit1_merged_s34 bash scripts/edit1_aredit.sh
 RETAIN_LAYER_BANDS=3-15 RETAIN_SCALE_BANDS=6-13 VARIANTS=refine \
 OUT_DIR=outputs/edit1_merged_s34_retain6_13 bash scripts/edit1_aredit.sh
 ```
+
+### Source retain: scales 6–13 with all transformer blocks
+
+Current `scripts/edit1_aredit.sh` default retain schedule:
+
+```bash
+RETAIN_LAYER_BANDS=0-31      # all 32 transformer blocks
+RETAIN_SCALE_BANDS=6-13      # scales 6-13 (1-based)
+RETAIN_SRC_MIN_SCALE=0       # source K/V keys from all source scales
+```
+
+Run:
+
+```bash
+VARIANTS=refine OUT_DIR=outputs/edit1_retain_allblocks_s6_13 \
+  bash scripts/edit1_aredit.sh
+```

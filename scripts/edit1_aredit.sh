@@ -80,10 +80,9 @@ export REFINE_CA_SELECT="${REFINE_CA_SELECT:-}"
 # r20-style coarse freedom + soft retain schedule.
 export LOOSE_REGION="${LOOSE_REGION:-bound}"
 export RETAIN_MODE="${RETAIN_MODE:-soft}"
-# Test: soft retain only in clean probe layers 3-15 (Experiment 2), active on all scales
-# (removes the old scale >= 6 restriction; override RETAIN_SCALE_BANDS=6-13 for old scale range).
-export RETAIN_LAYER_BANDS="${RETAIN_LAYER_BANDS:-3-15}"
-export RETAIN_SCALE_BANDS="${RETAIN_SCALE_BANDS:-1-13}"
+# Test: source soft retain active on scales 6-13 with ALL transformer blocks 0-31.
+export RETAIN_LAYER_BANDS="${RETAIN_LAYER_BANDS:-0-31}"
+export RETAIN_SCALE_BANDS="${RETAIN_SCALE_BANDS:-6-13}"
 # Old monotonic starts remain as fallback when the band variables are empty.
 export RETAIN_START_SCALE="${RETAIN_START_SCALE:-5}"
 export RETAIN_SRC_MIN_SCALE="${RETAIN_SRC_MIN_SCALE:-0}"
