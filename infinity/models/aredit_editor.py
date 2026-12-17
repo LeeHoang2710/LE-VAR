@@ -289,7 +289,7 @@ def aredit_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                                src_kv_raw, device, capture_attn=capture,
                                attn_max_res=cfg.attention_control_max_res)
     align = align_prompt_tokens(src_token_ids, tgt_token_ids) \
-        if (cfg.attention_control and src_token_ids is not None and tgt_token_ids is not None) else {}
+        if (capture and src_token_ids is not None and tgt_token_ids is not None) else {}
     allowed = _allowed_mask(mask_hw.to(device), cfg)
 
     # target prompt + null prompt (Infinity CFG pair)
