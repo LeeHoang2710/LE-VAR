@@ -9,8 +9,8 @@
 #   AREdit scales 3-6      -> AREDIT_START_SCALE=2 .. AREDIT_END_SCALE=5 (4x4, 6x6, 8x8, 12x12)
 #   scale 3 source-first   -> keep source bits inside loose canvas; allow only strong opposite target bits
 #                             (p_tgt <= SCALE3_FLIP_MAX_PROB) on <= SCALE3_CHANGE_BUDGET of tokens
-#   scale 4 free pose      -> loose canvas stays through scale 4 (6x6), closed/rebuild at scale 5;
-#                             target samples pose freely, then AREdit reassembly inside T (same as 5-6)
+#   scale 4 source-first   -> loose canvas stays through scale 4 (6x6), closed/rebuild at scale 5;
+#                             source-dominant like scale 3 with its own budget/flip-prob caps
 #   mask freeze            -> REFINE_END_SCALE=6: mask updated scales 4-6, then frozen from scale 7
 #
 # Usage (from repo root on the GPU server):
@@ -53,12 +53,12 @@ export LOOSE_FREE_LAST_KEEP="${LOOSE_FREE_LAST_KEEP:-1}"
 # No token budget (1.0 = all gate tokens can flip disagreeing bits) so pose can change freely while
 # agreed identity bits stay from source.
 export SCALE3_KEEP_SOURCE="${SCALE3_KEEP_SOURCE:-1}"
-export SCALE3_CHANGE_BUDGET="${SCALE3_CHANGE_BUDGET:-1.0}"
-export SCALE3_FLIP_MAX_PROB="${SCALE3_FLIP_MAX_PROB:-0.5}"
+export SCALE3_CHANGE_BUDGET="${SCALE3_CHANGE_BUDGET:-0.25}"
+export SCALE3_FLIP_MAX_PROB="${SCALE3_FLIP_MAX_PROB:-0.25}"
 # Scale 4 (6x6): same source-dominant rule, gated to target mask T (when refinement has produced it).
 export SCALE4_SOURCE_DOMINANT="${SCALE4_SOURCE_DOMINANT:-1}"
-export SCALE4_CHANGE_BUDGET="${SCALE4_CHANGE_BUDGET:-1.0}"
-export SCALE4_FLIP_MAX_PROB="${SCALE4_FLIP_MAX_PROB:-0.5}"
+export SCALE4_CHANGE_BUDGET="${SCALE4_CHANGE_BUDGET:-0.25}"
+export SCALE4_FLIP_MAX_PROB="${SCALE4_FLIP_MAX_PROB:-0.25}"
 
 # Unified coarse scale 3-4 stage: refine target mask T from scale 3 (observe/apply scale 3),
 # through scale 6, frozen from scale 7. CA map uses clean layers 3-15 from Experiment 2; E cue mixes
