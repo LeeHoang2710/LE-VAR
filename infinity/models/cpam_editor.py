@@ -129,6 +129,11 @@ class EditConfig:
     aredit_bit_thresh: float = 0.2      # tau in p_src(source_bit) - p_tgt(source_bit) > tau
     aredit_init_coverage: float = 0.0   # deprecated; >0 is ignored (forcing bound coverage over-expanded the mask)
     aredit_reassembly: bool = False     # keep source bit if drop <= tau, gated to the target mask T (edit1 enables it)
+    # Which two bit distributions the drop compares (docs/EDIT1_TWEAKS.md, experiment E5):
+    #   'src'    drop = p_S(raw)   - p_E(raw)      row S on the source prefix vs row E on the edited prefix (default)
+    #   'uncond' drop = p_U(raw)   - p_E(raw)      rows U and E share the edited prefix: the prompt's effect only
+    #   'cfg'    drop = p_S(raw)   - p_cfg         p_cfg = the CFG + temperature distribution that is sampled
+    aredit_rule: str = 'src'
 
     # ---- S: identity (self-attention to the source object), for records with retain_object
     retain_object: bool = False
@@ -146,6 +151,17 @@ class EditConfig:
     # soft retain: False = the query-to-SOURCE-key logits use the keys/queries WITHOUT 2D RoPE (content matching, no
     # pull towards the same position in the source); own keys keep RoPE. True = RoPE everywhere (old behaviour)
     retain_src_rope: bool = True
+    # soft retain, RoPE kept (docs/EDIT1_TWEAKS.md, experiment E1):
+    #   retain_src_pos 'same': source keys keep their own positions (default). 'bbox': each source key is rotated
+    #     at its position mapped by the affine box map bbox(M_0) -> bbox(T) (on its own scale grid), so the source
+    #     object "sits" in the new box instead of pulling queries back to the old location.
+    #   retain_src_exclude r > 0: a retain query ignores source keys whose (mapped) position is within r of its own
+    #     position (r = fraction of the image side; SOS always kept), so it cannot copy what was at its own spot.
+    retain_src_pos: str = 'same'
+    retain_src_exclude: float = 0.0
+    # rows written by retain: 'eu' = E and U (default; CFG's E - U then cancels most of the identity signal),
+    # 'e' = E only (U stays unretained, so CFG amplifies the source-identity signal by w)
+    retain_rows: str = 'eu'
     # while retain is active, queries outside the current mask M attend to the source BACKGROUND K/V only
     # (independent of route: the prompt stays on every token)
     retain_bg_kv: bool = False
@@ -290,6 +306,22 @@ class MaskPyramid:
         self.cfg = cfg
         self.k_obj: List[torch.Tensor] = []
         self.k_bg: List[torch.Tensor] = []
+        # token centres in normalised image coordinates (y, x in [0, 1]), all scales concatenated in cache order,
+        # and each token's scale grid; used by retain_src_pos='bbox' and retain_src_exclude
+        dev = self.base0.device
+        pos, grid, starts, s = [], [], [], 0
+        for _, h, w in scale_schedule:
+            yy, xx = torch.meshgrid((torch.arange(h, device=dev) + 0.5) / h, (torch.arange(w, device=dev) + 0.5) / w,
+                                    indexing='ij')
+            pos.append(torch.stack((yy.flatten(), xx.flatten()), -1))
+            grid.append(torch.tensor([[h, w, s]], device=dev).expand(h * w, 3))
+            starts.append(s)
+            s += h * w
+        self.tok_pos = torch.cat(pos).float()                 # [N_all, 2]
+        self.tok_grid = torch.cat(grid)                       # [N_all, 3]: (h, w, start offset) of the token's scale
+        self.scale_starts = starts
+        self.src_rope_idx = None                              # [N_cached] rope row per cached source key ('bbox')
+        self.src_exclude = None                               # [n_q, n_src_obj] bool: source key hidden from query
         self.si = -1
         self.q_fg_idx = self.q_bg_idx = None
         self.q_fg_bool = None
@@ -332,6 +364,44 @@ class MaskPyramid:
         key_obj[0] = True                                     # SOS key always visible
         key_bg[0] = True
         self.key_obj, self.key_bg = key_obj, key_bg
+        self._prepare_src_positions(si)
+
+    @staticmethod
+    def _bbox(m: torch.Tensor) -> Optional[torch.Tensor]:
+        """Normalised box (y0, x0, y1, x1) of a pixel-grid mask, or None if empty."""
+        ys, xs = (m > 0.5).nonzero(as_tuple=True)
+        if ys.numel() == 0:
+            return None
+        H, W = m.shape
+        return torch.stack((ys.min() / H, xs.min() / W, (ys.max() + 1) / H, (xs.max() + 1) / W)).float()
+
+    def _prepare_src_positions(self, si: int):
+        """retain_src_pos='bbox' / retain_src_exclude: mapped source key positions for this scale's retain."""
+        c = self.cfg
+        self.src_rope_idx = self.src_exclude = None
+        if not c.retain_object or (c.retain_src_pos == 'same' and c.retain_src_exclude <= 0):
+            return
+        n_cached = self.scale_starts[si] + self.scale_schedule[si][1] * self.scale_schedule[si][2]
+        kpos = self.tok_pos[:n_cached]                        # source key positions (cache order)
+        if c.retain_src_pos == 'bbox' and self.obj is not None:
+            b0, bt = self._bbox(self.base0), self._bbox(self.obj)
+            if b0 is not None and bt is not None:
+                lo0, sz0 = b0[:2], (b0[2:] - b0[:2]).clamp_min(1e-6)
+                lot, szt = bt[:2], (bt[2:] - bt[:2])
+                kpos = ((kpos - lo0) / sz0 * szt + lot).clamp(0, 1 - 1e-6)
+        if c.retain_src_pos == 'bbox':
+            g = self.tok_grid[:n_cached]                      # rope row of the mapped position on the key's own grid
+            r = torch.minimum((kpos[:, 0] * g[:, 0]).floor().long(), g[:, 0] - 1)
+            col = torch.minimum((kpos[:, 1] * g[:, 1]).floor().long(), g[:, 1] - 1)
+            idx = g[:, 2] + r * g[:, 1] + col
+            idx[0] = 0                                        # SOS
+            self.src_rope_idx = idx
+        if c.retain_src_exclude > 0 and self.q_fg_idx.numel():
+            qpos = self.tok_pos[self.scale_starts[si] + self.q_fg_idx]             # [n_q, 2]
+            kp = kpos[self.key_obj[:n_cached]]                                     # [n_src, 2]
+            ex = torch.cdist(qpos, kp) < c.retain_src_exclude                       # [n_q, n_src]
+            ex[:, 0] = False                                                       # SOS (first selected key)
+            self.src_exclude = ex
 
     def blend_mask(self, si: int) -> torch.Tensor:
         """Hard blend mask on the finest VAE grid: area fraction of the current M (or of the loose region, if set)."""
@@ -444,19 +514,36 @@ def _masked_source_attn(q, k, v, q_idx, key_mask, scale):
     return slow_attn(query=qs, key=ks, value=vs, scale=scale, attn_mask=None, dropout_p=0)
 
 
-def _soft_source_attn(q, k, v, q_idx, key_mask, scale, src_logit: float = 0.0):
+def _soft_source_attn(q, k, v, q_idx, key_mask, scale, src_logit: float = 0.0,
+                      k_src: Optional[torch.Tensor] = None, src_exclude: Optional[torch.Tensor] = None):
     """Rows E and U: queries q_idx attend to their OWN K/V (every cached scale) plus the source row's K/V in key_mask.
-    src_logit is added to the attention logits of the source keys (0 = plain concatenation)."""
+    src_logit is added to the attention logits of the source keys (0 = plain concatenation).
+    k_src: optional replacement for the selected source keys [1, H, m, c] (e.g. rotated at box-mapped positions).
+    src_exclude: optional [n, m] bool, True = that source key is hidden from that query."""
     qs = q[EDIT_ROWS][:, :, q_idx]                         # [2, H, n, c]
     n_e = qs.shape[0]
-    ks = torch.cat((k[EDIT_ROWS], k[ROW_S:ROW_S + 1][:, :, key_mask].expand(n_e, -1, -1, -1)), dim=2)
+    if k_src is None:
+        k_src = k[ROW_S:ROW_S + 1][:, :, key_mask]
+    ks = torch.cat((k[EDIT_ROWS], k_src.to(k.dtype).expand(n_e, -1, -1, -1)), dim=2)
     vs = torch.cat((v[EDIT_ROWS], v[ROW_S:ROW_S + 1][:, :, key_mask].expand(n_e, -1, -1, -1)), dim=2)
     bias = None
-    if src_logit != 0.0:
+    if src_logit != 0.0 or src_exclude is not None:
         n_own, n_src = k.shape[2], ks.shape[2] - k.shape[2]
-        bias = torch.cat((torch.zeros(n_own, device=qs.device, dtype=qs.dtype),
-                          torch.full((n_src,), src_logit, device=qs.device, dtype=qs.dtype))).view(1, -1)  # [1, own+src]
+        src_part = torch.full((1, n_src), src_logit, device=qs.device, dtype=qs.dtype)
+        if src_exclude is not None:
+            src_part = src_part.expand(src_exclude.shape[0], -1).masked_fill(src_exclude, float('-inf'))  # [n, m]
+        own_part = torch.zeros(src_part.shape[0], n_own, device=qs.device, dtype=qs.dtype)
+        bias = torch.cat((own_part, src_part), dim=1)                             # [1 or n, own+src]
     return slow_attn(query=qs, key=ks, value=vs, scale=scale, attn_mask=bias, dropout_p=0)
+
+
+def _rotate_rope(x: torch.Tensor, rope_rows: torch.Tensor) -> torch.Tensor:
+    """apply_rotary_emb's rotation for keys at arbitrary rope rows. x: [1, H, m, c]; rope_rows: [2, m, c/2]."""
+    with torch.autocast(device_type='cuda', enabled=False):
+        xf = x.float().reshape(*x.shape[:-1], -1, 2)
+        cos, sin = rope_rows[0], rope_rows[1]
+        out = torch.stack((cos * xf[..., 0] - sin * xf[..., 1], sin * xf[..., 0] + cos * xf[..., 1]), dim=-1)
+        return out.reshape(x.shape).to(x.dtype)
 
 
 def _soft_source_attn_norope(q, k, v, q_raw, k_src_raw, q_idx, key_mask, scale, src_logit: float = 0.0):
@@ -490,8 +577,10 @@ def edited_self_attention(sa, x: torch.Tensor, ctx: EditContext, layer_idx: int)
     else:
         q, k, v = q.contiguous(), k.contiguous(), v.contiguous()
     no_rope = (not ctx.cfg.retain_src_rope) and ctx.cfg.retain_object and B > ROW_S
+    box_pos = ctx.cfg.retain_src_pos == 'bbox' and ctx.cfg.retain_object and B > ROW_S and not no_rope
+    need_raw = no_rope or box_pos                           # cache un-rotated source keys
     q_raw = q if no_rope else None                          # un-rotated queries / source keys (retain without RoPE)
-    k_src_raw = k[ROW_S:ROW_S + 1] if no_rope else None
+    k_src_raw = k[ROW_S:ROW_S + 1] if need_raw else None
     q, k = apply_rotary_emb(q, k, ctx.scale_schedule, ctx.rope2d_freqs_grid, sa.pad_to_multiplier, sa.rope2d_normalized_by_hw, ctx.si)
 
     # KV cache over scales (one cache per row; row S's cache is the source K/V)
@@ -499,7 +588,7 @@ def edited_self_attention(sa, x: torch.Tensor, ctx: EditContext, layer_idx: int)
         sa.cached_k, sa.cached_v = k, v
         sa.cached_k_src_raw = k_src_raw
     else:
-        if no_rope:
+        if need_raw:
             k_src_raw = sa.cached_k_src_raw = torch.cat((sa.cached_k_src_raw, k_src_raw), dim=2)
         k = sa.cached_k = torch.cat((sa.cached_k, k), dim=2)
         v = sa.cached_v = torch.cat((sa.cached_v, v), dim=2)
@@ -514,10 +603,19 @@ def edited_self_attention(sa, x: torch.Tensor, ctx: EditContext, layer_idx: int)
             r = _soft_source_attn_norope(q, k, v, q_raw, k_src_raw, m.q_fg_idx, m.key_obj, sa.scale,
                                          ctx.cfg.retain_src_logit)
         elif ctx.cfg.retain_mode == 'soft':
-            r = _soft_source_attn(q, k, v, m.q_fg_idx, m.key_obj, sa.scale, ctx.cfg.retain_src_logit)
+            k_src = None
+            if box_pos and m.src_rope_idx is not None:      # source keys rotated at box-mapped positions
+                rope = ctx.rope2d_freqs_grid[str(tuple(ctx.scale_schedule))].to(k.device)   # [2,1,1,1,N,c/2]
+                rows = rope[:, 0, 0, 0][:, m.src_rope_idx[m.key_obj]]                      # [2, m, c/2]
+                k_src = _rotate_rope(k_src_raw[:, :, m.key_obj], rows)
+            r = _soft_source_attn(q, k, v, m.q_fg_idx, m.key_obj, sa.scale, ctx.cfg.retain_src_logit,
+                                  k_src=k_src, src_exclude=m.src_exclude)
         else:
             r = _masked_source_attn(q, k, v, m.q_fg_idx, m.key_obj, sa.scale)
-        oup[EDIT_ROWS, :, m.q_fg_idx] = r.to(oup.dtype)
+        if ctx.cfg.retain_rows == 'e':                      # retain on row E only; U stays the plain null stream
+            oup[ROW_E, :, m.q_fg_idx] = r[0].to(oup.dtype)
+        else:
+            oup[EDIT_ROWS, :, m.q_fg_idx] = r.to(oup.dtype)
     if ctx.cfg.vacate_bg_kv and m.q_vac_idx.numel():       # vacated: fill from the source background
         vattn = _soft_source_attn if ctx.cfg.vacate_mode == 'soft' else _masked_source_attn
         oup[EDIT_ROWS, :, m.q_vac_idx] = vattn(q, k, v, m.q_vac_idx, m.key_bg, sa.scale).to(oup.dtype)
@@ -729,6 +827,16 @@ def cpam_edit(
             raise ValueError('aredit_init_coverage must be in [0, 1]')
         if not cfg.refine:
             raise ValueError('aredit_mask requires refine=True')
+        if cfg.aredit_rule not in ('src', 'uncond', 'cfg'):
+            raise ValueError("aredit_rule must be 'src', 'uncond' or 'cfg'")
+    if cfg.retain_src_pos not in ('same', 'bbox'):
+        raise ValueError("retain_src_pos must be 'same' or 'bbox'")
+    if cfg.retain_src_pos == 'bbox' and not cfg.retain_src_rope:
+        raise ValueError("retain_src_pos='bbox' needs retain_src_rope=True (it re-rotates the source keys)")
+    if cfg.retain_src_exclude > 0 and cfg.retain_mode != 'soft':
+        raise ValueError('retain_src_exclude needs retain_mode=soft')
+    if cfg.retain_rows not in ('eu', 'e'):
+        raise ValueError("retain_rows must be 'eu' or 'e'")
     up_mode = vae.quantizer.z_interplote_up
     if model.apply_spatial_patchify:
         vae_scale_schedule = [(pt, 2 * ph, 2 * pw) for pt, ph, pw in scale_schedule]
@@ -838,6 +946,7 @@ def cpam_edit(
                 logits_src = None
             L = logits_eu.shape[1]
             raw_logits_e = logits_eu[ROW_E:ROW_E + 1] if logits_src is not None else None
+            raw_logits_u = logits_eu[ROW_U:ROW_U + 1] if logits_src is not None else None   # views: stay raw
             D_cue = None
             if si in betas:                       # R: prompt-contrast cue, before temperature
                 p = logits_eu.view(2, L, -1, 2).softmax(-1)[..., 1]                       # [2, L, d']
@@ -859,8 +968,15 @@ def cpam_edit(
             aredit_p_src = None
             aredit_p_tgt = None
             if logits_src is not None:
+                # which pair of distributions is compared (aredit_rule): reference = "source-like", target = edit
+                if cfg.aredit_rule == 'uncond':          # same edited prefix: prompt effect only
+                    ref_logits, tgt_logits = raw_logits_u, raw_logits_e
+                elif cfg.aredit_rule == 'cfg':           # against the distribution that is actually sampled
+                    ref_logits, tgt_logits = logits_src, logits
+                else:                                    # 'src': source row vs raw target row (AREdit-style)
+                    ref_logits, tgt_logits = logits_src, raw_logits_e
                 aredit_bit_mask, aredit_token_score, aredit_drop, aredit_p_src, aredit_p_tgt = aredit_bit_drop(
-                    raw_logits_e, logits_src, b_tok, cfg.aredit_bit_thresh)
+                    tgt_logits, ref_logits, b_tok, cfg.aredit_bit_thresh)
                 aredit_score = aredit_token_score.view(pn[1], pn[2])
 
             # ---- R: refine the target mask BEFORE sampling/blending at this scale.

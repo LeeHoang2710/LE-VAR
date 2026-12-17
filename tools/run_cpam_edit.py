@@ -246,6 +246,9 @@ def build_parser():
                         help='deprecated: coverage floor removed (must stay 0 in edit1)')
     parser.add_argument('--aredit_reassembly', type=int, default=1, choices=[0, 1],
                         help='ARedit bit reassembly gated to target mask T: keep source bit when drop <= tau')
+    parser.add_argument('--aredit_rule', type=str, default='src', choices=['src', 'uncond', 'cfg'],
+                        help="drop compared: 'src' p_S-p_E (raw), 'uncond' p_U-p_E (same edited prefix), "
+                             "'cfg' p_S-p_cfg (sampled distribution)")
     # S: retain
     parser.add_argument('--retain_mode', type=str, default='soft', choices=['soft', 'hard'])
     parser.add_argument('--retain_start_scale', type=int, default=8)
@@ -261,6 +264,12 @@ def build_parser():
                         help='soft retain: logit bonus on the source keys (1.39 = each source key weighted x4)')
     parser.add_argument('--retain_src_rope', type=int, default=1, choices=[0, 1],
                         help='soft retain: 0 = query-to-source-key logits without RoPE (content matching)')
+    parser.add_argument('--retain_src_pos', type=str, default='same', choices=['same', 'bbox'],
+                        help="soft retain: 'bbox' rotates source keys at positions mapped bbox(M_0) -> bbox(T)")
+    parser.add_argument('--retain_src_exclude', type=float, default=0.0,
+                        help='soft retain: hide source keys within this distance (fraction of image side) of the query')
+    parser.add_argument('--retain_rows', type=str, default='eu', choices=['eu', 'e'],
+                        help="rows that retain: 'eu' (E and U) or 'e' (E only: CFG amplifies identity)")
     parser.add_argument('--retain_bg_kv', type=int, default=0, choices=[0, 1],
                         help='while retain is active, queries outside M attend to the source background K/V')
     parser.add_argument('--prompt_mask', type=int, default=0, choices=[0, 1],
@@ -322,12 +331,15 @@ def edit_config(args, depth: int, refine: bool, retain: bool, src_bias) -> EditC
         aredit_bit_thresh=args.aredit_bit_thresh,
         aredit_init_coverage=args.aredit_init_coverage,
         aredit_reassembly=bool(args.aredit_reassembly),
+        aredit_rule=args.aredit_rule,
         retain_object=retain, retain_mode=args.retain_mode, retain_start_scale=args.retain_start_scale,
         retain_start_layer=int(round(args.retain_start_layer_frac * depth)),
         retain_layer_bands=args.retain_layer_bands_t,
         retain_scale_bands=args.retain_scale_bands_t,
         retain_src_min_scale=args.retain_src_min_scale, retain_src_logit=args.retain_src_logit,
         retain_src_rope=bool(args.retain_src_rope),
+        retain_src_pos=args.retain_src_pos, retain_src_exclude=args.retain_src_exclude,
+        retain_rows=args.retain_rows,
         retain_bg_kv=bool(args.retain_bg_kv),
         prompt_mask=bool(args.prompt_mask), prompt_mask_start=args.prompt_mask_start,
         vacate_bg_kv=bool(args.vacate_bg_kv),

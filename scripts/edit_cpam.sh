@@ -38,6 +38,10 @@
 #   AREDIT_BIT_THRESH=0.2        AREdit probability-drop threshold
 #   AREDIT_INIT_COVERAGE=0.35    at the first AREdit apply, select at least this fraction of the growth bound
 #   AREDIT_REASSEMBLY=1          optional literal AREdit bit reassembly (keep source bit when drop <= tau)
+#   AREDIT_RULE=src|uncond|cfg   drop compared: p_S-p_E (raw) | p_U-p_E (same prefix) | p_S-p_cfg (docs/EDIT1_TWEAKS.md)
+#   RETAIN_SRC_POS=same|bbox     soft retain: source keys at their own / box-mapped positions bbox(M_0)->bbox(T)
+#   RETAIN_SRC_EXCLUDE=0.1       soft retain: hide source keys within 0.1 (fraction of image side) of the query
+#   RETAIN_ROWS=eu|e             soft retain on rows E and U / on row E only (CFG amplifies identity)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/env.sh                      # server python, PYTHONPATH, HF_HOME; require_env
@@ -125,6 +129,9 @@ python3 "${SCRIPT:-tools/run_cpam_edit.py}" \
     --retain_src_min_scale "${RETAIN_SRC_MIN_SCALE:-${D_RETAIN_SRC_MIN_SCALE}}" \
     --retain_src_logit "${RETAIN_SRC_LOGIT:-0}" \
     --retain_src_rope "${RETAIN_SRC_ROPE:-1}" \
+    --retain_src_pos "${RETAIN_SRC_POS:-same}" \
+    --retain_src_exclude "${RETAIN_SRC_EXCLUDE:-0}" \
+    --retain_rows "${RETAIN_ROWS:-eu}" \
     --retain_bg_kv "${RETAIN_BG_KV:-0}" \
     --prompt_mask "${PROMPT_MASK:-0}" \
     --prompt_mask_start "${PROMPT_MASK_START:-0}" \
@@ -164,4 +171,5 @@ python3 "${SCRIPT:-tools/run_cpam_edit.py}" \
     --aredit_bit_thresh "${AREDIT_BIT_THRESH:-0.2}" \
     --aredit_init_coverage "${AREDIT_INIT_COVERAGE:-0.35}" \
     --aredit_reassembly "${AREDIT_REASSEMBLY:-1}" \
+    --aredit_rule "${AREDIT_RULE:-src}" \
     "$@"
