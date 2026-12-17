@@ -47,7 +47,7 @@ class AREditConfig:
     mask_bound: float = 0.3           # dilation scale for mask_mode='bound': kernel = scale*sqrt(area)
     attention_control: bool = False
     attention_control_max_res: int = 16   # apply cached source CA maps when max(h,w) <= this
-    source_prompt_mode: str = 'neutral'   # 'neutral' | 'target'
+    source_prompt_mode: str = 'null'      # 'null' | 'neutral' | 'target'
 
 
 class _SelfCtx:
@@ -198,11 +198,14 @@ def _controlled_ca_forward(ca, xn, kvp, src_map: Optional[np.ndarray],
 
 
 @torch.no_grad()
-def build_source_cache(model, vae, scale_schedule, vae_scale_schedule, src_bits, src_text_cond,
+def build_source_cache(model, vae, scale_schedule, vae_scale_schedule, src_bits, src_kv_raw,
                        device, capture_attn: bool = False, attn_max_res: int = 16):
-    """AREdit Alg. 1 cache pass: teacher-force source bits under the source prompt."""
-    kv_src_raw = src_text_cond[0]
-    cond_src, kvp_src = _encode_text(model, kv_src_raw)
+    """AREdit Alg. 1 cache pass: teacher-force source bits under the source reference prompt.
+
+    src_kv_raw is either the encoded source prompt features, or the model's null prompt features
+    (IMBA-only mode: source image + mask + target prompt, no separate source text).
+    """
+    cond_src, kvp_src = _encode_text(model, src_kv_raw)
     with torch.autocast('cuda', enabled=False):
         gss_src = model.shared_ada_lin(cond_src.float()).float().contiguous()   # [1,1,6,C]
     kvp_src = kvp_src.float()
@@ -266,13 +269,24 @@ def aredit_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                 src_text_cond, tgt_text_cond, mask_hw, cfg: AREditConfig,
                 src_token_ids: Optional[Sequence[int]] = None,
                 tgt_token_ids: Optional[Sequence[int]] = None):
-    """AREdit edit pass adapted to source image + mask + target prompt."""
+    """AREdit edit pass adapted to source image + mask + target prompt.
+
+    src_text_cond=None selects the IMBA-only reference: teacher-force source bits under Infinity's
+    built-in null prompt (no external/source text needed). If a source prompt is supplied (optional
+    ablations), pass its encode_prompt tuple instead.
+    """
     device = mask_hw.device
     n = len(scale_schedule)
     gamma = int(cfg.gamma)
-    capture = bool(cfg.attention_control)
+    if src_text_cond is None:
+        lt_src = int(tgt_text_cond[1][0])
+        src_kv_raw = model.cfg_uncond[:lt_src].to(device)
+    else:
+        src_kv_raw = src_text_cond[0]
+    # attention control needs aligned prompt tokens; with the null reference there are no source tokens
+    capture = bool(cfg.attention_control) and src_text_cond is not None and src_token_ids is not None
     cache = build_source_cache(model, vae, scale_schedule, vae_scale_schedule, src_bits,
-                               src_text_cond, device, capture_attn=capture,
+                               src_kv_raw, device, capture_attn=capture,
                                attn_max_res=cfg.attention_control_max_res)
     align = align_prompt_tokens(src_token_ids, tgt_token_ids) \
         if (cfg.attention_control and src_token_ids is not None and tgt_token_ids is not None) else {}

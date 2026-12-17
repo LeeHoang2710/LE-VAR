@@ -13,7 +13,8 @@ soft source retain, or scale-3/4 source-dominant rules. The pipeline follows ARE
 ## What is implemented
 
 1. **Source cache pass** (`build_source_cache` in `infinity/models/aredit_editor.py`)
-   - Teacher-forces the source image bits through the Infinity transformer under a **source prompt**.
+   - Teacher-forces the source image bits through the Infinity transformer under a **reference prompt**:
+     by default Infinity's built-in **null prompt** (IMBA-only mode — no source text needed).
    - Caches for every scale:
      - source bit labels `R_k` (from the VAE encoder),
      - per-position, per-bit source probability `P_k[R_k]`,
@@ -50,20 +51,38 @@ soft source retain, or scale-3/4 source-dominant rules. The pipeline follows ARE
    - replaces target attention columns for aligned tokens with the cached source maps.
    - Paper attention-control mode uses `GAMMA=0 AREDIT_TAU=0.1`.
 
-## Source prompt since our dataset has none
+## IMBA-only inputs (no source prompt)
 
-Our IMBA inputs contain only `target_text` and `object_prompt`; AREdit expects a source prompt for
-the cache pass. By default (`SOURCE_PROMPT_MODE=neutral`) a neutral source prompt is derived from
-`object_prompt` by removing target action/state words:
+The default method uses **only IMBA inputs**:
 
-```
-'a sitting dog'  -> 'A photo of a dog.'
-'a teddy bear'   -> 'A photo of a teddy bear.'
+```text
+source image  +  source mask  +  target prompt
 ```
 
-You can supply an explicit source caption with `SOURCE_PROMPT="A standing German Shepherd..."`, or
-use `SOURCE_PROMPT_MODE=target` to reuse the target prompt as the cache prompt (no prompt-edit
-difference; only source-prefix vs edited-prefix drop).
+ARedit's probability-drop mask needs a reference distribution from the source image, but no external
+source prompt is available in IMBA. By default (`SOURCE_PROMPT_MODE=null`) the source cache pass runs
+the source image bits under Infinity's built-in **null prompt** (the same unconditional text embedding
+used for CFG); the edit pass runs under the target prompt:
+
+```text
+P_src  = P(source bit | source image bits teacher-forced, null prompt)
+P_tgt  = P(source bit | edited prefix, target prompt)
+drop   = P_src - P_tgt
+```
+
+This uses no source caption/prompt field and no extra model.
+
+Optional ablations (off by default, still no extra input required for `neutral`):
+
+- `SOURCE_PROMPT_MODE=neutral`: derive a neutral source-like prompt from the IMBA `object_prompt`
+  by stripping target action words (`a sitting dog` -> `A photo of a dog.`).
+- `SOURCE_PROMPT_MODE=target`: reuse target prompt in the cache pass (note: at the first edited scale
+  the target pass then matches the cache pass exactly, so drop is near zero and edits are suppressed).
+- `SOURCE_PROMPT="..."`: explicit source caption; also enables attention-control token alignment.
+
+With the default `null` reference, **attention control has no source-prompt tokens to align**, so
+`ATTENTION_CONTROL=1` is inactive. To test AREdit attention control, provide a source prompt or use
+`SOURCE_PROMPT_MODE=neutral`.
 
 ## Code
 
@@ -184,10 +203,13 @@ Useful overrides:
 # strict user-mask multiplication (AREdit literal), gamma=3, tau=0.2
 AREDIT_MASK_MODE=given bash scripts/aredit_repro.sh
 
-# AREdit attention-control mode (paper uses gamma=0, tau=0.1)
-ATTENTION_CONTROL=1 GAMMA=0 AREDIT_TAU=0.1 bash scripts/aredit_repro.sh
+# Optional ablation: neutral source-like prompt derived from object_prompt
+SOURCE_PROMPT_MODE=neutral bash scripts/aredit_repro.sh
 
-# custom source prompt
+# Optional AREdit attention-control mode (needs prompt alignment; use neutral or explicit prompt)
+SOURCE_PROMPT_MODE=neutral ATTENTION_CONTROL=1 GAMMA=0 AREDIT_TAU=0.1 bash scripts/aredit_repro.sh
+
+# Optional explicit source caption
 SOURCE_PROMPT="A photo of a standing brown dog." bash scripts/aredit_repro.sh
 
 # no guidance (pure target-prompt sampling) / background-preserving dilated bound smaller

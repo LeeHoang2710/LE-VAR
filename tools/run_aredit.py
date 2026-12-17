@@ -59,8 +59,10 @@ def build_parser():
                         help='apply attention control only when max(grid h,w) <= this (paper: resolution <= 16)')
     parser.add_argument('--source_prompt', type=str, default='',
                         help='explicit source prompt (empty = derive neutral prompt or use mode)')
-    parser.add_argument('--source_prompt_mode', type=str, default='neutral', choices=['neutral', 'target'],
-                        help="neutral: strip action words from object_prompt; target: reuse target prompt")
+    parser.add_argument('--source_prompt_mode', type=str, default='null',
+                        choices=['null', 'neutral', 'target'],
+                        help="null (default): IMBA-only source cache under Infinity null prompt; "
+                             "neutral: derive from object_prompt; target: reuse target prompt")
     parser.add_argument('--mask_dilate', type=float, default=0.0,
                         help='optional pre-dilation of input mask (CPAM runner uses 0.1; AREdit default 0)')
     parser.add_argument('--top_k', type=int, default=900)
@@ -135,8 +137,10 @@ def main():
                 source_prompt = args.source_prompt
             elif args.source_prompt_mode == 'target':
                 source_prompt = prompt
-            else:
+            elif args.source_prompt_mode == 'neutral':
                 source_prompt = derive_neutral_source_prompt(prompt, obj_prompt)
+            else:
+                source_prompt = None                      # IMBA-only: Infinity null prompt for cache pass
 
             pil_img = Image.open(osp.join(args.data_root, 'images', rec['img_name'])).convert('RGB')
             w0, h0 = pil_img.size
@@ -154,13 +158,13 @@ def main():
             if args.mask_dilate > 0 or kind == 'background':
                 mask_t = dilate_mask(mask_t, 0.001 if kind == 'background' else args.mask_dilate)
 
-            src_ids = _token_ids(text_tokenizer, source_prompt)
+            src_ids = _token_ids(text_tokenizer, source_prompt) if source_prompt else None
             tgt_ids = _token_ids(text_tokenizer, prompt)
-            print(f'  source_prompt={source_prompt!r}', flush=True)
+            print(f'  source_prompt={source_prompt if source_prompt else "(null prompt)"!r}', flush=True)
             with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16, cache_enabled=True):
                 inp = transform(pil_img, tgt_h, tgt_w).unsqueeze(0).to(device)
                 src_bits = vae.encode(inp, scale_schedule=vae_scale_schedule)[3]
-                src_text_cond = encode_prompt(text_tokenizer, text_encoder, source_prompt)
+                src_text_cond = encode_prompt(text_tokenizer, text_encoder, source_prompt) if source_prompt else None
                 tgt_text_cond = encode_prompt(text_tokenizer, text_encoder, prompt)
                 out = aredit_edit(infinity, vae, scale_schedule, vae_scale_schedule, src_bits,
                                   src_text_cond, tgt_text_cond, mask_t, cfg,
@@ -207,7 +211,8 @@ def main():
             with open(log_path, 'a') as f:
                 f.write(json.dumps(dict(
                     idx=idx, img_name=rec['img_name'], mask=mask_stem, kind=kind,
-                    target_text=prompt, object_prompt=obj_prompt, source_prompt=source_prompt,
+                    target_text=prompt, object_prompt=obj_prompt,
+                    source_prompt=source_prompt if source_prompt else '(null)',
                     source_prompt_mode=args.source_prompt_mode,
                     gamma=args.aredit_gamma, tau_drop=args.aredit_tau_drop,
                     cfg=args.cfg, tau=args.tau, mask_mode=args.aredit_mask_mode,
