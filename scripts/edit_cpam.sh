@@ -149,6 +149,7 @@ python3 "${SCRIPT:-tools/run_cpam_edit.py}" \
     --refine_layer_start_frac "${REFINE_LAYER_START_FRAC:-0.25}" \
     --refine_layer_end_frac "${REFINE_LAYER_END_FRAC:-0.75}" \
     --refine_alpha "${REFINE_ALPHA:-0.5}" \
+    --refine_aredit_weight "${REFINE_AREDIT_WEIGHT:-0}" \
     --refine_beta "${REFINE_BETA:-0.3,0.4,0.5,0.6}" \
     --refine_quantile "${REFINE_QUANTILE:-0.99}" \
     --refine_thresh "${REFINE_THRESH:--1}" \
@@ -165,6 +166,9 @@ python3 "${SCRIPT:-tools/run_cpam_edit.py}" \
     --scale3_keep_source "${SCALE3_KEEP_SOURCE:-0}" \
     --scale3_change_budget "${SCALE3_CHANGE_BUDGET:-0.25}" \
     --scale3_flip_max_prob "${SCALE3_FLIP_MAX_PROB:-0.25}" \
+    --scale4_source_dominant "${SCALE4_SOURCE_DOMINANT:-0}" \
+    --scale4_change_budget "${SCALE4_CHANGE_BUDGET:-0.5}" \
+    --scale4_flip_max_prob "${SCALE4_FLIP_MAX_PROB:-0.25}" \
     --aredit_mask "${AREDIT_MASK:-0}" \
     --aredit_start_scale "${AREDIT_START_SCALE:-3}" \
     --aredit_end_scale "${AREDIT_END_SCALE:-5}" \

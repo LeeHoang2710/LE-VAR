@@ -52,13 +52,20 @@ export LOOSE_FREE_LAST_KEEP="${LOOSE_FREE_LAST_KEEP:-1}"
 export SCALE3_KEEP_SOURCE="${SCALE3_KEEP_SOURCE:-1}"
 export SCALE3_CHANGE_BUDGET="${SCALE3_CHANGE_BUDGET:-0.25}"
 export SCALE3_FLIP_MAX_PROB="${SCALE3_FLIP_MAX_PROB:-0.25}"
-# Scale 4 (6x6): target samples the pose freely inside the loose canvas, then AREdit reassembly
-# runs inside target mask T with the same rule as scales 5-6 (keep source bit where drop <= tau).
+# Scale 4 (6x6): source-dominant like scale 3, gated to target mask T (when refinement has produced it).
+export SCALE4_SOURCE_DOMINANT="${SCALE4_SOURCE_DOMINANT:-1}"
+export SCALE4_CHANGE_BUDGET="${SCALE4_CHANGE_BUDGET:-0.5}"
+export SCALE4_FLIP_MAX_PROB="${SCALE4_FLIP_MAX_PROB:-0.25}"
 
-# Observe from s3; mask is updated at s3-s5 only (one-based scales 4-6), then frozen from s6.
-export REFINE_OBSERVE_START="${REFINE_OBSERVE_START:-3}"
-export REFINE_APPLY_START="${REFINE_APPLY_START:-3}"
+# Unified coarse scale 3-4 stage: refine target mask T from scale 3 (observe/apply scale 3),
+# through scale 6, frozen from scale 7. CA map uses clean layers 3-15 from Experiment 2; E cue mixes
+# CA map with AREdit token drop score (REFINE_AREDIT_WEIGHT).
+export REFINE_OBSERVE_START="${REFINE_OBSERVE_START:-2}"
+export REFINE_APPLY_START="${REFINE_APPLY_START:-2}"
 export REFINE_END_SCALE="${REFINE_END_SCALE:-6}"
+export REFINE_LAYER_START_FRAC="${REFINE_LAYER_START_FRAC:-0.0938}"
+export REFINE_LAYER_END_FRAC="${REFINE_LAYER_END_FRAC:-0.5}"
+export REFINE_AREDIT_WEIGHT="${REFINE_AREDIT_WEIGHT:-0.5}"
 export REFINE_PRIOR="${REFINE_PRIOR:-0}"
 export REFINE_BOUND="${REFINE_BOUND:-0.2}"
 export REFINE_BETA="${REFINE_BETA:-0.5}"

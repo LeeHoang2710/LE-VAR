@@ -303,3 +303,31 @@ To keep the new layer band but restrict retain to scales 6-13 again:
 ```bash
 RETAIN_LAYER_BANDS=3-15 RETAIN_SCALE_BANDS=6-13 VARIANTS=refine OUT_DIR=outputs/edit1_5cases_retain_3_15_s6 bash scripts/edit1_aredit.sh
 ```
+
+### Merged scale 3–4 test version (current `scripts/edit1_aredit.sh` defaults)
+
+Current experiment defaults unify scales 3 and 4 as a source-dominant coarse stage while target mask `T`
+is derived from clean layers 3–15 cross-attention + AREdit token drop score:
+
+```text
+SCALE3_KEEP_SOURCE=1, SCALE3_CHANGE_BUDGET=0.25, SCALE3_FLIP_MAX_PROB=0.25
+SCALE4_SOURCE_DOMINANT=1, SCALE4_CHANGE_BUDGET=0.5, SCALE4_FLIP_MAX_PROB=0.25
+REFINE_OBSERVE_START=2, REFINE_APPLY_START=2   # zero-based -> scale 3 forms first T
+REFINE_END_SCALE=6                              # refine scales 3-6, frozen scale 7+
+REFINE_LAYER_START_FRAC=0.0938, REFINE_LAYER_END_FRAC=0.5   # blocks 3-15
+REFINE_AREDIT_WEIGHT=0.5                        # E = 0.5*E_CA/D + 0.5*ARedit token score
+```
+
+At scale 3 (`si=2`), refinement runs after blocks and before sampling, producing T3; source-dominant
+AREdit reassembly is gated to T3 when available (else loose bound). At scale 4 (`si=3`), T4 is refined
+and source-dominant reassembly uses T4. Scales 5–6 refine `T`; scales 7–13 only do prompt detail
+generation with frozen mask `M = M0 ∪ T`.
+
+Run:
+
+```bash
+VARIANTS=refine OUT_DIR=outputs/edit1_merged_s34 bash scripts/edit1_aredit.sh
+# optional stable retain schedule:
+RETAIN_LAYER_BANDS=3-15 RETAIN_SCALE_BANDS=6-13 VARIANTS=refine \
+OUT_DIR=outputs/edit1_merged_s34_retain6_13 bash scripts/edit1_aredit.sh
+```

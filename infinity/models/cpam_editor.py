@@ -82,6 +82,7 @@ class EditConfig:
     refine_layer_start: int = 8         # blocks [start, end) give the cross-attention cue
     refine_layer_end: int = 24
     refine_alpha: float = 0.5           # E = alpha * CA cue + (1 - alpha) * prompt-contrast cue
+    refine_aredit_weight: float = 0.0   # mix in AREdit token drop score: E = (1-w)*E_CA/D + w*qnorm(aredit_score)
     refine_beta: Sequence[float] = (0.3, 0.4, 0.5, 0.6)   # R_i = (1 - b_i) R_{i-1} + b_i E_i over the window
     refine_quantile: float = 0.99       # cue normalisation: x / quantile(x)
     refine_thresh: float = -1.0         # < 0: Otsu inside the bound; else a fixed threshold on R
@@ -112,8 +113,11 @@ class EditConfig:
     scale3_keep_source: bool = False
     scale3_change_budget: float = 0.25  # max fraction of gate tokens allowed to change at scale 3
     scale3_flip_max_prob: float = 0.25  # flip a source bit only if target assigns it <= this probability
-    # Scale 4 (6x6, zero-based s3) samples the pose freely, then uses the same AREdit reassembly rule
-    # as scales 5-6: keep source bits inside target mask T where drop <= aredit_bit_thresh.
+    # Scale 4 (6x6, zero-based s3) source-dominant option: same strong-flip budget rule as scale 3,
+    # gated to target mask T when available (else loose bound). If False, scale 4 is free pose + AREdit.
+    scale4_source_dominant: bool = False
+    scale4_change_budget: float = 0.5   # max fraction of gate tokens allowed strong flips at scale 4
+    scale4_flip_max_prob: float = 0.25  # flip source bit only if target assigns it <= this probability
 
     # ---- AREdit-style adaptive mask (edit1 experiment):
     # For each bit, compare the source row's probability of the source bit with row E's target-prompt
@@ -889,8 +893,10 @@ def cpam_edit(
     loose = False
     if win and cfg.loose_region != 'none':
         # keep_scales > 0 is fine: scales < keep_scales are the source everywhere, the loose blend starts after them
-        assert cfg.blend_bg and cfg.blend_start_scale == 0 and cfg.keep_scales <= cfg.observe_start, \
-            'loose_region needs blend_bg=1, blend_start_scale=0, keep_scales <= refine_observe_start'
+        assert cfg.blend_bg and cfg.blend_start_scale == 0 and (
+            cfg.keep_scales <= cfg.observe_start or
+            (cfg.loose_free_last_keep and cfg.keep_scales <= cfg.observe_start + 1)), \
+            'loose_region needs blend_bg=1, blend_start_scale=0, keep_scales <= refine_observe_start (or +1 with loose_free_last_keep)'
         assert cfg.loose_region in ('bound', 'bbox'), cfg.loose_region
         region = bound.float()
         if cfg.loose_region == 'bbox':
@@ -992,8 +998,14 @@ def cpam_edit(
                         alpha = cfg.refine_alpha
                     else:                                  # no cross-attention block observed: D alone
                         C_cue, alpha = torch.zeros_like(Dm), 0.0
-                    E_cue = alpha * _qnorm(C_cue, cfg.refine_quantile) + \
+                    E_base = alpha * _qnorm(C_cue, cfg.refine_quantile) + \
                         (1 - alpha) * _qnorm(Dm, cfg.refine_quantile)
+                    w_ar = float(cfg.refine_aredit_weight)
+                    if w_ar > 0.0 and aredit_score is not None:
+                        A_cue = aredit_score.float().to(device=E_base.device)
+                        E_cue = (1.0 - w_ar) * E_base + w_ar * _qnorm(A_cue, cfg.refine_quantile)
+                    else:
+                        E_cue = E_base
                     E_f = F.interpolate(E_cue[None, None], size=(fh, fw), mode='bilinear', align_corners=False)[0, 0]
                     beta = betas[si]
                     R = E_f if R is None else (1 - beta) * R + beta * E_f
@@ -1048,36 +1060,43 @@ def cpam_edit(
             idx = idx.reshape(1, pn[1], pn[2], -1)                                      # [1, h, w, d']
             reassembly_gate = None
             scale3_source_mode = False
+            scale4_source_mode = False
             if cfg.aredit_reassembly and aredit_bit_mask is not None:
-                if masks.obj is not None and si >= cfg.apply_start:
-                    # scales 4-6: target masks T are refined from CA maps; target sampled bits may be
-                    # pose-free, then AREdit reassembly keeps source bits inside T where drop <= tau
+                if (cfg.scale3_keep_source and si == cfg.keep_scales - 1
+                        and cfg.loose_free_last_keep and cfg.loose_region != 'none'
+                        and (masks.obj is not None or masks.region is not None)):
+                    # scale 3 (4x4): source-dominant inside T (if refinement already produced it) or loose canvas
+                    reassembly_gate = masks.obj if masks.obj is not None else masks.region
+                    scale3_source_mode = True
+                elif (cfg.scale4_source_dominant and si == cfg.keep_scales
+                      and (masks.obj is not None or masks.region is not None)):
+                    # scale 4 (6x6): source-dominant inside T (when available) or loose canvas
+                    reassembly_gate = masks.obj if masks.obj is not None else masks.region
+                    scale4_source_mode = True
+                elif masks.obj is not None and si >= cfg.apply_start:
+                    # scales 5-6 standard AREdit reassembly: keep source bit if drop <= tau, gated to T
                     reassembly_gate = masks.obj
-                elif (cfg.loose_free_last_keep and si == cfg.keep_scales - 1
-                      and cfg.loose_region != 'none' and masks.region is not None):
-                    # scale 3 (4x4): source-dominant selective reuse inside the loose canvas
-                    reassembly_gate = masks.region
-                    scale3_source_mode = cfg.scale3_keep_source
             if reassembly_gate is not None:
                 gate_tok = MaskPyramid.frac(reassembly_gate, pn[1], pn[2]).flatten() > cfg.q_fg_thresh
                 src_tok = b_tok.view(1, pn[1], pn[2], -1).to(idx.dtype)
-                if scale3_source_mode:
-                    # Keep source bits by default inside the loose canvas; allow target bits only for
-                    # strong opposite preferences (target assigns the source bit <= flip_max_prob) on at
-                    # most scale3_change_budget of gate tokens (minor pose modification, identity kept).
-                    strong = (aredit_drop > cfg.aredit_bit_thresh) & (aredit_p_tgt <= cfg.scale3_flip_max_prob)
+                if scale3_source_mode or scale4_source_mode:
+                    # Source-dominant coarse scales: keep source bits by default inside gate; allow only
+                    # strong opposite target bits on at most a token budget of gate tokens.
+                    budget = cfg.scale3_change_budget if scale3_source_mode else cfg.scale4_change_budget
+                    flip_prob = cfg.scale3_flip_max_prob if scale3_source_mode else cfg.scale4_flip_max_prob
+                    strong = (aredit_drop > cfg.aredit_bit_thresh) & (aredit_p_tgt <= flip_prob)
                     tok_strong = strong.float().mean(-1)
                     n_gate = int(gate_tok.sum().item())
                     selected = torch.zeros_like(gate_tok)
-                    if cfg.scale3_change_budget > 0 and n_gate > 0:
-                        k = min(n_gate, max(1, int(np.ceil(cfg.scale3_change_budget * n_gate))))
+                    if budget > 0 and n_gate > 0:
+                        k = min(n_gate, max(1, int(np.ceil(budget * n_gate))))
                         scores = torch.where(gate_tok, tok_strong, torch.full_like(tok_strong, -1.0))
                         vals, inds = torch.topk(scores, k)
                         selected[inds[vals > 0]] = True
                     flip = strong & selected.unsqueeze(-1) & gate_tok.unsqueeze(-1)
                     keep_source = gate_tok.unsqueeze(-1) & (~flip)
                 else:
-                    # scales 4-6 standard AREdit reassembly: keep source bit if drop <= tau, gated to T
+                    # scales 5-6 standard AREdit reassembly: keep source bit if drop <= tau, gated to T
                     keep_source = (~aredit_bit_mask) & gate_tok.unsqueeze(-1)
                 idx = torch.where(keep_source.view(1, pn[1], pn[2], -1), src_tok, idx)
             if model.apply_spatial_patchify:

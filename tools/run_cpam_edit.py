@@ -207,6 +207,8 @@ def build_parser():
     parser.add_argument('--refine_layer_start_frac', type=float, default=0.25, help='CA cue blocks: [start, end) / depth')
     parser.add_argument('--refine_layer_end_frac', type=float, default=0.75)
     parser.add_argument('--refine_alpha', type=float, default=0.5, help='weight of the CA cue vs the prompt-contrast cue')
+    parser.add_argument('--refine_aredit_weight', type=float, default=0.0,
+                        help='mix in AREdit token drop score in mask cue: E=(1-w)*E_CA/D + w*qnorm(aredit_score)')
     parser.add_argument('--refine_beta', type=str, default='0.3,0.4,0.5,0.6', help='accumulation weights over the window')
     parser.add_argument('--refine_quantile', type=float, default=0.99)
     parser.add_argument('--refine_thresh', type=float, default=-1.0, help='< 0: Otsu inside the bound')
@@ -233,6 +235,12 @@ def build_parser():
                         help='scale 3 source-dominant mode: max fraction of gate tokens allowed to change')
     parser.add_argument('--scale3_flip_max_prob', type=float, default=0.25,
                         help='scale 3 source-dominant mode: flip source bit only if target p <= this')
+    parser.add_argument('--scale4_source_dominant', type=int, default=0, choices=[0, 1],
+                        help='scale 4 source-dominant mode like scale 3, gated to T when available')
+    parser.add_argument('--scale4_change_budget', type=float, default=0.5,
+                        help='scale 4 source-dominant mode: max fraction of gate tokens allowed strong flips')
+    parser.add_argument('--scale4_flip_max_prob', type=float, default=0.25,
+                        help='scale 4 source-dominant mode: flip source bit only if target p <= this')
     # AREdit-style adaptive mask (edit1 experiment)
     parser.add_argument('--aredit_mask', type=int, default=0, choices=[0, 1],
                         help='ARedit cue: p_src(source_bit)-p_tgt(source_bit) > tau drives the mask in the AREdit window')
@@ -316,6 +324,7 @@ def edit_config(args, depth: int, refine: bool, retain: bool, src_bias) -> EditC
         refine_layer_start=int(round(args.refine_layer_start_frac * depth)),
         refine_layer_end=int(round(args.refine_layer_end_frac * depth)),
         refine_alpha=args.refine_alpha, refine_beta=args.refine_beta,
+        refine_aredit_weight=args.refine_aredit_weight,
         refine_quantile=args.refine_quantile, refine_thresh=args.refine_thresh,
         refine_bound=args.refine_bound,
         refine_observe_start=args.refine_observe_start, refine_apply_start=args.refine_apply_start,
@@ -325,6 +334,9 @@ def edit_config(args, depth: int, refine: bool, retain: bool, src_bias) -> EditC
         scale3_keep_source=bool(args.scale3_keep_source),
         scale3_change_budget=args.scale3_change_budget,
         scale3_flip_max_prob=args.scale3_flip_max_prob,
+        scale4_source_dominant=bool(args.scale4_source_dominant),
+        scale4_change_budget=args.scale4_change_budget,
+        scale4_flip_max_prob=args.scale4_flip_max_prob,
         aredit_mask=bool(args.aredit_mask) and refine,
         aredit_start_scale=args.aredit_start_scale,
         aredit_end_scale=args.aredit_end_scale,
