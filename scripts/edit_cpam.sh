@@ -123,6 +123,7 @@ python3 "${SCRIPT:-tools/run_cpam_edit.py}" \
     --ca_map_probe_scales "${CA_MAP_PROBE_SCALES:-3,4}" \
     --ca_map_probe_map "${CA_MAP_PROBE_MAP:-token}" \
     --ca_map_probe_tokens "${CA_MAP_PROBE_TOKENS:-content}" \
+    --ca_map_probe_words "${CA_MAP_PROBE_WORDS:-}" \
     --ca_map_probe_percentile "${CA_MAP_PROBE_PERCENTILE:-99.5}" \
     --ca_map_probe_tile "${CA_MAP_PROBE_TILE:-128}" \
     --ca_map_probe_cols "${CA_MAP_PROBE_COLS:-8}" \
@@ -167,6 +168,7 @@ python3 "${SCRIPT:-tools/run_cpam_edit.py}" \
     --refine_obj_scale "${REFINE_OBJ_SCALE:--1}" \
     --refine_ca_mode "${REFINE_CA_MODE:-sum}" \
     --refine_ca_tokens "${REFINE_CA_TOKENS:-object}" \
+    --refine_ca_words "${REFINE_CA_WORDS:-}" \
     --refine_ca_select "${REFINE_CA_SELECT:-}" \
     --loose_region "${LOOSE_REGION:-none}" \
     --loose_free_last_keep "${LOOSE_FREE_LAST_KEEP:-0}" \

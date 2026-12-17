@@ -190,7 +190,10 @@ def build_parser():
                         help='comma list of 1-based scales for the source x target-prompt CA grids')
     parser.add_argument('--ca_map_probe_map', type=str, default='token', choices=['token', 'sum'])
     parser.add_argument('--ca_map_probe_tokens', type=str, default='content',
-                        choices=['content', 'object', 'head'])
+                        choices=['content', 'object', 'head', 'action'],
+                        help="probe tokens: object_prompt content/object/head, or 'action' words from target prompt")
+    parser.add_argument('--ca_map_probe_words', type=str, default='',
+                        help='comma list of explicit target-prompt words for the CA maps (overrides tokens mode)')
     parser.add_argument('--ca_map_probe_percentile', type=float, default=99.5)
     parser.add_argument('--ca_map_probe_tile', type=int, default=128)
     parser.add_argument('--ca_map_probe_cols', type=int, default=8)
@@ -232,8 +235,11 @@ def build_parser():
                         help='> 0: R starts from blur(M_0), blur radius = refine_prior * sqrt(area(M_0)); 0 = no prior')
     parser.add_argument('--refine_ca_mode', type=str, default='sum', choices=['sum', 'token'],
                         help="cue C: 'sum' (old: softmax mass on object tokens) or 'token' (per-token spatial maps)")
-    parser.add_argument('--refine_ca_tokens', type=str, default='object', choices=['object', 'head', 'content'],
-                        help="text tokens of cue C: all object_prompt tokens or only its head noun")
+    parser.add_argument('--refine_ca_tokens', type=str, default='object',
+                        choices=['object', 'head', 'content', 'action'],
+                        help="text tokens of cue C: object_prompt tokens / head / content, or 'action' words")
+    parser.add_argument('--refine_ca_words', type=str, default='',
+                        help='comma list of explicit target-prompt words for cue C (overrides refine_ca_tokens)')
     parser.add_argument('--refine_ca_select', type=str, default='',
                         help='JSON from tools/ca_probe.py with {"pairs": [[block, head], ...]} (empty = block range)')
     parser.add_argument('--loose_region', type=str, default='none', choices=['none', 'bound', 'bbox'],
@@ -527,7 +533,8 @@ def main():
             mask_t = torch.from_numpy(mask_np).to(device)
             mask_t = dilate_mask(mask_t, 0.001 if kind == 'background' else args.mask_dilate)
 
-            obj_ids = find_object_token_ids(text_tokenizer, prompt, rec.get('object_prompt'), mode=args.refine_ca_tokens)
+            obj_ids = find_object_token_ids(text_tokenizer, prompt, rec.get('object_prompt'),
+                                            mode=args.refine_ca_tokens, words=args.refine_ca_words or None)
             src_bias = args.src_bias if (retain or not args.src_bias_retain_only) else [0.0]
 
             with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16, cache_enabled=True):
@@ -553,7 +560,8 @@ def main():
                                 probe_map=args.ca_map_probe_map,
                                 probe_tokens=args.ca_map_probe_tokens,
                                 percentile=args.ca_map_probe_percentile,
-                                tile=args.ca_map_probe_tile, ncols=args.ca_map_probe_cols)
+                                tile=args.ca_map_probe_tile, ncols=args.ca_map_probe_cols,
+                                words=args.ca_map_probe_words or None)
                     except Exception:
                         traceback.print_exc()
                         print(f'  CA map probe failed for record {idx} ({rec["img_name"]})')

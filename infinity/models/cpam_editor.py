@@ -35,6 +35,7 @@ The model's own modules are not modified: the block / self-attention / head comp
 here (inference path only) so the original Infinity code keeps its behaviour.
 """
 from dataclasses import dataclass
+import re
 from typing import List, Optional, Sequence, Tuple, Union
 
 import numpy as np
@@ -1185,12 +1186,125 @@ def _find_sub(seq: List[int], sub: List[int], lo: int = 0, hi: Optional[int] = N
     return -1
 
 
-def find_object_token_ids(tokenizer, target_text: str, object_prompt: Optional[str], mode: str = 'object') -> List[int]:
-    """
-    Positions of the object's tokens inside target_text's T5 tokens (for the cross-attention cue).
-    mode 'object': all tokens of object_prompt; 'head': only the head noun of object_prompt (falls back to 'object').
-    """
+# function words / generic words dropped when selecting action/state words from the target prompt
+_ACTION_STOP = _CONTENT_STOP | {
+    'a', 'this', 'that', 'these', 'those', 'or', 'as', 'is', 'are', 'was', 'were', 'be', 'been', 'being',
+    'have', 'has', 'had', 'it', 'its', 'itself', 'themselves', 'himself', 'herself', 'yourself', 'yourselves',
+    'their', 'his', 'her', 'them', 'they', 'he', 'she', 'we', 'you', 'one', 'some', 'very', 'more', 'most',
+}
+_ACTION_VERB_GENERIC = {'doing', 'giving', 'having', 'making', 'taking'}
+
+
+def _norm_word(w: str) -> str:
+    return w.lower().strip('.,!?;:"\'()[]{}')
+
+
+def _parse_words(words) -> List[str]:
+    if not words:
+        return []
+    if isinstance(words, str):
+        items = [x.strip() for x in words.split(',')]
+    else:
+        items = [str(x).strip() for x in words]
+    return [_norm_word(x) for x in items if _norm_word(x)]
+
+
+def extract_action_words(target_text: str, object_prompt: Optional[str] = None,
+                         words=None) -> List[str]:
+    """Words describing the target action/state, e.g. 'sitting' or 'yawning', without the object noun."""
+    explicit = _parse_words(words)
+    if explicit:
+        return explicit
+    obj_nouns = {_norm_word(w) for w in (object_prompt or '').split()}
+    obj_nouns = {w for w in obj_nouns if w and w not in _ACTION_STOP and not w.endswith('ing')}
+    cand: List[str] = []
+    for m in re.finditer(r"[A-Za-z0-9]+(?:['-][A-Za-z0-9]+)*", target_text):
+        w = _norm_word(m.group(0))
+        if not w or w in _ACTION_STOP or w in obj_nouns:
+            continue
+        if w not in cand:
+            cand.append(w)
+    if not cand:
+        return []
+    ing_idx = [i for i, w in enumerate(cand) if w.endswith('ing')]
+    if not ing_idx:
+        return cand
+    selected = set()
+    for i in ing_idx:
+        selected.add(cand[i])
+        if cand[i] in _ACTION_VERB_GENERIC:                 # 'doing pushups', 'giving a thumbs up'
+            selected.update(cand[i + 1:i + 3])
+    return [w for w in cand if w in selected]
+
+
+def _find_word_token_ids(tokenizer, target_text: str, words: Sequence[str]) -> List[int]:
+    """Map selected words to tokenizer positions in target_text using offsets, with a piece-subsequence fallback."""
+    word_set = set(words)
+    spans = []
+    for m in re.finditer(r"[A-Za-z0-9]+(?:['-][A-Za-z0-9]+)*", target_text):
+        if _norm_word(m.group(0)) in word_set:
+            spans.append((m.start(), m.end()))
+    if not spans:
+        return []
+    try:
+        enc = tokenizer(target_text, add_special_tokens=True, return_offsets_mapping=True)
+        ids = enc['input_ids']
+        offs = enc['offset_mapping']
+        if hasattr(ids, 'tolist'):
+            ids = ids.tolist()
+        if hasattr(offs, 'tolist'):
+            offs = offs.tolist()
+        found = []
+        for i, off in enumerate(offs):
+            if not off or len(off) < 2:
+                continue
+            s, e = int(off[0]), int(off[1])
+            if s == e:
+                continue
+            if any(s < we and e > ws for ws, we in spans):
+                found.append(i)
+        if found:
+            return found
+    except Exception:
+        pass
+    # fallback: tokenize target_text normally and match each word's token pieces
     tgt = tokenizer(target_text, add_special_tokens=True).input_ids
+    if hasattr(tgt, 'tolist'):
+        tgt = tgt.tolist()
+    found = set()
+    for word in words:
+        for variant in (' ' + word, word, ' ' + word.capitalize(), word.capitalize()):
+            sub = tokenizer(variant, add_special_tokens=False).input_ids
+            if hasattr(sub, 'tolist'):
+                sub = sub.tolist()
+            s = _find_sub(tgt, sub)
+            if s >= 0:
+                found.update(range(s, s + len(sub)))
+                break
+    return sorted(found)
+
+
+def find_object_token_ids(tokenizer, target_text: str, object_prompt: Optional[str], mode: str = 'object',
+                          words=None) -> List[int]:
+    """
+    Positions of the cue tokens inside target_text's T5 tokens (for the cross-attention cue).
+    mode 'object': all tokens of object_prompt; 'head': only the head noun of object_prompt (falls back to 'object');
+    'content': object_prompt tokens without stop words; 'action': action/state words from target_text
+    (e.g. 'sitting', 'yawning'); `words` overrides any mode with an explicit comma list or sequence of words.
+    """
+    if _parse_words(words):
+        ids = _find_word_token_ids(tokenizer, target_text, _parse_words(words))
+        if ids:
+            return ids
+    if mode == 'action':
+        action_words = extract_action_words(target_text, object_prompt)
+        ids = _find_word_token_ids(tokenizer, target_text, action_words) if action_words else []
+        if ids:
+            return ids
+        mode = 'content'                                      # fallback: object content tokens
+    tgt = tokenizer(target_text, add_special_tokens=True).input_ids
+    if hasattr(tgt, 'tolist'):
+        tgt = tgt.tolist()
     if not object_prompt:
         return list(range(max(len(tgt) - 1, 1)))
     obj = tokenizer(object_prompt, add_special_tokens=False).input_ids

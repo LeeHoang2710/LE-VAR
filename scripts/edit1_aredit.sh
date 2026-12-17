@@ -73,7 +73,12 @@ export REFINE_BOUND="${REFINE_BOUND:-0.3}"
 export REFINE_BETA="${REFINE_BETA:-0.5}"
 export REFINE_ALPHA="${REFINE_ALPHA:-1}"
 export REFINE_CA_MODE="${REFINE_CA_MODE:-token}"
-export REFINE_CA_TOKENS="${REFINE_CA_TOKENS:-content}"
+# Action-only cue: use action/state words from target prompt ('sitting', 'yawning', ...) instead of
+# object tokens. Set REFINE_CA_WORDS / CA_MAP_PROBE_WORDS to an explicit comma list to override.
+export REFINE_CA_TOKENS="${REFINE_CA_TOKENS:-action}"
+export REFINE_CA_WORDS="${REFINE_CA_WORDS:-}"
+export CA_MAP_PROBE_TOKENS="${CA_MAP_PROBE_TOKENS:-action}"
+export CA_MAP_PROBE_WORDS="${CA_MAP_PROBE_WORDS:-}"
 export REFINE_CA_SELECT="${REFINE_CA_SELECT:-}"
 
 # r20-style coarse freedom + soft retain schedule.

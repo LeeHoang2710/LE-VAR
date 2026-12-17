@@ -221,12 +221,12 @@ def source_conditioned_layer_maps(model, vae, src_bits, tgt_kv_raw, scale_schedu
 def save_source_probe_maps(rec_dir, img_name, prompt, obj_prompt, text_tokenizer, vae, infinity,
                            src_bits, tgt_kv_raw, scale_schedule, vae_scale_schedule,
                            scale_labels, probe_map='token', probe_tokens='content',
-                           percentile=99.5, tile=128, ncols=8):
+                           percentile=99.5, tile=128, ncols=8, words=None):
     """Save per-layer source-image + target-prompt CA grids (all layers) for the given 1-based scales."""
     from infinity.models.cpam_editor import find_object_token_ids
     depth = len(infinity.unregistered_blocks)
     selected_si = [int(s) - 1 for s in scale_labels]
-    obj_ids = find_object_token_ids(text_tokenizer, prompt, obj_prompt, mode=probe_tokens)
+    obj_ids = find_object_token_ids(text_tokenizer, prompt, obj_prompt, mode=probe_tokens, words=words)
     probe = LayerMapsProbe(selected_si, depth, obj_ids, map_mode=probe_map)
     source_conditioned_layer_maps(infinity, vae, src_bits, tgt_kv_raw, scale_schedule,
                                   vae_scale_schedule, selected_si, probe)
@@ -289,7 +289,8 @@ def probe_record(args, rec, idx, models, out_dir, selected_si, scale_labels):
     vae_scale_schedule = [(pt, 2 * ph, 2 * pw) for pt, ph, pw in scale_schedule] if args.apply_spatial_patchify \
         else scale_schedule
 
-    obj_ids = find_object_token_ids(text_tokenizer, prompt, obj_prompt, mode=args.probe_tokens)
+    obj_ids = find_object_token_ids(text_tokenizer, prompt, obj_prompt, mode=args.probe_tokens,
+                                    words=getattr(args, 'probe_words', None))
     probe = LayerMapsProbe(selected_si, depth, obj_ids, map_mode=args.probe_map)
 
     # source bits + target prompt cross-attention (teacher-forced source, target text condition)
@@ -356,7 +357,11 @@ def main():
     parser.add_argument('--probe_scales', type=str, default='4,5,6,13',
                         help='comma list of 1-based scales to probe (default 4,5,6,13)')
     parser.add_argument('--probe_map', type=str, default='token', choices=['token', 'sum'])
-    parser.add_argument('--probe_tokens', type=str, default='content', choices=['content', 'object', 'head'])
+    parser.add_argument('--probe_tokens', type=str, default='content',
+                        choices=['content', 'object', 'head', 'action'],
+                        help="cue tokens: object_prompt content/object/head, or 'action' words from target prompt")
+    parser.add_argument('--probe_words', type=str, default='',
+                        help='comma list of explicit target-prompt words to attend (overrides --probe_tokens)')
     parser.add_argument('--probe_percentile', type=float, default=99.5)
     parser.add_argument('--probe_tile', type=int, default=128)
     parser.add_argument('--probe_cols', type=int, default=8)
