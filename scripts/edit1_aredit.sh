@@ -53,12 +53,14 @@ export LOOSE_FREE_LAST_KEEP="${LOOSE_FREE_LAST_KEEP:-1}"
 # No token budget (1.0 = all gate tokens can flip disagreeing bits) so pose can change freely while
 # agreed identity bits stay from source.
 export SCALE3_KEEP_SOURCE="${SCALE3_KEEP_SOURCE:-1}"
-export SCALE3_CHANGE_BUDGET="${SCALE3_CHANGE_BUDGET:-0.25}"
-export SCALE3_FLIP_MAX_PROB="${SCALE3_FLIP_MAX_PROB:-0.25}"
+# Scale 3 (4x4): strict source-dominant anchor (~2-3 flip tokens at 16x16 tokens).
+export SCALE3_CHANGE_BUDGET="${SCALE3_CHANGE_BUDGET:-0.15}"
+export SCALE3_FLIP_MAX_PROB="${SCALE3_FLIP_MAX_PROB:-0.2}"
 # Scale 4 (6x6): same source-dominant rule, gated to target mask T (when refinement has produced it).
 export SCALE4_SOURCE_DOMINANT="${SCALE4_SOURCE_DOMINANT:-1}"
-export SCALE4_CHANGE_BUDGET="${SCALE4_CHANGE_BUDGET:-0.25}"
-export SCALE4_FLIP_MAX_PROB="${SCALE4_FLIP_MAX_PROB:-0.25}"
+# Scale 4 (6x6): freer pose formation, identity anchored later by AREdit scales 5-6.
+export SCALE4_CHANGE_BUDGET="${SCALE4_CHANGE_BUDGET:-0.5}"
+export SCALE4_FLIP_MAX_PROB="${SCALE4_FLIP_MAX_PROB:-0.5}"
 
 # Unified coarse scale 3-4 stage: refine target mask T from scale 3 (observe/apply scale 3),
 # through scale 6, frozen from scale 7. CA map uses clean layers 3-15 from Experiment 2; E cue mixes

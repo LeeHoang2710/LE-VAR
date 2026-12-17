@@ -111,13 +111,13 @@ class EditConfig:
     # Scale 3 (4x4, zero-based s2) source-dominant mode: start from source bits inside the loose canvas and
     # allow only strong opposite target bits on at most scale3_change_budget of tokens (minor pose edit).
     scale3_keep_source: bool = False
-    scale3_change_budget: float = 0.25  # max fraction of gate tokens allowed to change at scale 3
-    scale3_flip_max_prob: float = 0.25  # flip a source bit only if target assigns it <= this probability
+    scale3_change_budget: float = 0.15  # max fraction of gate tokens allowed to change at scale 3
+    scale3_flip_max_prob: float = 0.20  # flip a source bit only if target assigns it <= this probability
     # Scale 4 (6x6, zero-based s3) source-dominant option: same strong-flip budget rule as scale 3,
     # gated to target mask T when available (else loose bound). If False, scale 4 is free pose + AREdit.
     scale4_source_dominant: bool = False
-    scale4_change_budget: float = 0.25  # max fraction of gate tokens allowed strong flips at scale 4
-    scale4_flip_max_prob: float = 0.25  # flip source bit only if target assigns it <= this probability
+    scale4_change_budget: float = 0.5   # max fraction of gate tokens allowed strong flips at scale 4
+    scale4_flip_max_prob: float = 0.5   # flip source bit only if target assigns it <= this probability
 
     # ---- AREdit-style adaptive mask (edit1 experiment):
     # For each bit, compare the source row's probability of the source bit with row E's target-prompt
