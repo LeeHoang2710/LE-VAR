@@ -215,6 +215,53 @@ def source_conditioned_layer_maps(model, vae, src_bits, tgt_kv_raw, scale_schedu
 
 
 # ---------------------------------------------------------------------------------------------------------------------
+# reusable helper: probe one record using already-computed source bits / text conditioning
+# ---------------------------------------------------------------------------------------------------------------------
+@torch.no_grad()
+def save_source_probe_maps(rec_dir, img_name, prompt, obj_prompt, text_tokenizer, vae, infinity,
+                           src_bits, tgt_kv_raw, scale_schedule, vae_scale_schedule,
+                           scale_labels, probe_map='token', probe_tokens='content',
+                           percentile=99.5, tile=128, ncols=8):
+    """Save per-layer source-image + target-prompt CA grids (all layers) for the given 1-based scales."""
+    from infinity.models.cpam_editor import find_object_token_ids
+    depth = len(infinity.unregistered_blocks)
+    selected_si = [int(s) - 1 for s in scale_labels]
+    obj_ids = find_object_token_ids(text_tokenizer, prompt, obj_prompt, mode=probe_tokens)
+    probe = LayerMapsProbe(selected_si, depth, obj_ids, map_mode=probe_map)
+    source_conditioned_layer_maps(infinity, vae, src_bits, tgt_kv_raw, scale_schedule,
+                                  vae_scale_schedule, selected_si, probe)
+    obj_tokens = [t.replace('\u2581', ' ').strip() or t
+                  for t in text_tokenizer.convert_ids_to_tokens(obj_ids)]
+    meta = dict(img_name=img_name, object_prompt=obj_prompt, target_text=prompt,
+                probe_source='source_image_bits_conditioned_on_target_prompt',
+                probe_map=probe_map, probe_tokens=probe_tokens,
+                obj_token_ids=obj_ids, obj_tokens=obj_tokens, scales={}, depth=depth)
+    for si, label in zip(selected_si, scale_labels):
+        if si not in probe.maps:
+            print(f'  [ca-probe] missing scale {label} (si={si}) for {img_name}')
+            continue
+        _, h, w = scale_schedule[si]
+        maps = probe.maps[si].view(depth, h, w).numpy()
+        npz_path = osp.join(rec_dir, f'layer_probe_s{label}.npz')
+        np.savez_compressed(npz_path, maps=maps.astype(np.float32),
+                            obj_token_ids=np.asarray(obj_ids, dtype=np.int64))
+        title = f'LE-VAR target-prompt x source-image attention | scale {label}'
+        subtitle = (f'All {depth} layers | source bits + target prompt | map={probe_map} '
+                    f'tokens={probe_tokens} [{", ".join(obj_tokens)}] | '
+                    f'per-layer {percentile:g}th-pct white | {img_name}')
+        sheet = render_layer_grid(maps, title, subtitle, prompt=prompt, ncols=ncols,
+                                  tile=tile, percentile=percentile)
+        png_path = osp.join(rec_dir, f'layer_probe_s{label}.png')
+        sheet.save(png_path)
+        meta['scales'][str(label)] = dict(grid=[int(h), int(w)], png=png_path, npz=npz_path)
+        print(f'  [ca-probe] saved {png_path} ({depth} layers, {h}x{w})', flush=True)
+    meta_path = osp.join(rec_dir, 'layer_probe_meta.json')
+    with open(meta_path, 'w') as f:
+        json.dump(meta, f, indent=2)
+    return meta
+
+
+# ---------------------------------------------------------------------------------------------------------------------
 # one record
 # ---------------------------------------------------------------------------------------------------------------------
 def probe_record(args, rec, idx, models, out_dir, selected_si, scale_labels):

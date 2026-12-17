@@ -183,6 +183,17 @@ def build_parser():
     parser.add_argument('--trajectory', type=int, default=1, choices=[0, 1],
                         help='render <variant>_trajectory.png (source vs edited, scales 1-13 + given mask) per record')
     parser.add_argument('--overwrite', type=int, default=0, choices=[0, 1])
+    parser.add_argument('--ca_map_probe', type=int, default=1, choices=[0, 1],
+                        help='save per-record source-image x target-prompt cross-attention grids for all layers '
+                             'at --ca_map_probe_scales (default on; independent of generation)')
+    parser.add_argument('--ca_map_probe_scales', type=str, default='3,4',
+                        help='comma list of 1-based scales for the source x target-prompt CA grids')
+    parser.add_argument('--ca_map_probe_map', type=str, default='token', choices=['token', 'sum'])
+    parser.add_argument('--ca_map_probe_tokens', type=str, default='content',
+                        choices=['content', 'object', 'head'])
+    parser.add_argument('--ca_map_probe_percentile', type=float, default=99.5)
+    parser.add_argument('--ca_map_probe_tile', type=int, default=128)
+    parser.add_argument('--ca_map_probe_cols', type=int, default=8)
     # sampling
     parser.add_argument('--top_k', type=int, default=900)
     parser.add_argument('--top_p', type=float, default=0.97)
@@ -528,6 +539,24 @@ def main():
                     save_png(osp.join(rec_dir, 'mask_input.png'), mask_png(mask_t.float().cpu().numpy()))
 
                 text_cond = encode_prompt(text_tokenizer, text_encoder, prompt)
+
+                if args.ca_map_probe:
+                    try:
+                        from layer_attention_probe import save_source_probe_maps
+                        probe_labels = [int(x.strip()) for x in str(args.ca_map_probe_scales).split(',') if x.strip()]
+                        probe_files = [osp.join(rec_dir, f'layer_probe_s{s}.png') for s in probe_labels]
+                        if args.overwrite or not all(osp.exists(p) for p in probe_files):
+                            save_source_probe_maps(
+                                rec_dir, rec['img_name'], prompt, rec.get('object_prompt') or prompt,
+                                text_tokenizer, vae, infinity, src_bits, text_cond[0],
+                                scale_schedule, vae_scale_schedule, probe_labels,
+                                probe_map=args.ca_map_probe_map,
+                                probe_tokens=args.ca_map_probe_tokens,
+                                percentile=args.ca_map_probe_percentile,
+                                tile=args.ca_map_probe_tile, ncols=args.ca_map_probe_cols)
+                    except Exception:
+                        traceback.print_exc()
+                        print(f'  CA map probe failed for record {idx} ({rec["img_name"]})')
 
                 for variant in variants:
                     refine = variant == 'refine'

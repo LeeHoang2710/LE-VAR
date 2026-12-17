@@ -49,9 +49,6 @@ export AREDIT_REASSEMBLY="${AREDIT_REASSEMBLY:-1}"
 export LOOSE_FREE_LAST_KEEP="${LOOSE_FREE_LAST_KEEP:-1}"
 # Scale 3 (4x4): keep source bits by default, allow only minor strong opposite flips on a small
 # fraction of tokens (pose nudge without losing identity).
-# Source-dominant = keep source bits unless target prefers the opposite (p_tgt <= 0.5) and drop > tau.
-# No token budget (1.0 = all gate tokens can flip disagreeing bits) so pose can change freely while
-# agreed identity bits stay from source.
 export SCALE3_KEEP_SOURCE="${SCALE3_KEEP_SOURCE:-1}"
 # Scale 3 (4x4): strict source-dominant anchor (~2-3 flip tokens at 16x16 tokens).
 export SCALE3_CHANGE_BUDGET="${SCALE3_CHANGE_BUDGET:-0.15}"

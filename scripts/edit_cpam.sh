@@ -119,6 +119,13 @@ python3 "${SCRIPT:-tools/run_cpam_edit.py}" \
     --variants "${VARIANTS:-fixed,refine}" \
     --trajectory "${TRAJECTORY:-1}" \
     --overwrite "${OVERWRITE:-0}" \
+    --ca_map_probe "${CA_MAP_PROBE:-1}" \
+    --ca_map_probe_scales "${CA_MAP_PROBE_SCALES:-3,4}" \
+    --ca_map_probe_map "${CA_MAP_PROBE_MAP:-token}" \
+    --ca_map_probe_tokens "${CA_MAP_PROBE_TOKENS:-content}" \
+    --ca_map_probe_percentile "${CA_MAP_PROBE_PERCENTILE:-99.5}" \
+    --ca_map_probe_tile "${CA_MAP_PROBE_TILE:-128}" \
+    --ca_map_probe_cols "${CA_MAP_PROBE_COLS:-8}" \
     --mask_dilate "${MASK_DILATE:-0.1}" \
     --route "${ROUTE:-${D_ROUTE}}" \
     --retain_mode "${RETAIN_MODE:-${D_RETAIN_MODE}}" \
