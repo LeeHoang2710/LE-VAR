@@ -53,9 +53,10 @@ export SCALE3_KEEP_SOURCE="${SCALE3_KEEP_SOURCE:-1}"
 # Scale 3 (4x4): strict source-dominant anchor (~2-3 flip tokens at 16x16 tokens).
 export SCALE3_CHANGE_BUDGET="${SCALE3_CHANGE_BUDGET:-0.15}"
 export SCALE3_FLIP_MAX_PROB="${SCALE3_FLIP_MAX_PROB:-0.2}"
-# Scale 4 (6x6): same source-dominant rule, gated to target mask T (when refinement has produced it).
-export SCALE4_SOURCE_DOMINANT="${SCALE4_SOURCE_DOMINANT:-1}"
-# Scale 4 (6x6): freer pose formation, identity anchored later by AREdit scales 5-6.
+# Scale 4 (6x6): free pose sampling + standard AREdit reassembly inside T (same as scales 5-6),
+# so full-body pose changes (sleeping/sitting) are not blocked; scale 3 remains the strict source anchor.
+export SCALE4_SOURCE_DOMINANT="${SCALE4_SOURCE_DOMINANT:-0}"
+# Only used if SCALE4_SOURCE_DOMINANT=1 (source-default bit budget at scale 4).
 export SCALE4_CHANGE_BUDGET="${SCALE4_CHANGE_BUDGET:-0.5}"
 export SCALE4_FLIP_MAX_PROB="${SCALE4_FLIP_MAX_PROB:-0.5}"
 
