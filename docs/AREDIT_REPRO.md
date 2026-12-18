@@ -86,6 +86,35 @@ With the default `null` reference, **attention control has no source-prompt toke
 `ATTENTION_CONTROL=1` is inactive. To test AREdit attention control, provide a source prompt or use
 `SOURCE_PROMPT_MODE=neutral`.
 
+## Labeled source prompts for the 42 IMBA cases
+
+`docs/source_prompts_imba42.json` contains human-written source-image captions read from the 18
+unique source images covering all 42 `retain_object=true` / `foreground` records (a JSON record
+list plus a `by_image` map). The runner loads it per record with `--source_prompt_file` /
+`SOURCE_PROMPT_FILE`, overriding the null/neutral source prompt mode:
+
+```bash
+SOURCE_PROMPT_FILE=docs/source_prompts_imba42.json \
+GAMMA=3 AREDIT_TAU=0.2 ATTENTION_CONTROL=0 \
+LIMIT=-1 SAMPLE_MIX= OUT_DIR=outputs/aredit_repro_orig_srcprompt_all42 \
+bash scripts/aredit_repro.sh
+```
+
+Original AREdit attention-control variant (paper settings gamma=0, tau=0.1, with source-prompt
+token alignment):
+
+```bash
+SOURCE_PROMPT_FILE=docs/source_prompts_imba42.json \
+ATTENTION_CONTROL=1 GAMMA=0 AREDIT_TAU=0.1 \
+LIMIT=-1 SAMPLE_MIX= OUT_DIR=outputs/aredit_repro_orig_ac_all42 \
+bash scripts/aredit_repro.sh
+```
+
+For literal user-mask multiplication add `AREDIT_MASK_MODE=given`; default `bound` leaves room for
+pose change. Notes on paper faithful details: the paper reports gamma=3, tau=0.2 and does not specify
+CFG/temperature/sampling; this runner uses Infinity defaults (`CFG=4`, `tau=0.5`, top-k 900,
+top-p 0.97); pass `CFG=1` for pure target-prompt sampling without CFG.
+
 ## Code
 
 - `infinity/models/aredit_editor.py` — AREdit cache pass, edit pass, drop mask, re-assembly,

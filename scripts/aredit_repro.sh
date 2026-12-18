@@ -46,6 +46,7 @@ export AREDIT_MASK_BOUND="${AREDIT_MASK_BOUND:-0.3}"
 export ATTENTION_CONTROL="${ATTENTION_CONTROL:-0}"
 export ATTENTION_MAX_RES="${ATTENTION_MAX_RES:-16}"
 export SOURCE_PROMPT="${SOURCE_PROMPT:-}"
+export SOURCE_PROMPT_FILE="${SOURCE_PROMPT_FILE:-}"
 export SOURCE_PROMPT_MODE="${SOURCE_PROMPT_MODE:-null}"
 export MASK_DILATE="${MASK_DILATE:-0}"
 export TOP_K="${TOP_K:-900}"
@@ -87,6 +88,7 @@ python3 "${SCRIPT:-tools/run_aredit.py}" \
     --attention_control "${ATTENTION_CONTROL}" \
     --attention_control_max_res "${ATTENTION_MAX_RES}" \
     --source_prompt "${SOURCE_PROMPT}" \
+    --source_prompt_file "${SOURCE_PROMPT_FILE}" \
     --source_prompt_mode "${SOURCE_PROMPT_MODE}" \
     --mask_dilate "${MASK_DILATE}" \
     --top_k "${TOP_K}" \

@@ -63,6 +63,9 @@ def build_parser():
                         choices=['null', 'neutral', 'target'],
                         help="null (default): IMBA-only source cache under Infinity null prompt; "
                              "neutral: derive from object_prompt; target: reuse target prompt")
+    parser.add_argument('--source_prompt_file', type=str, default='',
+                        help='JSON file with per-image or per-record source prompts '
+                             '(e.g. docs/source_prompts_imba42.json); overrides source_prompt_mode')
     parser.add_argument('--mask_dilate', type=float, default=0.0,
                         help='optional pre-dilation of input mask (CPAM runner uses 0.1; AREdit default 0)')
     parser.add_argument('--top_k', type=int, default=900)
@@ -90,11 +93,49 @@ def _parse_cfg(spec):
     return vals[0] if len(vals) == 1 else vals
 
 
+def _load_source_prompt_file(path):
+    """Load source prompts from JSON: {'by_image': {...}, 'records': [{idx,img_name,source_prompt}]},
+    or a plain dict mapping img_name / str(idx) -> prompt."""
+    if not path:
+        return {}, {}
+    with open(path) as f:
+        obj = json.load(f)
+    by_image, by_idx = {}, {}
+    if isinstance(obj, list):
+        for r in obj:
+            p = r.get('source_prompt')
+            if p:
+                if r.get('img_name') is not None:
+                    by_image[str(r['img_name'])] = p
+                if r.get('idx') is not None:
+                    by_idx[str(r['idx'])] = p
+        return by_image, by_idx
+    if isinstance(obj, dict):
+        if isinstance(obj.get('by_image'), dict):
+            by_image = {str(k): str(v) for k, v in obj['by_image'].items() if v}
+        for r in obj.get('records') or []:
+            p = r.get('source_prompt')
+            if p:
+                if r.get('img_name') is not None:
+                    by_image[str(r['img_name'])] = p
+                if r.get('idx') is not None:
+                    by_idx[str(r['idx'])] = p
+        for k, v in obj.items():
+            if k in ('description', 'by_image', 'records') or not isinstance(v, str):
+                continue
+            if str(k).lstrip('-').isdigit():
+                by_idx[str(k)] = v
+            else:
+                by_image[str(k)] = v
+    return by_image, by_idx
+
+
 def main():
     args = build_parser().parse_args()
     device = 'cuda'
     os.makedirs(args.out_dir, exist_ok=True)
 
+    sp_by_image, sp_by_idx = _load_source_prompt_file(args.source_prompt_file)
     with open(osp.join(args.data_root, args.data_file)) as f:
         records = json.load(f)
     todo = select_records(records, names=args.names, retain_filter=args.retain_filter,
@@ -134,13 +175,17 @@ def main():
         print(f'[{pos}/{len(todo)}] index={idx} {rec["img_name"]} | {kind} | {prompt}', flush=True)
         try:
             if args.source_prompt:
-                source_prompt = args.source_prompt
+                source_prompt, source_prompt_source = args.source_prompt, 'explicit'
+            elif sp_by_idx.get(str(idx)) or sp_by_image.get(rec['img_name']):
+                source_prompt = sp_by_idx.get(str(idx)) or sp_by_image.get(rec['img_name'])
+                source_prompt_source = 'file'
             elif args.source_prompt_mode == 'target':
-                source_prompt = prompt
+                source_prompt, source_prompt_source = prompt, 'target'
             elif args.source_prompt_mode == 'neutral':
                 source_prompt = derive_neutral_source_prompt(prompt, obj_prompt)
+                source_prompt_source = 'neutral'
             else:
-                source_prompt = None                      # IMBA-only: Infinity null prompt for cache pass
+                source_prompt, source_prompt_source = None, 'null'
 
             pil_img = Image.open(osp.join(args.data_root, 'images', rec['img_name'])).convert('RGB')
             w0, h0 = pil_img.size
@@ -213,6 +258,7 @@ def main():
                     idx=idx, img_name=rec['img_name'], mask=mask_stem, kind=kind,
                     target_text=prompt, object_prompt=obj_prompt,
                     source_prompt=source_prompt if source_prompt else '(null)',
+                    source_prompt_source=source_prompt_source,
                     source_prompt_mode=args.source_prompt_mode,
                     gamma=args.aredit_gamma, tau_drop=args.aredit_tau_drop,
                     cfg=args.cfg, tau=args.tau, mask_mode=args.aredit_mask_mode,

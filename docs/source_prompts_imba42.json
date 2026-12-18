@@ -1,0 +1,319 @@
+{
+  "description": "Human-labeled source-image prompts for the 42 retain_object=true foreground IMBA records (read from actual source images)",
+  "by_image": {
+    "dog2_standing.png": "A photo of a black and tan German Shepherd dog standing on green grass, facing left, with erect ears and a chain collar.",
+    "bird.png": "A photo of a kingfisher perched on a wooden branch facing left, with a long pointed black beak, blue-green patterned wings, an orange breast, and a white throat.",
+    "bird.jpeg": "A photo of a kingfisher perched on a wooden branch facing left, with a long pointed black beak, blue-green patterned wings, an orange breast, and a white throat.",
+    "box.jpeg": "A photo of a closed brown cardboard shipping box taped shut with a white shipping label, sitting on a wooden floor next to a small box cutter.",
+    "cat_3.jpeg": "A photo of an orange-and-white cat sitting on a blue-green ledge, looking to the right, with a white chest and paws against a blurry snowy background.",
+    "dog_01.jpeg": "A photo of a red Shiba Inu dog standing in profile facing left on sand, with a curled fluffy tail and a black collar, under a blue sky.",
+    "black_shirt.jpeg": "A photo of a person wearing a plain black short-sleeve T-shirt and black pants, standing with their arms down at their sides, a black watch on the left wrist, head cropped above the neck.",
+    "giraffe.jpeg": "A photo of a giraffe standing in green grass and bushes, facing the camera with its long neck upright.",
+    "new_cat_3.jpeg": "A photo of a fluffy orange-and-white long-haired cat sitting on a pink background, head turned to the right, with a white chest and a bushy tail.",
+    "flamingo.jpeg": "A photo of a pink flamingo standing on a sandy beach beside shallow water, with its long neck curved and head turned to the left.",
+    "teddy_1.jpeg": "A photo of a light brown plush teddy bear sitting on a concrete ledge in front of a weathered wooden fence, facing forward.",
+    "white_horse2.png": "A photo of a white horse trotting in a dirt paddock with one front leg raised, its mane flowing, against a warm sunset background.",
+    "pizza1.png": "A photo of a whole cheese pizza sliced on a metal tray on a wooden table, with red and green peppers in the background.",
+    "goat_and_cat.jpg": "A photo of a white horned goat standing next to a calico cat sitting on a stone wall by the sea, under a cloudy sky.",
+    "bear3.jpeg": "A photo of a black bear walking on all fours in a grassy clearing near a forest, facing left.",
+    "elephant.jpeg": "A photo of an African elephant standing facing the camera in a dry savanna, with its large ears spread, white tusks, and trunk hanging down.",
+    "drinking_horse.png": "A photo of a brown horse lowering its head to drink from a pond, standing among colorful marsh grasses with a white bird in the background.",
+    "two_birds.jpg": "A photo of two rainbow lorikeets perched side by side on a rope, facing forward, with blue-purple heads, orange-red chests, and green wings."
+  },
+  "records": [
+    {
+      "idx": 0,
+      "img_name": "dog2_standing.png",
+      "target_text": "A photo of a sitting dog.",
+      "object_prompt": "a sitting dog",
+      "source_prompt": "A photo of a black and tan German Shepherd dog standing on green grass, facing left, with erect ears and a chain collar."
+    },
+    {
+      "idx": 1,
+      "img_name": "dog2_standing.png",
+      "target_text": "A photo of a jumping dog.",
+      "object_prompt": "a jumping dog",
+      "source_prompt": "A photo of a black and tan German Shepherd dog standing on green grass, facing left, with erect ears and a chain collar."
+    },
+    {
+      "idx": 2,
+      "img_name": "dog2_standing.png",
+      "target_text": "A photo of a breakdancing dog.",
+      "object_prompt": "a breakdancing dog",
+      "source_prompt": "A photo of a black and tan German Shepherd dog standing on green grass, facing left, with erect ears and a chain collar."
+    },
+    {
+      "idx": 3,
+      "img_name": "dog2_standing.png",
+      "target_text": "A photo of a dog laying down.",
+      "object_prompt": "a dog",
+      "source_prompt": "A photo of a black and tan German Shepherd dog standing on green grass, facing left, with erect ears and a chain collar."
+    },
+    {
+      "idx": 4,
+      "img_name": "dog2_standing.png",
+      "target_text": "A photo of a yawning dog.",
+      "object_prompt": "a yawning dog",
+      "source_prompt": "A photo of a black and tan German Shepherd dog standing on green grass, facing left, with erect ears and a chain collar."
+    },
+    {
+      "idx": 8,
+      "img_name": "bird.png",
+      "target_text": "A bird looking backwards.",
+      "object_prompt": "A bird",
+      "source_prompt": "A photo of a kingfisher perched on a wooden branch facing left, with a long pointed black beak, blue-green patterned wings, an orange breast, and a white throat."
+    },
+    {
+      "idx": 9,
+      "img_name": "bird.jpeg",
+      "target_text": "A photo of a bird spreading wings.",
+      "object_prompt": "a bird",
+      "source_prompt": "A photo of a kingfisher perched on a wooden branch facing left, with a long pointed black beak, blue-green patterned wings, an orange breast, and a white throat."
+    },
+    {
+      "idx": 10,
+      "img_name": "bird.jpeg",
+      "target_text": "A photo of a bird leaning down.",
+      "object_prompt": "a bird",
+      "source_prompt": "A photo of a kingfisher perched on a wooden branch facing left, with a long pointed black beak, blue-green patterned wings, an orange breast, and a white throat."
+    },
+    {
+      "idx": 11,
+      "img_name": "bird.jpeg",
+      "target_text": "A photo of a bird cleaning itself.",
+      "object_prompt": "a bird",
+      "source_prompt": "A photo of a kingfisher perched on a wooden branch facing left, with a long pointed black beak, blue-green patterned wings, an orange breast, and a white throat."
+    },
+    {
+      "idx": 12,
+      "img_name": "box.jpeg",
+      "target_text": "A photo of an open box.",
+      "object_prompt": "an open box",
+      "source_prompt": "A photo of a closed brown cardboard shipping box taped shut with a white shipping label, sitting on a wooden floor next to a small box cutter."
+    },
+    {
+      "idx": 17,
+      "img_name": "cat_3.jpeg",
+      "target_text": "A photo of a cat yawning.",
+      "object_prompt": "a cat",
+      "source_prompt": "A photo of an orange-and-white cat sitting on a blue-green ledge, looking to the right, with a white chest and paws against a blurry snowy background."
+    },
+    {
+      "idx": 19,
+      "img_name": "dog_01.jpeg",
+      "target_text": "A photo of a sitting dog.",
+      "object_prompt": "a sitting dog",
+      "source_prompt": "A photo of a red Shiba Inu dog standing in profile facing left on sand, with a curled fluffy tail and a black collar, under a blue sky."
+    },
+    {
+      "idx": 20,
+      "img_name": "dog_01.jpeg",
+      "target_text": "A photo of a jumping dog.",
+      "object_prompt": "a jumping dog",
+      "source_prompt": "A photo of a red Shiba Inu dog standing in profile facing left on sand, with a curled fluffy tail and a black collar, under a blue sky."
+    },
+    {
+      "idx": 29,
+      "img_name": "black_shirt.jpeg",
+      "target_text": "A person with crossed arms.",
+      "object_prompt": "A person",
+      "source_prompt": "A photo of a person wearing a plain black short-sleeve T-shirt and black pants, standing with their arms down at their sides, a black watch on the left wrist, head cropped above the neck."
+    },
+    {
+      "idx": 30,
+      "img_name": "black_shirt.jpeg",
+      "target_text": "A person clapping their hands.",
+      "object_prompt": "A person",
+      "source_prompt": "A photo of a person wearing a plain black short-sleeve T-shirt and black pants, standing with their arms down at their sides, a black watch on the left wrist, head cropped above the neck."
+    },
+    {
+      "idx": 31,
+      "img_name": "black_shirt.jpeg",
+      "target_text": "A person giving a thumbs up.",
+      "object_prompt": "A person",
+      "source_prompt": "A photo of a person wearing a plain black short-sleeve T-shirt and black pants, standing with their arms down at their sides, a black watch on the left wrist, head cropped above the neck."
+    },
+    {
+      "idx": 35,
+      "img_name": "giraffe.jpeg",
+      "target_text": "A giraffe with a short neck.",
+      "object_prompt": "A giraffe",
+      "source_prompt": "A photo of a giraffe standing in green grass and bushes, facing the camera with its long neck upright."
+    },
+    {
+      "idx": 36,
+      "img_name": "giraffe.jpeg",
+      "target_text": "A photo of a giraffe eating the grass below.",
+      "object_prompt": "a giraffe",
+      "source_prompt": "A photo of a giraffe standing in green grass and bushes, facing the camera with its long neck upright."
+    },
+    {
+      "idx": 37,
+      "img_name": "giraffe.jpeg",
+      "target_text": "A photo of a sitting giraffe.",
+      "object_prompt": "a sitting giraffe",
+      "source_prompt": "A photo of a giraffe standing in green grass and bushes, facing the camera with its long neck upright."
+    },
+    {
+      "idx": 40,
+      "img_name": "new_cat_3.jpeg",
+      "target_text": "A photo of a sleeping cat.",
+      "object_prompt": "a sleeping cat",
+      "source_prompt": "A photo of a fluffy orange-and-white long-haired cat sitting on a pink background, head turned to the right, with a white chest and a bushy tail."
+    },
+    {
+      "idx": 41,
+      "img_name": "new_cat_3.jpeg",
+      "target_text": "A photo of a standing cat.",
+      "object_prompt": "a standing cat",
+      "source_prompt": "A photo of a fluffy orange-and-white long-haired cat sitting on a pink background, head turned to the right, with a white chest and a bushy tail."
+    },
+    {
+      "idx": 42,
+      "img_name": "new_cat_3.jpeg",
+      "target_text": "A photo of a jumping cat.",
+      "object_prompt": "a jumping cat",
+      "source_prompt": "A photo of a fluffy orange-and-white long-haired cat sitting on a pink background, head turned to the right, with a white chest and a bushy tail."
+    },
+    {
+      "idx": 43,
+      "img_name": "new_cat_3.jpeg",
+      "target_text": "A photo of a cat facing the camera.",
+      "object_prompt": "a cat facing the camera",
+      "source_prompt": "A photo of a fluffy orange-and-white long-haired cat sitting on a pink background, head turned to the right, with a white chest and a bushy tail."
+    },
+    {
+      "idx": 44,
+      "img_name": "new_cat_3.jpeg",
+      "target_text": "A photo of a cat from behind.",
+      "object_prompt": "a cat from behind",
+      "source_prompt": "A photo of a fluffy orange-and-white long-haired cat sitting on a pink background, head turned to the right, with a white chest and a bushy tail."
+    },
+    {
+      "idx": 47,
+      "img_name": "flamingo.jpeg",
+      "target_text": "A sitting flamingo.",
+      "object_prompt": "A sitting flamingo",
+      "source_prompt": "A photo of a pink flamingo standing on a sandy beach beside shallow water, with its long neck curved and head turned to the left."
+    },
+    {
+      "idx": 56,
+      "img_name": "teddy_1.jpeg",
+      "target_text": "A photo of a teddy bear doing pushups.",
+      "object_prompt": "a teddy bear",
+      "source_prompt": "A photo of a light brown plush teddy bear sitting on a concrete ledge in front of a weathered wooden fence, facing forward."
+    },
+    {
+      "idx": 57,
+      "img_name": "teddy_1.jpeg",
+      "target_text": "A photo of a standing teddy bear.",
+      "object_prompt": "a standing teddy bear",
+      "source_prompt": "A photo of a light brown plush teddy bear sitting on a concrete ledge in front of a weathered wooden fence, facing forward."
+    },
+    {
+      "idx": 58,
+      "img_name": "teddy_1.jpeg",
+      "target_text": "A photo of a dancing teddy bear.",
+      "object_prompt": "a dancing teddy bear",
+      "source_prompt": "A photo of a light brown plush teddy bear sitting on a concrete ledge in front of a weathered wooden fence, facing forward."
+    },
+    {
+      "idx": 59,
+      "img_name": "teddy_1.jpeg",
+      "target_text": "A torn up teddy bear.",
+      "object_prompt": "teddy bear",
+      "source_prompt": "A photo of a light brown plush teddy bear sitting on a concrete ledge in front of a weathered wooden fence, facing forward."
+    },
+    {
+      "idx": 61,
+      "img_name": "white_horse2.png",
+      "target_text": "A jumping horse.",
+      "object_prompt": "A jumping horse",
+      "source_prompt": "A photo of a white horse trotting in a dirt paddock with one front leg raised, its mane flowing, against a warm sunset background."
+    },
+    {
+      "idx": 77,
+      "img_name": "pizza1.png",
+      "target_text": "A half eaten pizza.",
+      "object_prompt": "A half eaten pizza",
+      "source_prompt": "A photo of a whole cheese pizza sliced on a metal tray on a wooden table, with red and green peppers in the background."
+    },
+    {
+      "idx": 78,
+      "img_name": "black_shirt.jpeg",
+      "target_text": "A person in a greetting pose to Namaste hands.",
+      "object_prompt": "A person",
+      "source_prompt": "A photo of a person wearing a plain black short-sleeve T-shirt and black pants, standing with their arms down at their sides, a black watch on the left wrist, head cropped above the neck."
+    },
+    {
+      "idx": 79,
+      "img_name": "goat_and_cat.jpg",
+      "target_text": "A goat to the right of a cat.",
+      "object_prompt": "A goat to the right of a cat",
+      "source_prompt": "A photo of a white horned goat standing next to a calico cat sitting on a stone wall by the sea, under a cloudy sky."
+    },
+    {
+      "idx": 80,
+      "img_name": "goat_and_cat.jpg",
+      "target_text": "A goat jumping over a cat.",
+      "object_prompt": "A goat jumping over a cat",
+      "source_prompt": "A photo of a white horned goat standing next to a calico cat sitting on a stone wall by the sea, under a cloudy sky."
+    },
+    {
+      "idx": 81,
+      "img_name": "goat_and_cat.jpg",
+      "target_text": "A goat hits a cat.",
+      "object_prompt": "A goat hits a cat",
+      "source_prompt": "A photo of a white horned goat standing next to a calico cat sitting on a stone wall by the sea, under a cloudy sky."
+    },
+    {
+      "idx": 82,
+      "img_name": "goat_and_cat.jpg",
+      "target_text": "A goat and a cat hugging.",
+      "object_prompt": "A goat and a cat",
+      "source_prompt": "A photo of a white horned goat standing next to a calico cat sitting on a stone wall by the sea, under a cloudy sky."
+    },
+    {
+      "idx": 84,
+      "img_name": "bear3.jpeg",
+      "target_text": "A standing bear.",
+      "object_prompt": "A standing bear",
+      "source_prompt": "A photo of a black bear walking on all fours in a grassy clearing near a forest, facing left."
+    },
+    {
+      "idx": 87,
+      "img_name": "elephant.jpeg",
+      "target_text": "A standing elephant.",
+      "object_prompt": "A standing elephant",
+      "source_prompt": "A photo of an African elephant standing facing the camera in a dry savanna, with its large ears spread, white tusks, and trunk hanging down."
+    },
+    {
+      "idx": 91,
+      "img_name": "teddy_1.jpeg",
+      "target_text": "A teddy bear holding a cup.",
+      "object_prompt": "A teddy bear",
+      "source_prompt": "A photo of a light brown plush teddy bear sitting on a concrete ledge in front of a weathered wooden fence, facing forward."
+    },
+    {
+      "idx": 93,
+      "img_name": "drinking_horse.png",
+      "target_text": "A horse raising its head.",
+      "object_prompt": "A horse",
+      "source_prompt": "A photo of a brown horse lowering its head to drink from a pond, standing among colorful marsh grasses with a white bird in the background."
+    },
+    {
+      "idx": 94,
+      "img_name": "white_horse2.png",
+      "target_text": "A standing horse.",
+      "object_prompt": "A standing horse",
+      "source_prompt": "A photo of a white horse trotting in a dirt paddock with one front leg raised, its mane flowing, against a warm sunset background."
+    },
+    {
+      "idx": 99,
+      "img_name": "two_birds.jpg",
+      "target_text": "Two kissing parrots.",
+      "object_prompt": "Two kissing parrots.",
+      "source_prompt": "A photo of two rainbow lorikeets perched side by side on a rope, facing forward, with blue-purple heads, orange-red chests, and green wings."
+    }
+  ]
+}
