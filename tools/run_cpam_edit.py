@@ -233,6 +233,21 @@ def build_parser():
                         help='scale 3 source-dominant mode: max fraction of gate tokens allowed to change')
     parser.add_argument('--scale3_flip_max_prob', type=float, default=0.25,
                         help='scale 3 source-dominant mode: flip source bit only if target p <= this')
+    # scale3_mix (docs/EDIT1_SCALE3_MIX.md): free scale 3 code + source statistics
+    parser.add_argument('--scale3_mix', type=str, default='hard', choices=['hard', 'stats', 'feat', 'both'],
+                        help="'stats' option 1 (bit fractions at scale 3), 'feat' option 2 (hidden-state AdaIN at "
+                             "scale3_feat_scales), 'both'; 'hard' = off")
+    parser.add_argument('--scale3_obj_mode', type=str, default='area', choices=['area', 'otsu'],
+                        help='target object O3 at 4x4 from CA: top-|M_0| tokens (area) or Otsu')
+    parser.add_argument('--scale3_stats_alpha', type=float, default=1.0,
+                        help='option 1: goal fraction = a * source + (1 - a) * free')
+    parser.add_argument('--scale3_feat_alpha', type=float, default=1.0, help='option 2: x <- x + a (A x + b - x)')
+    parser.add_argument('--scale3_feat_mode', type=str, default='adain', choices=['adain', 'mean'])
+    parser.add_argument('--scale3_feat_scales', type=str, default='4',
+                        help='option 2: inclusive 1-based scale bands (must be after scale 3), e.g. 4 or 4-5')
+    parser.add_argument('--scale3_feat_layers', type=str, default='3-15',
+                        help='option 2: inclusive block bands 0..31; empty = all blocks')
+    parser.add_argument('--scale3_feat_rows', type=str, default='eu', choices=['eu', 'e'])
     # AREdit-style adaptive mask (edit1 experiment)
     parser.add_argument('--aredit_mask', type=int, default=0, choices=[0, 1],
                         help='ARedit cue: p_src(source_bit)-p_tgt(source_bit) > tau drives the mask in the AREdit window')
@@ -292,6 +307,8 @@ def finish_args(args):
     args.refine_beta = _floats(args.refine_beta)
     args.retain_layer_bands_t = parse_bands(args.retain_layer_bands, one_based=False)
     args.retain_scale_bands_t = parse_bands(args.retain_scale_bands, one_based=True)
+    args.scale3_feat_scales_t = parse_bands(args.scale3_feat_scales, one_based=True) or [(3, 3)]
+    args.scale3_feat_layers_t = parse_bands(args.scale3_feat_layers, one_based=False)
     args.refine_ca_pairs = None
     if args.refine_ca_select:
         with open(args.refine_ca_select) as f:
@@ -325,6 +342,10 @@ def edit_config(args, depth: int, refine: bool, retain: bool, src_bias) -> EditC
         scale3_keep_source=bool(args.scale3_keep_source),
         scale3_change_budget=args.scale3_change_budget,
         scale3_flip_max_prob=args.scale3_flip_max_prob,
+        scale3_mix=args.scale3_mix, scale3_obj_mode=args.scale3_obj_mode,
+        scale3_stats_alpha=args.scale3_stats_alpha, scale3_feat_alpha=args.scale3_feat_alpha,
+        scale3_feat_mode=args.scale3_feat_mode, scale3_feat_scales=args.scale3_feat_scales_t,
+        scale3_feat_layers=args.scale3_feat_layers_t, scale3_feat_rows=args.scale3_feat_rows,
         aredit_mask=bool(args.aredit_mask) and refine,
         aredit_start_scale=args.aredit_start_scale,
         aredit_end_scale=args.aredit_end_scale,
@@ -538,6 +559,8 @@ def main():
                     save_png(prefix + '_mask_pred.png', mask_png(out['mask']))
                     if out.get('obj') is not None:                       # target (new-object) map, last refined scale
                         save_png(prefix + '_mask_obj.png', mask_png(out['obj']))
+                    if out.get('scale3_obj') is not None:                # scale3_mix: target object O3 at 4x4
+                        save_png(prefix + '_scale3_obj.png', mask_png(out['scale3_obj']))
                     if not osp.exists(osp.join(rec_dir, 'recon.png')):
                         save_png(osp.join(rec_dir, 'recon.png'), out['recon'])
                     save_png(prefix + '_grid.png', hstack([
@@ -569,6 +592,7 @@ def main():
                             refine_thresh=out['refine']['thresh'], src_bias=src_bias,
                             retain_layer_bands=args.retain_layer_bands,
                             retain_scale_bands=args.retain_scale_bands,
+                            scale3=out.get('scale3'),
                             edited=prefix + '_edited.png', mask_pred=prefix + '_mask_pred.png',
                         )) + '\n')
                     print(f'  saved {prefix}_edited.png  (mask area {area0:.3f} -> {area:.3f}; '

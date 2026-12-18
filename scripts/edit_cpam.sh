@@ -39,6 +39,8 @@
 #   AREDIT_INIT_COVERAGE=0.35    at the first AREdit apply, select at least this fraction of the growth bound
 #   AREDIT_REASSEMBLY=1          optional literal AREdit bit reassembly (keep source bit when drop <= tau)
 #   AREDIT_RULE=src|uncond|cfg   drop compared: p_S-p_E (raw) | p_U-p_E (same prefix) | p_S-p_cfg (docs/EDIT1_TWEAKS.md)
+#   SCALE3_MIX=stats|feat|both   free scale 3 + source statistics (docs/EDIT1_SCALE3_MIX.md; needs SCALE3_KEEP_SOURCE=0):
+#                                stats = bit-fraction matching at scale 3, feat = hidden-state AdaIN at SCALE3_FEAT_SCALES
 #   RETAIN_SRC_POS=same|bbox     soft retain: source keys at their own / box-mapped positions bbox(M_0)->bbox(T)
 #   RETAIN_SRC_EXCLUDE=0.1       soft retain: hide source keys within 0.1 (fraction of image side) of the query
 #   RETAIN_ROWS=eu|e             soft retain on rows E and U / on row E only (CFG amplifies identity)
@@ -165,6 +167,14 @@ python3 "${SCRIPT:-tools/run_cpam_edit.py}" \
     --scale3_keep_source "${SCALE3_KEEP_SOURCE:-0}" \
     --scale3_change_budget "${SCALE3_CHANGE_BUDGET:-0.25}" \
     --scale3_flip_max_prob "${SCALE3_FLIP_MAX_PROB:-0.25}" \
+    --scale3_mix "${SCALE3_MIX:-hard}" \
+    --scale3_obj_mode "${SCALE3_OBJ_MODE:-area}" \
+    --scale3_stats_alpha "${SCALE3_STATS_ALPHA:-1}" \
+    --scale3_feat_alpha "${SCALE3_FEAT_ALPHA:-1}" \
+    --scale3_feat_mode "${SCALE3_FEAT_MODE:-adain}" \
+    --scale3_feat_scales "${SCALE3_FEAT_SCALES:-4}" \
+    --scale3_feat_layers "${SCALE3_FEAT_LAYERS-3-15}" \
+    --scale3_feat_rows "${SCALE3_FEAT_ROWS:-eu}" \
     --aredit_mask "${AREDIT_MASK:-0}" \
     --aredit_start_scale "${AREDIT_START_SCALE:-3}" \
     --aredit_end_scale "${AREDIT_END_SCALE:-5}" \

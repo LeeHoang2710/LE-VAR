@@ -112,6 +112,22 @@ class EditConfig:
     scale3_keep_source: bool = False
     scale3_change_budget: float = 0.25  # max fraction of gate tokens allowed to change at scale 3
     scale3_flip_max_prob: float = 0.25  # flip a source bit only if target assigns it <= this probability
+    # Scale 3 free code + source statistics (docs/EDIT1_SCALE3_MIX.md). Needs scale3_keep_source=False and the loose
+    # free scale 3. The target object at 4x4 (O3) is located from row E's cross-attention at scale 3.
+    #   'hard'  off (default)
+    #   'stats' option 1: per bit channel, flip the least confident bits inside O3 until the fraction of 1-bits
+    #           matches the source object's (M_0 at 4x4): histogram matching, the discrete form of AdaIN
+    #   'feat'  option 2: at scale3_feat_scales, map row E/U hidden states on the object tokens with the per-channel
+    #           affine that takes row U's statistics there to row S's on M_0 (both null prompt: content only)
+    #   'both'  stats, then feat
+    scale3_mix: str = 'hard'
+    scale3_obj_mode: str = 'area'       # O3: 'area' = top-|M_0 at 4x4| CA tokens in the loose canvas; 'otsu'
+    scale3_stats_alpha: float = 1.0     # stats: goal fraction = a * source + (1 - a) * free
+    scale3_feat_alpha: float = 1.0      # feat: x <- x + a * (A x + b - x)
+    scale3_feat_mode: str = 'adain'     # feat: 'adain' (mean and std) | 'mean' (mean shift only)
+    scale3_feat_scales: Sequence[Tuple[int, int]] = ((3, 3),)   # zero-based inclusive; (3, 3) = scale 4 (6x6)
+    scale3_feat_layers: Optional[Sequence[Tuple[int, int]]] = ((3, 15),)   # blocks, inclusive; None = all
+    scale3_feat_rows: str = 'eu'        # feat: rows mapped, 'eu' (keeps E - U up to the per-channel scale) or 'e'
     # Scale 4 (6x6, zero-based s3) samples the pose freely, then uses the same AREdit reassembly rule
     # as scales 5-6: keep source bits inside target mask T where drop <= aredit_bit_thresh.
 
@@ -186,7 +202,8 @@ class EditConfig:
     @property
     def needs_source_row(self) -> bool:
         # vacate reads the source background K/V; AREdit reads the source stream's bit probabilities
-        return self.route or self.retain_object or self.vacate_bg_kv or self.aredit_mask
+        return (self.route or self.retain_object or self.vacate_bg_kv or self.aredit_mask
+                or self.scale3_mix in ('feat', 'both'))
 
     @property
     def observe_start(self) -> int:
@@ -437,6 +454,10 @@ class EditContext:
                 self.ca_select.setdefault(int(b), []).append(int(h))
         # optional probe (tools/ca_probe.py): callable(si, layer_idx, attn [H, L, N]) with attribute max_scale
         self.ca_probe = None
+        # scale3_mix: collect the CA map at the scale 3 step even outside the refinement window
+        self.force_ca = False
+        # scale3_mix feat: this scale's dict(obj=row E/U token idx, src=row S token idx, ...) or None
+        self.feat = None
 
     def prompt_mask_active(self) -> bool:
         return self.cfg.prompt_mask and self.si >= self.cfg.prompt_mask_start
@@ -471,7 +492,7 @@ class EditContext:
 
     def collect_ca(self, layer_idx: int) -> bool:
         c = self.cfg
-        if not self.refine_scale():
+        if not (self.refine_scale() or self.force_ca):
             return False
         if self.ca_select is not None:
             return layer_idx in self.ca_select
@@ -482,6 +503,10 @@ class EditContext:
             return False
         scales = getattr(self.ca_probe, 'scales', None)
         return scales is None or self.si in scales
+
+    def feat_layer(self, layer_idx: int) -> bool:
+        bands = self.cfg.scale3_feat_layers
+        return self.feat is not None and (not bands or any(lo <= layer_idx <= hi for lo, hi in bands))
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -702,6 +727,91 @@ def edited_block(blk, x: torch.Tensor, ctx: EditContext, layer_idx: int) -> torc
     # AdaLN -> FFN
     x_ffn = _modulate(blk.ln_wo_grad(x.float()), scale2_e, shift2_e, scale2_r, shift2_r)
     x = x + blk.drop_path(_rowmul(blk.ffn(x_ffn).float(), gamma2_e, gamma2_r))
+    if ctx.feat_layer(layer_idx):                                           # scale3_mix feat: source statistics
+        x = apply_feat_adain(x, ctx.feat, ctx.cfg)
+    return x
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# scale3_mix: free scale 3 code + source statistics (docs/EDIT1_SCALE3_MIX.md)
+# ---------------------------------------------------------------------------------------------------------------------
+_FEAT_MAX_RATIO = 4.0      # clamp of the per-channel std ratio (few tokens: a near-constant channel must not explode)
+
+
+def scale3_object_tokens(ca: torch.Tensor, gate: torch.Tensor, n_src: int, mode: str = 'area') -> torch.Tensor:
+    """Target object tokens O3 at scale 3 from row E's CA map. ca: [L]; gate: [L] bool (loose canvas).
+    'area': the n_src highest-CA gate tokens (n_src = source object tokens at this grid); 'otsu': Otsu threshold on
+    the min-max normalised CA inside the gate (falls back to 'area' if empty). Returns [L] bool."""
+    out = torch.zeros_like(gate)
+    g = gate.nonzero(as_tuple=True)[0]
+    if g.numel() == 0:
+        return out
+    vals = ca[g].float()
+    if mode == 'otsu':
+        v = (vals - vals.min()) / (vals.max() - vals.min()).clamp_min(1e-8)
+        sel = g[v > _otsu(v)]
+        if sel.numel():
+            out[sel] = True
+            return out
+    k = max(1, min(int(n_src), g.numel()))
+    out[g[vals.topk(k).indices]] = True
+    return out
+
+
+def match_bit_fractions(bits: torch.Tensor, obj: torch.Tensor, target_frac: torch.Tensor, conf: torch.Tensor,
+                        alpha: float = 1.0) -> Tuple[torch.Tensor, int]:
+    """Option 1: per bit channel, flip the least confident bits of the obj tokens so that the fraction of 1-bits
+    there becomes alpha * target_frac + (1 - alpha) * (current fraction), rounded to whole tokens.
+    bits: [L, d] {0,1} long; obj: [L] bool; target_frac: [d]; conf: [L, d] probability of the current bit.
+    Returns (new bits [L, d], number of flipped bits)."""
+    out = bits.clone()
+    idx = obj.nonzero(as_tuple=True)[0]
+    n = idx.numel()
+    if n == 0:
+        return out, 0
+    sub, csub = out[idx], conf[idx].float()                                   # [n, d]
+    ones = sub.sum(0).float()
+    goal = (alpha * target_frac.float().to(ones.device) * n + (1 - alpha) * ones).round().clamp(0, n)
+    diff = (goal - ones).long()
+    flips = 0
+    for c in diff.nonzero(as_tuple=True)[0].tolist():
+        d_c = int(diff[c])
+        cand = (sub[:, c] == (0 if d_c > 0 else 1)).nonzero(as_tuple=True)[0]  # bits that move towards the goal
+        sel = cand[csub[cand, c].argsort()[:abs(d_c)]]                        # least confident first
+        sub[sel, c] = 1 - sub[sel, c]
+        flips += sel.numel()
+    out[idx] = sub
+    return out, flips
+
+
+def source_stat_affine(x_ref: torch.Tensor, x_src: torch.Tensor, mode: str = 'adain',
+                       max_ratio: float = _FEAT_MAX_RATIO) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Per-channel (A, b) with A x + b mapping x_ref's token statistics [n, C] to x_src's [m, C].
+    'adain': mean and std (ratio clamped to [1/max_ratio, max_ratio]); 'mean': A = 1, mean shift only."""
+    mu_r, mu_s = x_ref.mean(0), x_src.mean(0)
+    if mode == 'mean':
+        a = torch.ones_like(mu_r)
+    else:
+        sd_r, sd_s = x_ref.std(0, unbiased=False), x_src.std(0, unbiased=False)
+        a = ((sd_s + 1e-6) / (sd_r + 1e-6)).clamp(1 / max_ratio, max_ratio)
+    return a, mu_s - a * mu_r
+
+
+def apply_feat_adain(x: torch.Tensor, feat: dict, cfg: EditConfig) -> torch.Tensor:
+    """Option 2 on one block output x [R, L, C]. The statistics compare rows U (edited prefix) and S (source prefix),
+    which share the null prompt, so (A, b) is a content correction only. The same (A, b) is applied to rows E and U on
+    the object tokens: E - U becomes A (E - U), so the prompt's direction survives CFG. Row S is never changed."""
+    obj, src = feat['obj'], feat['src']
+    a, b = source_stat_affine(x[ROW_U, obj].float(), x[ROW_S, src].float(), cfg.scale3_feat_mode)
+    x = x.clone()
+    rows = (ROW_E,) if cfg.scale3_feat_rows == 'e' else (ROW_E, ROW_U)
+    for r in rows:
+        xr = x[r, obj].float()
+        delta = cfg.scale3_feat_alpha * (xr * a + b - xr)
+        x[r, obj] = (xr + delta).to(x.dtype)
+        if r == ROW_E:
+            feat['calls'] = feat.get('calls', 0) + 1
+            feat['shift'] = feat.get('shift', 0.0) + float(delta.norm(dim=-1).mean() / xr.norm(dim=-1).mean().clamp_min(1e-8))
     return x
 
 
@@ -837,6 +947,22 @@ def cpam_edit(
         raise ValueError('retain_src_exclude needs retain_mode=soft')
     if cfg.retain_rows not in ('eu', 'e'):
         raise ValueError("retain_rows must be 'eu' or 'e'")
+    if cfg.scale3_mix not in ('hard', 'stats', 'feat', 'both'):
+        raise ValueError("scale3_mix must be 'hard', 'stats', 'feat' or 'both'")
+    s3_si = cfg.keep_scales - 1                                   # zero-based scale 3 step (the loose free scale)
+    if cfg.scale3_mix != 'hard':
+        if cfg.scale3_keep_source:
+            raise ValueError('scale3_mix starts from the free scale 3 code: needs scale3_keep_source=False')
+        if not (cfg.refine and cfg.loose_free_last_keep and cfg.loose_region != 'none' and cfg.keep_scales >= 1):
+            raise ValueError('scale3_mix needs refine, loose_free_last_keep, loose_region != none, keep_scales >= 1')
+        if cfg.scale3_obj_mode not in ('area', 'otsu'):
+            raise ValueError("scale3_obj_mode must be 'area' or 'otsu'")
+        if cfg.scale3_mix in ('feat', 'both'):
+            if cfg.scale3_feat_mode not in ('adain', 'mean') or cfg.scale3_feat_rows not in ('eu', 'e'):
+                raise ValueError("scale3_feat_mode must be 'adain'|'mean', scale3_feat_rows 'eu'|'e'")
+            if not cfg.scale3_feat_scales or min(lo for lo, _ in cfg.scale3_feat_scales) <= s3_si:
+                raise ValueError('scale3_feat_scales must come after the scale 3 step (at scale 3 itself every row '
+                                 'reads the same copied prefix, so there is nothing to transfer)')
     up_mode = vae.quantizer.z_interplote_up
     if model.apply_spatial_patchify:
         vae_scale_schedule = [(pt, 2 * ph, 2 * pw) for pt, ph, pw in scale_schedule]
@@ -901,6 +1027,14 @@ def cpam_edit(
         loose = True
     log_refine = dict(scales=[], C=[], D=[], E=[], R=[], M=[], thresh=[])
     log_blend = []
+    # scale3_mix state: O3 on the pixel grid (set at the scale 3 step) and a small log for results.jsonl
+    obj3_px = None
+    log_s3 = dict(mix=cfg.scale3_mix, feat=[]) if cfg.scale3_mix != 'hard' else None
+
+    def _src_obj_tokens(h: int, w: int) -> torch.Tensor:
+        k = MaskPyramid.frac(masks.base0, h, w).flatten()
+        t = k > cfg.k_obj_thresh
+        return t if t.any() else k > 0
 
     rng = None
     if cfg.seed is not None:
@@ -923,6 +1057,18 @@ def cpam_edit(
             ctx.si = si
             ctx.ca_map_sum, ctx.ca_map_cnt = None, 0
             masks.prepare(si)
+            s3_step = (cfg.loose_free_last_keep and si == s3_si and cfg.loose_region != 'none'
+                       and masks.region is not None)
+            ctx.force_ca = s3_step and cfg.scale3_mix != 'hard'
+            # option 2: object tokens of this scale (O3 upsampled, or T once it exists) vs source object tokens
+            ctx.feat = None
+            if (obj3_px is not None and cfg.scale3_mix in ('feat', 'both')
+                    and any(lo <= si <= hi for lo, hi in cfg.scale3_feat_scales)):
+                _, h, w_ = pn
+                o = MaskPyramid.frac(obj3_px if masks.obj is None else masks.obj, h, w_).flatten() > 0.5
+                s = _src_obj_tokens(h, w_)
+                if o.any() and s.any():
+                    ctx.feat = dict(obj=o.nonzero(as_tuple=True)[0], src=s.nonzero(as_tuple=True)[0])
 
             layer_idx = 0
             for chunk_idx, chunk in enumerate(chunks):
@@ -1042,6 +1188,24 @@ def cpam_edit(
                 fgw = masks.q_fg_bool.view(L, 1, 1).float()
                 logits = (logits.view(L, -1, 2) + lam * fgw * F.one_hot(b_tok, 2).float()).view(1, L, -1)
 
+            # ---- scale3_mix: locate the target object O3 at the scale 3 step from this scale's CA map
+            obj3_tok = src3_tok = p_samp = None
+            if s3_step and cfg.scale3_mix != 'hard':
+                _, h, w_ = pn
+                gate3 = MaskPyramid.frac(masks.region, h, w_).flatten() > cfg.q_fg_thresh
+                src3_tok = _src_obj_tokens(h, w_)
+                if ctx.ca_map_cnt > 0:
+                    ca3 = (ctx.ca_map_sum / ctx.ca_map_cnt).float()
+                    obj3_tok = scale3_object_tokens(ca3, gate3, int(src3_tok.sum()), cfg.scale3_obj_mode)
+                else:                                          # no CA block observed: fall back to M_0 in the canvas
+                    obj3_tok = src3_tok & gate3
+                obj3_px = F.interpolate(obj3_tok.view(1, 1, h, w_).float(), size=masks.base0.shape,
+                                        mode='nearest')[0, 0]
+                log_s3.update(n_obj3=int(obj3_tok.sum()), n_src3=int(src3_tok.sum()),
+                              obj3=obj3_tok.view(h, w_).int().tolist())
+                if cfg.scale3_mix in ('stats', 'both'):        # sampler edits logits in place: probabilities first
+                    p_samp = logits.reshape(L, -1, 2).float().softmax(-1)
+
             # ---- sample bits once
             idx = sample_with_top_k_top_p_also_inplace_modifying_logits_(
                 logits.reshape(1, -1, 2), rng=rng, top_k=cfg.top_k, top_p=cfg.top_p, num_samples=1)[:, :, 0]
@@ -1080,6 +1244,18 @@ def cpam_edit(
                     # scales 4-6 standard AREdit reassembly: keep source bit if drop <= tau, gated to T
                     keep_source = (~aredit_bit_mask) & gate_tok.unsqueeze(-1)
                 idx = torch.where(keep_source.view(1, pn[1], pn[2], -1), src_tok, idx)
+            if p_samp is not None:
+                # option 1: match the source object's per-channel bit fractions inside O3 (least confident flips)
+                flat = idx.reshape(L, -1).long()
+                sb = (b_tok if b_tok is not None else _src_token_bits(model, bits_src)).to(flat.device)
+                frac_src = sb[src3_tok].float().mean(0)
+                conf = p_samp.gather(-1, flat.unsqueeze(-1)).squeeze(-1)
+                frac_before = flat[obj3_tok].float().mean(0)
+                new, n_flip = match_bit_fractions(flat, obj3_tok, frac_src, conf, cfg.scale3_stats_alpha)
+                idx = new.view(idx.shape).to(idx.dtype)
+                log_s3.update(flips=n_flip, n_bits_obj=int(obj3_tok.sum()) * flat.shape[1],
+                              frac_gap_before=float((frac_before - frac_src).abs().mean()),
+                              frac_gap_after=float((new[obj3_tok].float().mean(0) - frac_src).abs().mean()))
             if model.apply_spatial_patchify:
                 idx = F.pixel_shuffle(idx.permute(0, 3, 1, 2), 2).permute(0, 2, 3, 1)  # [1, 2h, 2w, d]
             bits_edit = idx.unsqueeze(1)                                                # [1, 1, h', w', d]
@@ -1120,6 +1296,11 @@ def cpam_edit(
                 up_e = m_i * up_e + (1 - m_i) * up_s
             summed_e = up_e if summed_e is None else summed_e + up_e
             summed_s = up_s if summed_s is None else summed_s + up_s
+            if ctx.feat is not None:
+                f = ctx.feat
+                log_s3['feat'].append(dict(scale=si, n_obj=int(f['obj'].numel()), n_src=int(f['src'].numel()),
+                                           calls=f.get('calls', 0),
+                                           rel_shift=f.get('shift', 0.0) / max(f.get('calls', 0), 1)))
             if si != n - 1:
                 last_stage = _next_stage(model, summed_e, summed_s, vae_scale_schedule[si + 1], up_mode, n_rows)
     finally:
@@ -1134,7 +1315,8 @@ def cpam_edit(
     return dict(edited=_decode(summed_e), recon=_decode(summed_s),
                 mask=_to_np(masks.base), mask0=_to_np(masks.base0),
                 obj=None if masks.obj is None else _to_np(masks.obj),        # new-object (target) map, refine only
-                blend=log_blend, refine=log_refine)
+                blend=log_blend, refine=log_refine,
+                scale3=log_s3, scale3_obj=None if obj3_px is None else _to_np(obj3_px))
 
 
 _HEAD_STOP = {'with', 'in', 'on', 'of', 'to', 'next', 'over', 'from', 'for', 'at', 'behind', 'facing', 'and', 'under',
