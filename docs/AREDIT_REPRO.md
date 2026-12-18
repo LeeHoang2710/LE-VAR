@@ -115,6 +115,19 @@ pose change. Notes on paper faithful details: the paper reports gamma=3, tau=0.2
 CFG/temperature/sampling; this runner uses Infinity defaults (`CFG=4`, `tau=0.5`, top-k 900,
 top-p 0.97); pass `CFG=1` for pure target-prompt sampling without CFG.
 
+Retain-object-false cases: `docs/source_prompts_imba_retain_false.json` labels all 29 unique source
+images for the 62 `retain_object=false` records (55 foreground, 6 background, 1 object). Run all 62:
+
+```bash
+SOURCE_PROMPT_FILE=docs/source_prompts_imba_retain_false.json \
+RETAIN_FILTER=false OBJECT_FILTER= SAMPLE_MIX= LIMIT=-1 \
+GAMMA=3 AREDIT_TAU=0.2 ATTENTION_CONTROL=0 \
+OUT_DIR=outputs/aredit_repro_retainfalse_all62 \
+bash scripts/aredit_repro.sh
+```
+
+Foreground-only 55 cases: add `OBJECT_FILTER=foreground`.
+
 ## Code
 
 - `infinity/models/aredit_editor.py` — AREdit cache pass, edit pass, drop mask, re-assembly,

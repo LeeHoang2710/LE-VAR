@@ -1,0 +1,594 @@
+{
+  "description": "Short source-image prompts (same simple style as target_text) for all 62 retain_object=false IMBA records",
+  "by_image": {
+    "apples.jpeg": "A photo of a basket of apples.",
+    "banana_1.jpeg": "A photo of a banana on a table.",
+    "bear3.jpeg": "A photo of a bear walking on all fours.",
+    "bird.jpeg": "A photo of a bird perched on a branch.",
+    "cake_1.jpeg": "A photo of a chocolate cake.",
+    "cat.jpeg": "A photo of a sitting cat.",
+    "cat_3.jpeg": "A photo of a sitting cat.",
+    "chair_1.jpeg": "A photo of a chair.",
+    "chibi.jpeg": "A photo of a sitting cat.",
+    "couple_beach.jpeg": "A photo of a couple on a beach at sunset.",
+    "dog_with_shirt.jpg": "A photo of a dog wearing a shirt.",
+    "door.jpeg": "A photo of a closed door with number 13.",
+    "egg_tree.jpeg": "A photo of an egg in a nest.",
+    "elephant.jpeg": "A photo of an elephant standing on all fours.",
+    "empty_street.jpeg": "A photo of an empty street.",
+    "messi_ball.png": "A photo of a soccer player kicking a soccer ball.",
+    "milk_cookie.jpeg": "A photo of a cookie next to a glass of milk.",
+    "open_book.jpeg": "A photo of an open book.",
+    "pizza1.png": "A photo of a whole pizza.",
+    "prague.png": "A photo of an empty cobblestone street.",
+    "red_car.jpeg": "A photo of a red convertible car on a street.",
+    "road1.png": "A photo of an empty road.",
+    "tennis_ball.jpeg": "A photo of a tennis ball on a tennis court.",
+    "tree_1.jpeg": "A photo of a green tree in a field.",
+    "two_dogs_with_checkered_shirts1.jpg": "Two dogs sitting next to each other.",
+    "vase_01.jpeg": "A photo of a vase of colorful flowers.",
+    "white_horse1.png": "A photo of a white horse running in the snow.",
+    "white_horse2.png": "A photo of a walking horse.",
+    "zebra.jpeg": "A photo of a standing zebra."
+  },
+  "records": [
+    {
+      "idx": 5,
+      "img_name": "tennis_ball.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A photo of a tomato in a blue tennis court.",
+      "object_prompt": "a tomato",
+      "source_prompt": "A photo of a tennis ball on a tennis court."
+    },
+    {
+      "idx": 6,
+      "img_name": "zebra.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A photo of a horse.",
+      "object_prompt": "a horse",
+      "source_prompt": "A photo of a standing zebra."
+    },
+    {
+      "idx": 7,
+      "img_name": "red_car.jpeg",
+      "object": "background",
+      "alter_mask": null,
+      "target_text": "A photo of a car in Manhattan.",
+      "object_prompt": "Manhattan",
+      "source_prompt": "A photo of a red convertible car on a street."
+    },
+    {
+      "idx": 13,
+      "img_name": "cat.jpeg",
+      "object": "foreground",
+      "alter_mask": "cat_hat",
+      "target_text": "A photo of a cat wearing a hat.",
+      "object_prompt": "a hat",
+      "source_prompt": "A photo of a sitting cat."
+    },
+    {
+      "idx": 14,
+      "img_name": "cat.jpeg",
+      "object": "background",
+      "alter_mask": null,
+      "target_text": "A photo of a cat in a grass field.",
+      "object_prompt": "a grass field",
+      "source_prompt": "A photo of a sitting cat."
+    },
+    {
+      "idx": 15,
+      "img_name": "cat_3.jpeg",
+      "object": "foreground",
+      "alter_mask": "cat_3_hat_2",
+      "target_text": "A photo of a cat wearing a hat.",
+      "object_prompt": "a hat",
+      "source_prompt": "A photo of a sitting cat."
+    },
+    {
+      "idx": 16,
+      "img_name": "cat_3.jpeg",
+      "object": "foreground",
+      "alter_mask": "cat_3_apron",
+      "target_text": "A photo of a cat wearing an apron.",
+      "object_prompt": "an apron",
+      "source_prompt": "A photo of a sitting cat."
+    },
+    {
+      "idx": 18,
+      "img_name": "dog_with_shirt.jpg",
+      "object": "foreground",
+      "alter_mask": "dog_with_shirt_smoke",
+      "target_text": "A dog smoking a cigar.",
+      "object_prompt": "a cigar",
+      "source_prompt": "A photo of a dog wearing a shirt."
+    },
+    {
+      "idx": 21,
+      "img_name": "vase_01.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A photo of a vase of red roses.",
+      "object_prompt": "red roses",
+      "source_prompt": "A photo of a vase of colorful flowers."
+    },
+    {
+      "idx": 22,
+      "img_name": "vase_01.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A photo of a vase of colorful tulips.",
+      "object_prompt": "tulips",
+      "source_prompt": "A photo of a vase of colorful flowers."
+    },
+    {
+      "idx": 23,
+      "img_name": "vase_01.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A photo of a vase of daisies.",
+      "object_prompt": "daisies",
+      "source_prompt": "A photo of a vase of colorful flowers."
+    },
+    {
+      "idx": 24,
+      "img_name": "door.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A photo of an open door.",
+      "object_prompt": "an open door",
+      "source_prompt": "A photo of a closed door with number 13."
+    },
+    {
+      "idx": 25,
+      "img_name": "door.jpeg",
+      "object": "foreground",
+      "alter_mask": "door_17",
+      "target_text": "A photo of a door for room number 17.",
+      "object_prompt": "a door",
+      "source_prompt": "A photo of a closed door with number 13."
+    },
+    {
+      "idx": 26,
+      "img_name": "couple_beach.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A photo of a couple holding their hands on a beach.",
+      "object_prompt": "a couple",
+      "source_prompt": "A photo of a couple on a beach at sunset."
+    },
+    {
+      "idx": 27,
+      "img_name": "open_book.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A photo of a closed book.",
+      "object_prompt": "a closed book",
+      "source_prompt": "A photo of an open book."
+    },
+    {
+      "idx": 28,
+      "img_name": "empty_street.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A busy congested street.",
+      "object_prompt": "A busy congested street",
+      "source_prompt": "A photo of an empty street."
+    },
+    {
+      "idx": 32,
+      "img_name": "bear3.jpeg",
+      "object": "background",
+      "alter_mask": null,
+      "target_text": "A black bear is walking in the grass next to red flowers.",
+      "object_prompt": "the grass next to red flowers",
+      "source_prompt": "A photo of a bear walking on all fours."
+    },
+    {
+      "idx": 33,
+      "img_name": "milk_cookie.jpeg",
+      "object": "foreground",
+      "alter_mask": "milk_cookie_juice",
+      "target_text": "A cookie next to a glass of juice.",
+      "object_prompt": "a glass of juice",
+      "source_prompt": "A photo of a cookie next to a glass of milk."
+    },
+    {
+      "idx": 34,
+      "img_name": "chibi.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "Image of a cat wearing a floral shirt.",
+      "object_prompt": "a floral shirt",
+      "source_prompt": "A photo of a sitting cat."
+    },
+    {
+      "idx": 38,
+      "img_name": "apples.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A basket of oranges.",
+      "object_prompt": "oranges",
+      "source_prompt": "A photo of a basket of apples."
+    },
+    {
+      "idx": 39,
+      "img_name": "apples.jpeg",
+      "object": "foreground",
+      "alter_mask": "bowl",
+      "target_text": "A bowl of apples.",
+      "object_prompt": "A bowl",
+      "source_prompt": "A photo of a basket of apples."
+    },
+    {
+      "idx": 45,
+      "img_name": "chair_1.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A knocked down chair.",
+      "object_prompt": "A knocked down chair",
+      "source_prompt": "A photo of a chair."
+    },
+    {
+      "idx": 46,
+      "img_name": "chair_1.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A photo of a chair sawed in half.",
+      "object_prompt": "a chair sawed in half",
+      "source_prompt": "A photo of a chair."
+    },
+    {
+      "idx": 48,
+      "img_name": "banana_1.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A photo of a sliced banana.",
+      "object_prompt": "a sliced banana",
+      "source_prompt": "A photo of a banana on a table."
+    },
+    {
+      "idx": 49,
+      "img_name": "banana_1.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A photo of a rotten banana.",
+      "object_prompt": "a rotten banana",
+      "source_prompt": "A photo of a banana on a table."
+    },
+    {
+      "idx": 50,
+      "img_name": "banana_1.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A photo of a peeled banana.",
+      "object_prompt": "a peeled banana",
+      "source_prompt": "A photo of a banana on a table."
+    },
+    {
+      "idx": 51,
+      "img_name": "cake_1.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A photo of a birthday cake.",
+      "object_prompt": "a birthday cake",
+      "source_prompt": "A photo of a chocolate cake."
+    },
+    {
+      "idx": 52,
+      "img_name": "tree_1.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A photo of a dead tree.",
+      "object_prompt": "a dead tree",
+      "source_prompt": "A photo of a green tree in a field."
+    },
+    {
+      "idx": 53,
+      "img_name": "tree_1.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A photo of a fruitful tree.",
+      "object_prompt": "a fruitful tree",
+      "source_prompt": "A photo of a green tree in a field."
+    },
+    {
+      "idx": 54,
+      "img_name": "tree_1.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A photo of a tree. Taken in autumn.",
+      "object_prompt": "tree",
+      "source_prompt": "A photo of a green tree in a field."
+    },
+    {
+      "idx": 55,
+      "img_name": "tree_1.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A photo of a willow tree.",
+      "object_prompt": "a willow tree",
+      "source_prompt": "A photo of a green tree in a field."
+    },
+    {
+      "idx": 60,
+      "img_name": "white_horse1.png",
+      "object": "background",
+      "alter_mask": null,
+      "target_text": "A white horse in a grass field.",
+      "object_prompt": "a grass field",
+      "source_prompt": "A photo of a white horse running in the snow."
+    },
+    {
+      "idx": 62,
+      "img_name": "prague.png",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A cyclist riding in a street.",
+      "object_prompt": "A cyclist riding",
+      "source_prompt": "A photo of an empty cobblestone street."
+    },
+    {
+      "idx": 63,
+      "img_name": "prague.png",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A photo of a coffee house in a street.",
+      "object_prompt": "a coffee house in a street",
+      "source_prompt": "A photo of an empty cobblestone street."
+    },
+    {
+      "idx": 64,
+      "img_name": "bird.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A bird eating a fish.",
+      "object_prompt": "a fish",
+      "source_prompt": "A photo of a bird perched on a branch."
+    },
+    {
+      "idx": 65,
+      "img_name": "door.jpeg",
+      "object": "foreground",
+      "alter_mask": "door_pet",
+      "target_text": "A door with a pet enterance.",
+      "object_prompt": "a pet enterance",
+      "source_prompt": "A photo of a closed door with number 13."
+    },
+    {
+      "idx": 66,
+      "img_name": "elephant.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A person riding on an elephant.",
+      "object_prompt": "A person",
+      "source_prompt": "A photo of an elephant standing on all fours."
+    },
+    {
+      "idx": 67,
+      "img_name": "prague.png",
+      "object": "background",
+      "alter_mask": null,
+      "target_text": "A parade on a street.",
+      "object_prompt": "A parade",
+      "source_prompt": "A photo of an empty cobblestone street."
+    },
+    {
+      "idx": 68,
+      "img_name": "road1.png",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "An image of a post apocalyptic road.",
+      "object_prompt": "a post apocalyptic road",
+      "source_prompt": "A photo of an empty road."
+    },
+    {
+      "idx": 69,
+      "img_name": "red_car.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A race car.",
+      "object_prompt": "A race car",
+      "source_prompt": "A photo of a red convertible car on a street."
+    },
+    {
+      "idx": 70,
+      "img_name": "white_horse1.png",
+      "object": "foreground",
+      "alter_mask": "white_horse1_princess",
+      "target_text": "A snow princess next to a unicorn.",
+      "object_prompt": "A snow princess",
+      "source_prompt": "A photo of a white horse running in the snow."
+    },
+    {
+      "idx": 71,
+      "img_name": "white_horse2.png",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A circus horse.",
+      "object_prompt": "A circus horse",
+      "source_prompt": "A photo of a walking horse."
+    },
+    {
+      "idx": 72,
+      "img_name": "white_horse2.png",
+      "object": "object",
+      "alter_mask": null,
+      "target_text": "A horse in a show jumping attire.",
+      "object_prompt": "a show jumping attire",
+      "source_prompt": "A photo of a walking horse."
+    },
+    {
+      "idx": 73,
+      "img_name": "egg_tree.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A cracked egg.",
+      "object_prompt": "A cracked egg",
+      "source_prompt": "A photo of an egg in a nest."
+    },
+    {
+      "idx": 74,
+      "img_name": "two_dogs_with_checkered_shirts1.jpg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "Two dogs growling at each other.",
+      "object_prompt": "Two dogs",
+      "source_prompt": "Two dogs sitting next to each other."
+    },
+    {
+      "idx": 75,
+      "img_name": "pizza1.png",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "Pizza with pepperoni.",
+      "object_prompt": "Pizza with pepperoni",
+      "source_prompt": "A photo of a whole pizza."
+    },
+    {
+      "idx": 76,
+      "img_name": "pizza1.png",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "Pizza with pineapple.",
+      "object_prompt": "Pizza with pineapple",
+      "source_prompt": "A photo of a whole pizza."
+    },
+    {
+      "idx": 83,
+      "img_name": "banana_1.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "Two bananas.",
+      "object_prompt": "Two bananas",
+      "source_prompt": "A photo of a banana on a table."
+    },
+    {
+      "idx": 85,
+      "img_name": "bear3.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A bear eating a fish.",
+      "object_prompt": "a fish",
+      "source_prompt": "A photo of a bear walking on all fours."
+    },
+    {
+      "idx": 86,
+      "img_name": "elephant.jpeg",
+      "object": "background",
+      "alter_mask": null,
+      "target_text": "An elephant in a circus.",
+      "object_prompt": "a circus",
+      "source_prompt": "A photo of an elephant standing on all fours."
+    },
+    {
+      "idx": 88,
+      "img_name": "road1.png",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A photo of a traffic jam.",
+      "object_prompt": "a traffic jam",
+      "source_prompt": "A photo of an empty road."
+    },
+    {
+      "idx": 89,
+      "img_name": "red_car.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A convertable car.",
+      "object_prompt": "A convertable car",
+      "source_prompt": "A photo of a red convertible car on a street."
+    },
+    {
+      "idx": 90,
+      "img_name": "red_car.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A car in the year 1940.",
+      "object_prompt": "A car",
+      "source_prompt": "A photo of a red convertible car on a street."
+    },
+    {
+      "idx": 92,
+      "img_name": "tree_1.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "An apple tree.",
+      "object_prompt": "An apple tree",
+      "source_prompt": "A photo of a green tree in a field."
+    },
+    {
+      "idx": 95,
+      "img_name": "white_horse2.png",
+      "object": "foreground",
+      "alter_mask": "white_horse2_girl_riding",
+      "target_text": "A girl riding a horse.",
+      "object_prompt": "A girl",
+      "source_prompt": "A photo of a walking horse."
+    },
+    {
+      "idx": 96,
+      "img_name": "white_horse2.png",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A photo of a zebra.",
+      "object_prompt": "a zebra",
+      "source_prompt": "A photo of a walking horse."
+    },
+    {
+      "idx": 97,
+      "img_name": "vase_01.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A vase of flowers filled with green water.",
+      "object_prompt": "green water",
+      "source_prompt": "A photo of a vase of colorful flowers."
+    },
+    {
+      "idx": 98,
+      "img_name": "vase_01.jpeg",
+      "object": "foreground",
+      "alter_mask": null,
+      "target_text": "A pot of flowers.",
+      "object_prompt": "A pot",
+      "source_prompt": "A photo of a vase of colorful flowers."
+    },
+    {
+      "idx": 100,
+      "img_name": "messi_ball.png",
+      "object": "foreground",
+      "alter_mask": "ball",
+      "target_text": "messi and a rugby",
+      "object_prompt": "a rugby",
+      "source_prompt": "A photo of a soccer player kicking a soccer ball."
+    },
+    {
+      "idx": 101,
+      "img_name": "messi_ball.png",
+      "object": "foreground",
+      "alter_mask": "ball",
+      "target_text": "messi and tennis ball",
+      "object_prompt": "tennis ball",
+      "source_prompt": "A photo of a soccer player kicking a soccer ball."
+    },
+    {
+      "idx": 102,
+      "img_name": "milk_cookie.jpeg",
+      "object": "foreground",
+      "alter_mask": "milk_cookie_tomato",
+      "target_text": "A tomato next to a glass of milk.",
+      "object_prompt": "a tomato",
+      "source_prompt": "A photo of a cookie next to a glass of milk."
+    },
+    {
+      "idx": 103,
+      "img_name": "milk_cookie.jpeg",
+      "object": "foreground",
+      "alter_mask": "milk_cookie_juice",
+      "target_text": "A cookie next to the lamp.",
+      "object_prompt": "the lamp",
+      "source_prompt": "A photo of a cookie next to a glass of milk."
+    }
+  ]
+}
