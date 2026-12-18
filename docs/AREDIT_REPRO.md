@@ -1,5 +1,7 @@
 # AREdit reproduction branch (`aredit-repro`)
 
+Visual walkthrough (11 slides, PDF): [`AREDIT_REPRO_FLOW.pdf`](AREDIT_REPRO_FLOW.pdf)
+
 This branch adapts the AREdit approach — *Training-Free Text-Guided Image Editing with Visual
 Autoregressive Model* (Wang et al., ICCV 2025) — to our CPAM inputs:
 
