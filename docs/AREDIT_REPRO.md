@@ -88,9 +88,9 @@ With the default `null` reference, **attention control has no source-prompt toke
 
 ## Labeled source prompts for the 42 IMBA cases
 
-`docs/source_prompts_imba42.json` contains human-written source-image captions read from the 18
-unique source images covering all 42 `retain_object=true` / `foreground` records (a JSON record
-list plus a `by_image` map). The runner loads it per record with `--source_prompt_file` /
+`docs/source_prompts_imba42.json` contains short human-written source-image prompts (same simple style
+as `target_text`) read from the 18 unique source images covering all 42 `retain_object=true` /
+`foreground` records (a JSON record list plus a `by_image` map). The runner loads it per record with `--source_prompt_file` /
 `SOURCE_PROMPT_FILE`, overriding the null/neutral source prompt mode:
 
 ```bash
