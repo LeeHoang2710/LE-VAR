@@ -127,7 +127,29 @@ red patches on the ball.
 
 ## 5. exp17: where the default retain acts (12 cases)
 
-_Running at the time of writing; filled in below when finished._
+Default retain (blocks 3–15, scales 1–13 in s3free); only the band changes.
+
+| run | scales | blocks | pose ↑ | identity ↑ | ghost ↓ | LPIPS ↓ | DS ↓ | RMSE ↓ |
+|---|---|---|---|---|---|---|---|---|
+| s3free | 1–13 | 3–15 | 0.61 | 0.58 | 0.19 | 0.131 | 0.277 | 31.3 |
+| `sc4_13` | 4–13 | 3–15 | 0.57 | 0.57 | 0.18 | 0.135 | 0.273 | 32.7 |
+| `sc5_13` | 5–13 | 3–15 | 0.64 | 0.57 | 0.18 | 0.137 | 0.279 | 33.0 |
+| `sc7_13` | 7–13 | 3–15 | 0.69 | 0.49 | 0.15 | 0.142 | 0.290 | 34.6 |
+| `sc1_6` | 1–6 | 3–15 | 0.72 | 0.48 | 0.16 | 0.137 | 0.277 | 32.6 |
+| `L3_21` | 1–13 | 3–21 | 0.48 | 0.64 | 0.21 | 0.124 | 0.257 | 30.2 |
+| `L3_31` | 1–13 | 3–31 | 0.42 | 0.77 | 0.23 | 0.112 | 0.229 | 26.3 |
+| `L16_31` | 1–13 | 16–31 | 0.74 | 0.42 | 0.13 | 0.134 | 0.259 | 31.1 |
+| `L0_31` | 1–13 | 0–31 | 0.21 | 0.86 | 0.30 | 0.095 | 0.184 | 22.9 |
+
+- **Retain at scales 1–3 does nothing visible** (`sc4_13` ≈ s3free). Blending the source into scale 3 through
+  retain neither adds identity nor fights the pose. Identity comes from retain at scales 4–6 and 7–13 together
+  (dropping either loses ~0.1).
+- **More blocks = stronger retain = the same failure as exp16.** `L3_31` and `L0_31` paste the old pose back
+  (second head on dog2, dog_01 and the teddy; L0_31 is close to the source pose, pose 0.21). `L3_21` is the mild
+  version (white horse, teddy with a second head). Blocks 0–2 alone carry a lot of retain strength.
+- Blocks 16–31 only: weakest identity. The useful retain is in the early-to-middle blocks.
+- Conclusion: the band only moves along the same pose–identity curve. Position-based retain cannot add identity
+  without the old layout; the blend has to follow the new pose (content-matched), see §7.
 
 ## 6. Full IMBA benchmark (104 edits)
 
@@ -168,7 +190,8 @@ The plain edit1 (AREdit-like defaults) full run is queued: §6b below when finis
 
 1. **Identity on heads and faces when the view changes.** Position-based retain (even box-mapped) cannot rotate a
    head; this is the main open problem.
-2. **Which scales / blocks retain should act on** (exp17), then combine the best band with `rows_e_bbox`.
+2. **Content-matched blending.** exp16/17: strength and band only trade pose for identity; retain at scales 1–3 is
+   inert. Identity must be blended by part, not position (e.g. match rows E and S hidden states, scale ≥ 4).
 3. **T over-growth** inflates the background error on non-pose edits (`REFINE_BOUND`).
 4. **Edits that do nothing** (~15 records): reassembly at scales 4–6 keeps the source; for replace records there
    is no source object to keep.
