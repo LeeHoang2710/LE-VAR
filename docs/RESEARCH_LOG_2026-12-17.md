@@ -106,6 +106,10 @@ Scale 3 switches in [cpam_editor.py](../infinity/models/cpam_editor.py) (search 
 > [EDIT1_SCALE3_MIX.md](EDIT1_SCALE3_MIX.md) / `scripts/exp4_scale3_mix.sh`. Note that `SCALE3_KEEP_SOURCE=0`
 > ("free") still runs the AREdit reassembly at scale 3 (source bit kept where drop ≤ τ); a fully free scale 3 is
 > `AREDIT_START_SCALE=3`.
+>
+> **18/12, later:** the statistics options did not help and were removed; the outcome is edit2, a two-pass
+> part-correspondence bias ([EDIT1_SCALE3_MIX.md](EDIT1_SCALE3_MIX.md), `scripts/edit2_corr.sh`). The DINOv2
+> correspondence `2e77a3a` listed below as rejected was reverted without ever being run; edit2 reuses its matching.
 
 The trade-off is at scale 3, so the next tests should decide **which scale 3 tokens** change, not how many:
 

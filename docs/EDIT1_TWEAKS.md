@@ -14,7 +14,8 @@ noted where it matters.
 - **Already tried and rejected, not repeated here:**
   - soft retain with source keys taken before RoPE (`RETAIN_SRC_ROPE=0`): results were bad;
   - requiring `p_src ≥ 0.5` and `p_tgt ≥ 0.5` before keeping a source bit (`f6ffe8f`, reverted);
-  - DINOv2-correspondence identity transfer (`2e77a3a`, reverted).
+  - DINOv2-correspondence identity transfer (`2e77a3a`, reverted without being run; its matching is reused by edit2,
+    [EDIT1_SCALE3_MIX.md](EDIT1_SCALE3_MIX.md)).
 
 ## The problems these tweaks target
 

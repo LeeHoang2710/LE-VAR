@@ -2,12 +2,16 @@
 Score edit runs (outputs of tools/run_cpam_edit.py).
 
     gain     CLIP-L/14: cos(edited, target_text) - cos(source, target_text)   (how much the edit follows the prompt)
+    pose     BLIP-VQA (Salesforce/blip-vqa-base) P(yes | yes, no) for "Is this <target_text>?" on the edited
+             image ("A photo of a sitting dog." -> "Is this a sitting dog?"). Tracks pose/action edits that CLIP
+             misses (exp5: standing dogs 0.02, sitting 0.9+). pose_src = the same on the source (~0 when the source
+             does not already show the target).
     dino_id  DINOv2-base: cos(CLS of source crop, CLS of edited crop), crop = bbox of the predicted mask (identity;
              high also when nothing was edited: read with gain and the images)
     bg_out   mean |edited - source| outside the predicted mask (0-255; VAE reconstruction error is ~3.5)
     area0 / area   input / predicted mask area (fraction of the image)
     ghost    CLIPSeg(head noun of object_prompt) mean probability on the edited image inside the vacated region
-             V = M_0 \ T (mask_input.png minus <variant>_mask_obj.png): lower = less old object left behind.
+             V = M_0 minus T (mask_input.png minus <variant>_mask_obj.png): lower = less old object left behind.
              NaN when there is no target map T (variant fixed) or V is empty.
     ghost_src  the same on the source image (where V still shows the old object): reference for ghost
     ghost_rel  ghost / ghost_src
@@ -27,8 +31,10 @@ from collections import defaultdict
 import numpy as np
 import torch
 from PIL import Image
-from transformers import (AutoImageProcessor, AutoModel, CLIPModel, CLIPProcessor, CLIPSegForImageSegmentation,
-                          CLIPSegProcessor)
+import re
+
+from transformers import (AutoImageProcessor, AutoModel, BlipForQuestionAnswering, BlipProcessor, CLIPModel,
+                          CLIPProcessor, CLIPSegForImageSegmentation, CLIPSegProcessor)
 
 _HEAD_STOP = {'with', 'in', 'on', 'of', 'to', 'next', 'over', 'from', 'for', 'at', 'behind', 'facing', 'and', 'under',
               'holding', 'wearing', 'near', 'by', 'hits', 'sawed'}
@@ -46,6 +52,12 @@ def head_word(object_prompt: str) -> str:
     return cand[-1] if cand else (object_prompt or 'object')
 
 
+def pose_question(target_text: str) -> str:
+    """'A photo of a sitting dog.' -> 'Is this a sitting dog?'"""
+    t = re.sub(r'^(a|an)\s+photo\s+of\s+', '', target_text.strip().rstrip('.'), flags=re.I)
+    return f'Is this {t[:1].lower() + t[1:]}?'
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('runs', nargs='+')
@@ -58,6 +70,20 @@ def main():
     dino_p = AutoImageProcessor.from_pretrained('facebook/dinov2-base')
     seg = CLIPSegForImageSegmentation.from_pretrained('CIDAS/clipseg-rd64-refined').to(dev).eval()
     seg_p = CLIPSegProcessor.from_pretrained('CIDAS/clipseg-rd64-refined')
+    vqa = BlipForQuestionAnswering.from_pretrained('Salesforce/blip-vqa-base').to(dev).eval()
+    vqa_p = BlipProcessor.from_pretrained('Salesforce/blip-vqa-base')
+    yes_no = [vqa_p.tokenizer(w, add_special_tokens=False).input_ids[0] for w in ('yes', 'no')]
+
+    @torch.no_grad()
+    def p_yes(im, q):
+        """P(yes) against P(no) for the first answer token of BLIP-VQA."""
+        inp = vqa_p(images=im, text=q, return_tensors='pt').to(dev)
+        v = vqa.vision_model(pixel_values=inp.pixel_values)[0]
+        qe = vqa.text_encoder(input_ids=inp.input_ids, attention_mask=inp.attention_mask,
+                              encoder_hidden_states=v, return_dict=False)[0]
+        bos = torch.full((1, 1), vqa.decoder_start_token_id, device=dev)
+        lg = vqa.text_decoder(input_ids=bos, encoder_hidden_states=qe, return_dict=True).logits[0, -1]
+        return float(torch.softmax(lg[yes_no].float(), 0)[0])
 
     @torch.no_grad()
     def clipseg_prob(im, word):
@@ -122,8 +148,10 @@ def main():
                     ghost = float(clipseg_prob(ed, word)[vac].mean())
                     ghost_src = float(clipseg_prob(src, word)[vac].mean())
             clip_t = float(clip_img(ed) @ t)
+            q = pose_question(r['target_text'])
             rows.append(dict(run=label, variant=v, idx=r['idx'], img=osp.splitext(r['img_name'])[0],
                              prompt=r['target_text'], clip_t=clip_t, gain=clip_t - float(clip_img(src) @ t),
+                             pose=p_yes(ed, q), pose_src=p_yes(src, q),
                              dino_id=float(dino_cls(bbox_crop(src, m)) @ dino_cls(bbox_crop(ed, m))),
                              bg_out=r['change_out'], area0=r['mask_area_input'], area=r['mask_area_pred'],
                              ghost=ghost, ghost_src=ghost_src,
@@ -138,7 +166,7 @@ def main():
         w.writeheader()
         w.writerows(rows)
 
-    keys = ('gain', 'dino_id', 'bg_out', 'ghost', 'ghost_rel', 'vac_area', 'area0', 'area')
+    keys = ('gain', 'pose', 'pose_src', 'dino_id', 'bg_out', 'ghost', 'ghost_rel', 'vac_area', 'area0', 'area')
     for title, group in (('run / variant', lambda r: (r['run'], r['variant'])),
                          ('run / variant / image', lambda r: (r['run'], r['variant'], r['img']))):
         agg = defaultdict(list)

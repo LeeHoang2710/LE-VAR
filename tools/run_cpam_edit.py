@@ -161,6 +161,33 @@ def select_records(records, *, names='', retain_filter='', object_filter='', sam
         selected = selected[:limit]
     return selected
 
+def first_pass_correspondence(pass1_dir, variant, src_np, mask_t, size=448):
+    """DINOv2 match of the first pass's object patches (its T) to the source object patches (M_0).
+    Returns (corr dict for cpam_edit on mask_t's device, stats dict)."""
+    import torch.nn.functional as F
+    from infinity.models.corr_utils import compute_correspondence, extract_dino_features
+    ed_path, t_path = osp.join(pass1_dir, f'{variant}_edited.png'), osp.join(pass1_dir, f'{variant}_mask_obj.png')
+    if not (osp.exists(ed_path) and osp.exists(t_path)):
+        raise FileNotFoundError(f'corr_from: missing {ed_path} or {t_path}')
+    H, W = src_np.shape[:2]
+    ed = Image.open(ed_path).convert('RGB').resize((W, H), Image.BICUBIC)
+    t_np = np.array(Image.open(t_path).convert('L').resize((W, H), Image.NEAREST)) > 127
+    with torch.autocast('cuda', enabled=False):
+        f_src = extract_dino_features(Image.fromarray(src_np), size=size, device=mask_t.device)
+        f_tgt = extract_dino_features(ed, size=size, device=mask_t.device)
+        gh, gw = f_src.shape[:2]
+        area = lambda m: F.interpolate(m.float()[None, None], size=(gh, gw), mode='area')[0, 0]
+        m0 = area(mask_t.to(f_src.device)) > 0.5
+        valid = area(torch.from_numpy(t_np).to(f_src.device)) > 0.5
+        c = compute_correspondence(f_tgt, f_src, m0, topk=1)
+    corr = dict(coords=c['coords'][:, 0].reshape(gh, gw, 2), sims=c['sims'][:, 0].reshape(gh, gw), valid=valid)
+    s = corr['sims'][valid]
+    stats = dict(grid=[gh, gw], n_valid=int(valid.sum()), n_src=int(m0.sum()),
+                 sim_mean=float(s.mean()) if s.numel() else float('nan'),
+                 sim_min=float(s.min()) if s.numel() else float('nan'))
+    return corr, stats
+
+
 def build_parser():
     parser = argparse.ArgumentParser()
     add_common_arguments(parser)
@@ -173,6 +200,9 @@ def build_parser():
     parser.add_argument('--per_image', type=int, default=0,
                         help='keep at most N records per source-image stem (0 = all); useful for 5-object experiments')
     parser.add_argument('--names', type=str, default='', help='comma list of img_name stems to run (empty = all)')
+    parser.add_argument('--indices', type=str, default='',
+                        help='comma list of data.json row indices to run, in this order; overrides every other '
+                             'selection option (names, filters, sample_mix, start, limit)')
     parser.add_argument('--retain_filter', type=str, default='', choices=['', 'true', 'false'],
                         help='select records by retain_object (empty = any)')
     parser.add_argument('--object_filter', type=str, default='', choices=['', 'foreground', 'background', 'object'],
@@ -233,21 +263,17 @@ def build_parser():
                         help='scale 3 source-dominant mode: max fraction of gate tokens allowed to change')
     parser.add_argument('--scale3_flip_max_prob', type=float, default=0.25,
                         help='scale 3 source-dominant mode: flip source bit only if target p <= this')
-    # scale3_mix (docs/EDIT1_SCALE3_MIX.md): free scale 3 code + source statistics
-    parser.add_argument('--scale3_mix', type=str, default='hard', choices=['hard', 'stats', 'feat', 'both'],
-                        help="'stats' option 1 (bit fractions at scale 3), 'feat' option 2 (hidden-state AdaIN at "
-                             "scale3_feat_scales), 'both'; 'hard' = off")
-    parser.add_argument('--scale3_obj_mode', type=str, default='area', choices=['area', 'otsu'],
-                        help='target object O3 at 4x4 from CA: top-|M_0| tokens (area) or Otsu')
-    parser.add_argument('--scale3_stats_alpha', type=float, default=1.0,
-                        help='option 1: goal fraction = a * source + (1 - a) * free')
-    parser.add_argument('--scale3_feat_alpha', type=float, default=1.0, help='option 2: x <- x + a (A x + b - x)')
-    parser.add_argument('--scale3_feat_mode', type=str, default='adain', choices=['adain', 'mean'])
-    parser.add_argument('--scale3_feat_scales', type=str, default='4',
-                        help='option 2: inclusive 1-based scale bands (must be after scale 3), e.g. 4 or 4-5')
-    parser.add_argument('--scale3_feat_layers', type=str, default='3-15',
-                        help='option 2: inclusive block bands 0..31; empty = all blocks')
-    parser.add_argument('--scale3_feat_rows', type=str, default='eu', choices=['eu', 'e'])
+    # C: correspondence-aligned source bias (two-pass)
+    parser.add_argument('--corr_from', type=str, default='',
+                        help='first-pass run dir (same records); its refine_edited.png / refine_mask_obj.png give the '
+                             'new pose, matched to the source with DINOv2. Empty = off')
+    parser.add_argument('--corr_lambda', type=float, default=0.0, help='logit bias on the matched source bit')
+    parser.add_argument('--corr_scales', type=str, default='3-6', help='1-based scale bands of the bias')
+    parser.add_argument('--corr_lambda_s3', type=float, default=-1.0,
+                        help='lambda at the free scale 3 step only (< 0 = corr_lambda); ~50 = copy the matched bits')
+    parser.add_argument('--corr_sim_lo', type=float, default=0.55, help='match sim with weight 0')
+    parser.add_argument('--corr_sim_hi', type=float, default=0.75, help='match sim with weight 1')
+    parser.add_argument('--corr_dino_size', type=int, default=448, help='DINOv2 input side (448 -> 32x32 patches)')
     # AREdit-style adaptive mask (edit1 experiment)
     parser.add_argument('--aredit_mask', type=int, default=0, choices=[0, 1],
                         help='ARedit cue: p_src(source_bit)-p_tgt(source_bit) > tau drives the mask in the AREdit window')
@@ -307,8 +333,7 @@ def finish_args(args):
     args.refine_beta = _floats(args.refine_beta)
     args.retain_layer_bands_t = parse_bands(args.retain_layer_bands, one_based=False)
     args.retain_scale_bands_t = parse_bands(args.retain_scale_bands, one_based=True)
-    args.scale3_feat_scales_t = parse_bands(args.scale3_feat_scales, one_based=True) or [(3, 3)]
-    args.scale3_feat_layers_t = parse_bands(args.scale3_feat_layers, one_based=False)
+    args.corr_scales_t = parse_bands(args.corr_scales, one_based=True) or [(2, 5)]
     args.refine_ca_pairs = None
     if args.refine_ca_select:
         with open(args.refine_ca_select) as f:
@@ -342,10 +367,9 @@ def edit_config(args, depth: int, refine: bool, retain: bool, src_bias) -> EditC
         scale3_keep_source=bool(args.scale3_keep_source),
         scale3_change_budget=args.scale3_change_budget,
         scale3_flip_max_prob=args.scale3_flip_max_prob,
-        scale3_mix=args.scale3_mix, scale3_obj_mode=args.scale3_obj_mode,
-        scale3_stats_alpha=args.scale3_stats_alpha, scale3_feat_alpha=args.scale3_feat_alpha,
-        scale3_feat_mode=args.scale3_feat_mode, scale3_feat_scales=args.scale3_feat_scales_t,
-        scale3_feat_layers=args.scale3_feat_layers_t, scale3_feat_rows=args.scale3_feat_rows,
+        corr_lambda=args.corr_lambda if args.corr_from else 0.0, corr_scales=args.corr_scales_t,
+        corr_lambda_s3=args.corr_lambda_s3 if args.corr_from else -1.0,
+        corr_sim_lo=args.corr_sim_lo, corr_sim_hi=args.corr_sim_hi,
         aredit_mask=bool(args.aredit_mask) and refine,
         aredit_start_scale=args.aredit_start_scale,
         aredit_end_scale=args.aredit_end_scale,
@@ -474,9 +498,12 @@ def main():
     with open(osp.join(args.data_root, args.data_file)) as f:
         records = json.load(f)
     # Select records first, then apply start/limit: --limit counts matching records, not rows of data.json.
-    todo = select_records(records, names=args.names, retain_filter=args.retain_filter,
-                          object_filter=args.object_filter, sample_mix=args.sample_mix,
-                          per_image=args.per_image, start=args.start, limit=args.limit)
+    if args.indices.strip():
+        todo = [(int(i), records[int(i)]) for i in args.indices.split(',') if i.strip()]
+    else:
+        todo = select_records(records, names=args.names, retain_filter=args.retain_filter,
+                              object_filter=args.object_filter, sample_mix=args.sample_mix,
+                              per_image=args.per_image, start=args.start, limit=args.limit)
     variants = [('refine' if v.strip() == 'expand' else v.strip()) for v in args.variants.split(',') if v.strip()]
     assert all(v in ('fixed', 'refine') for v in variants), variants
 
@@ -553,14 +580,17 @@ def main():
                         print(f'  skip {prefix}_edited.png')
                         continue
                     cfg = edit_config(args, depth, refine, retain, src_bias)
-                    out = cpam_edit(infinity, vae, scale_schedule, src_bits, text_cond, mask_t, cfg, obj_token_ids=obj_ids)
+                    corr, corr_stats = None, None
+                    if cfg.corr_lambda > 0 or cfg.corr_lambda_s3 > 0:
+                        corr, corr_stats = first_pass_correspondence(
+                            osp.join(args.corr_from, f'{idx:03d}_{stem}'), variant, src_np, mask_t, args.corr_dino_size)
+                    out = cpam_edit(infinity, vae, scale_schedule, src_bits, text_cond, mask_t, cfg, obj_token_ids=obj_ids,
+                                    corr=corr)
 
                     save_png(prefix + '_edited.png', out['edited'])
                     save_png(prefix + '_mask_pred.png', mask_png(out['mask']))
                     if out.get('obj') is not None:                       # target (new-object) map, last refined scale
                         save_png(prefix + '_mask_obj.png', mask_png(out['obj']))
-                    if out.get('scale3_obj') is not None:                # scale3_mix: target object O3 at 4x4
-                        save_png(prefix + '_scale3_obj.png', mask_png(out['scale3_obj']))
                     if not osp.exists(osp.join(rec_dir, 'recon.png')):
                         save_png(osp.join(rec_dir, 'recon.png'), out['recon'])
                     save_png(prefix + '_grid.png', hstack([
@@ -592,7 +622,7 @@ def main():
                             refine_thresh=out['refine']['thresh'], src_bias=src_bias,
                             retain_layer_bands=args.retain_layer_bands,
                             retain_scale_bands=args.retain_scale_bands,
-                            scale3=out.get('scale3'),
+                            corr=dict(stats=corr_stats, scales=out.get('corr')) if corr is not None else None,
                             edited=prefix + '_edited.png', mask_pred=prefix + '_mask_pred.png',
                         )) + '\n')
                     print(f'  saved {prefix}_edited.png  (mask area {area0:.3f} -> {area:.3f}; '
