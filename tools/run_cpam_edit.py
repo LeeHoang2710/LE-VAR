@@ -264,6 +264,12 @@ def build_parser():
     parser.add_argument('--scale3_flip_max_prob', type=float, default=0.25,
                         help='scale 3 source-dominant mode: flip source bit only if target p <= this')
     # C: correspondence-aligned source bias (two-pass)
+    parser.add_argument('--match_lambda', type=float, default=0.0,
+                        help='in-pass content-matched source blend: bias on the matched source bit (0 = off)')
+    parser.add_argument('--match_scales', type=str, default='4-6', help='1-based scale bands of the matched blend')
+    parser.add_argument('--match_layer', type=int, default=15, help='block whose hidden state is matched (0-based)')
+    parser.add_argument('--match_sim_lo', type=float, default=0.5, help='match cosine with weight 0')
+    parser.add_argument('--match_sim_hi', type=float, default=0.8, help='match cosine with weight 1')
     parser.add_argument('--corr_from', type=str, default='',
                         help='first-pass run dir (same records); its refine_edited.png / refine_mask_obj.png give the '
                              'new pose, matched to the source with DINOv2. Empty = off')
@@ -338,6 +344,7 @@ def finish_args(args):
     args.retain_layer_bands_t = parse_bands(args.retain_layer_bands, one_based=False)
     args.retain_scale_bands_t = parse_bands(args.retain_scale_bands, one_based=True)
     args.corr_scales_t = parse_bands(args.corr_scales, one_based=True) or [(2, 5)]
+    args.match_scales_t = parse_bands(args.match_scales, one_based=True) or [(3, 5)]
     args.refine_ca_pairs = None
     if args.refine_ca_select:
         with open(args.refine_ca_select) as f:
@@ -371,6 +378,8 @@ def edit_config(args, depth: int, refine: bool, retain: bool, src_bias) -> EditC
         scale3_keep_source=bool(args.scale3_keep_source),
         scale3_change_budget=args.scale3_change_budget,
         scale3_flip_max_prob=args.scale3_flip_max_prob,
+        match_lambda=args.match_lambda, match_scales=args.match_scales_t, match_layer=args.match_layer,
+        match_sim_lo=args.match_sim_lo, match_sim_hi=args.match_sim_hi,
         corr_lambda=args.corr_lambda if args.corr_from else 0.0, corr_scales=args.corr_scales_t,
         corr_lambda_s3=args.corr_lambda_s3 if args.corr_from else -1.0,
         corr_sim_lo=args.corr_sim_lo, corr_sim_hi=args.corr_sim_hi, corr_s3_gate=args.corr_s3_gate,
@@ -627,6 +636,7 @@ def main():
                             refine_thresh=out['refine']['thresh'], src_bias=src_bias,
                             retain_layer_bands=args.retain_layer_bands,
                             retain_scale_bands=args.retain_scale_bands,
+                            match=out.get('match') or None,
                             corr=dict(stats=corr_stats, scales=out.get('corr')) if corr is not None else None,
                             edited=prefix + '_edited.png', mask_pred=prefix + '_mask_pred.png',
                         )) + '\n')

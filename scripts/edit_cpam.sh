@@ -39,6 +39,8 @@
 #   AREDIT_INIT_COVERAGE=0.35    at the first AREdit apply, select at least this fraction of the growth bound
 #   AREDIT_REASSEMBLY=1          optional literal AREdit bit reassembly (keep source bit when drop <= tau)
 #   AREDIT_RULE=src|uncond|cfg   drop compared: p_S-p_E (raw) | p_U-p_E (same prefix) | p_S-p_cfg (docs/EDIT1_TWEAKS.md)
+#   MATCH_LAMBDA=8               in-pass content-matched source blend (rows E/S hidden states at MATCH_LAYER, scales
+#                                MATCH_SCALES, weight ramp MATCH_SIM_LO..HI); single pass, 0 = off
 #   CORR_FROM=<run dir>          two-pass correspondence bias (docs/EDIT1_SCALE3_MIX.md): first-pass run whose edit and
 #                                T are matched to the source with DINOv2; with CORR_LAMBDA, CORR_SCALES, CORR_SIM_LO/HI
 #                                CORR_LAMBDA_S3 (scale 3 only), CORR_S3_GATE=none|bit|token with CORR_S3_GATE_LO/HI (exp13)
@@ -169,6 +171,11 @@ python3 "${SCRIPT:-tools/run_cpam_edit.py}" \
     --scale3_keep_source "${SCALE3_KEEP_SOURCE:-0}" \
     --scale3_change_budget "${SCALE3_CHANGE_BUDGET:-0.25}" \
     --scale3_flip_max_prob "${SCALE3_FLIP_MAX_PROB:-0.25}" \
+    --match_lambda "${MATCH_LAMBDA:-0}" \
+    --match_scales "${MATCH_SCALES:-4-6}" \
+    --match_layer "${MATCH_LAYER:-15}" \
+    --match_sim_lo "${MATCH_SIM_LO:-0.5}" \
+    --match_sim_hi "${MATCH_SIM_HI:-0.8}" \
     --corr_from "${CORR_FROM:-}" \
     --corr_lambda "${CORR_LAMBDA:-0}" \
     --corr_scales "${CORR_SCALES:-3-6}" \

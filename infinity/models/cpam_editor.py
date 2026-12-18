@@ -121,6 +121,16 @@ class EditConfig:
     # (sim - corr_sim_lo) / (corr_sim_hi - corr_sim_lo) clamped to [0, 1], so parts with no source counterpart
     # (a yawning mouth) follow the target.
     corr_lambda: float = 0.0
+    # ---- H: in-pass content-matched source blend (single pass). At match_scales, every target-object token of
+    # row E is matched to its most similar source-object token of row S by cosine similarity of the hidden state
+    # after block match_layer (rows E and S run in the same batch), and its bit logits get
+    # + match_lambda * w * onehot(bit of the MATCHED source token), w = clamp((sim - lo) / (hi - lo), 0, 1).
+    # Unlike retain / reassembly this follows the new pose: a moved part takes the bits of the same source part.
+    match_lambda: float = 0.0
+    match_scales: Sequence[Tuple[int, int]] = ((3, 5),)   # zero-based inclusive; (3, 5) = scales 4-6
+    match_layer: int = 15
+    match_sim_lo: float = 0.5
+    match_sim_hi: float = 0.8
     corr_scales: Sequence[Tuple[int, int]] = ((2, 5),)   # zero-based inclusive; (2, 5) = scales 3-6
     corr_sim_lo: float = 0.55
     corr_sim_hi: float = 0.75
@@ -957,6 +967,7 @@ def cpam_edit(
     log_refine = dict(scales=[], C=[], D=[], E=[], R=[], M=[], thresh=[])
     log_blend = []
     log_corr = []
+    log_match = []
 
     rng = None
     if cfg.seed is not None:
@@ -980,12 +991,17 @@ def cpam_edit(
             ctx.ca_map_sum, ctx.ca_map_cnt = None, 0
             masks.prepare(si)
 
+            match_on = (cfg.match_lambda > 0 and cfg.retain_object and n_rows > ROW_S
+                        and any(lo <= si <= hi for lo, hi in cfg.match_scales))
+            match_feat = None
             layer_idx = 0
             for chunk_idx, chunk in enumerate(chunks):
                 if (model.add_lvl_embeding_only_first_block and chunk_idx == 0) or not model.add_lvl_embeding_only_first_block:
                     last_stage = model.add_lvl_embeding(last_stage, si, scale_schedule, need_to_pad=0)
                 for blk in chunk:
                     last_stage = edited_block(blk, last_stage, ctx, layer_idx)
+                    if match_on and layer_idx == cfg.match_layer:
+                        match_feat = last_stage[[ROW_E, ROW_S]].float()                 # [2, L, C]
                     layer_idx += 1
 
             # ---- P: CFG merge on logits (Infinity's add_cfg_on_logits), rows E and U only
@@ -1093,6 +1109,37 @@ def cpam_edit(
                     m_h = masks.blend_mask(si).to(summed_e.dtype).view(1, 1, 1, fh, fw)
                 summed_e = m_h * summed_e + (1 - m_h) * summed_s
 
+            # ---- H: in-pass content-matched source blend
+            match_pending = None
+            if match_feat is not None:
+                q_idx = masks.q_fg_idx
+                k_idx = masks.k_obj[-1].nonzero(as_tuple=True)[0]
+                if q_idx.numel() and k_idx.numel():
+                    # centre each row on its mean token: the residual stream has a large component shared by
+                    # all tokens (raw cosine is 0.86-0.96 everywhere), which hides the part-specific signal
+                    fE = match_feat[0] - match_feat[0].mean(0, keepdim=True)
+                    fS = match_feat[1] - match_feat[1].mean(0, keepdim=True)
+                    fe = F.normalize(fE[q_idx], dim=-1)
+                    fs = F.normalize(fS[k_idx], dim=-1)
+                    sim, j = (fe @ fs.T).float().max(1)                                  # [n_q]
+                    m_src = k_idx[j]
+                    w_m = ((sim - cfg.match_sim_lo) / max(cfg.match_sim_hi - cfg.match_sim_lo, 1e-6)).clamp(0, 1)
+                    sb = (b_tok if b_tok is not None else _src_token_bits(model, bits_src)).to(logits.device)
+                    tb = sb[m_src]                                                       # [n_q, d']
+                    lg = logits.view(L, -1, 2).clone()
+                    p_m = lg[q_idx].float().softmax(-1).gather(-1, tb.unsqueeze(-1)).squeeze(-1)
+                    lg[q_idx] = lg[q_idx] + cfg.match_lambda * w_m.view(-1, 1, 1).to(lg.dtype) * \
+                        F.one_hot(tb, 2).to(lg.dtype)
+                    logits = lg.view(1, L, -1)
+                    qs = torch.quantile(sim, torch.tensor([0.1, 0.5, 0.9], device=sim.device)).tolist()
+                    log_match.append(dict(scale=si, n_q=int(q_idx.numel()), n_k=int(k_idx.numel()),
+                                          sim_q10_50_90=qs, mean_w=float(w_m.mean()),
+                                          same_pos=float((m_src == q_idx).float().mean()),
+                                          p_src_pre=float(p_m.mean()), q_idx=q_idx.tolist(),
+                                          src_idx=m_src.tolist(), sim=[round(float(x), 3) for x in sim],
+                                          hw=[int(pn[1]), int(pn[2])]))
+                    match_pending = (q_idx, tb, w_m > 0)
+
             # ---- L: soft source bias on object tokens
             if lam > 0:
                 fgw = masks.q_fg_bool.view(L, 1, 1).float()
@@ -1139,6 +1186,9 @@ def cpam_edit(
                 # fraction of sampled bits on biased tokens that equal the matched source bit
                 act, tgt_bits = corr_pending
                 log_corr[-1]['agree'] = float((idx.reshape(L, -1)[act].long() == tgt_bits[act]).float().mean())
+            if match_pending is not None and match_pending[2].any():
+                q_idx, tb, act_m = match_pending
+                log_match[-1]['agree'] = float((idx.reshape(L, -1)[q_idx][act_m].long() == tb[act_m]).float().mean())
             reassembly_gate = None
             scale3_source_mode = False
             if cfg.aredit_reassembly and aredit_bit_mask is not None:
@@ -1228,7 +1278,7 @@ def cpam_edit(
                 mask=_to_np(masks.base), mask0=_to_np(masks.base0),
                 obj=None if masks.obj is None else _to_np(masks.obj),        # new-object (target) map, refine only
                 blend=log_blend, refine=log_refine,
-                corr=log_corr)
+                corr=log_corr, match=log_match)
 
 
 _HEAD_STOP = {'with', 'in', 'on', 'of', 'to', 'next', 'over', 'from', 'for', 'at', 'behind', 'facing', 'and', 'under',
