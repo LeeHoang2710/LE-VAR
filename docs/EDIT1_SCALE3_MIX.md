@@ -62,6 +62,8 @@ runs, which no setting moved).
 | 9 | O2 fitted only on T ∧ M₀ | Worse: few tokens at 6×6 make the fit noisy and the body stands up again |
 | 10 | Two-pass correspondence bias, λ 1–8 ([exp10_corr_bias.sh](../scripts/exp10_corr_bias.sh)) | λ = 8: colour back on the right parts (cat_3 cream, dog2 saddle); dog_01's head faceless again; new_cat_3 a duplicated face at λ 3 / scales 3–10 |
 | 11 | Free scale 4 ([exp11_s4free.sh](../scripts/exp11_s4free.sh)) | No bias at scale 4 keeps dog_01's face (`corr_l8_s4free` = edit2). Removing retain at scale 4 too gives the best pose (0.96) but, with the bias, a faceless head again |
+| 12 | Scale 3 strength λ₃ 8–64 ([exp12_s3_lambda.sh](../scripts/exp12_s3_lambda.sh)) | λ₃ raises identity (0.60 → 0.71 at 32, cat_3 cream) but agreement with the matched bits goes 0.77 → 0.98 and the dogs stand again (pose 0.52); from 16 dog_01's head is the source profile on a frontal body |
+| 13 | Scale 3 bias gated per token by the target's own p of the matched bits ([exp13_s3_token_gate.sh](../scripts/exp13_s3_token_gate.sh), `CORR_S3_GATE=token`) | No gain over λ₃ = 8 (best `tk32_65`: pose 0.83, dino 0.59). Gated tokens keep the pose and dog_01's face, but the dropped tokens are also where the identity colour is (dog2 loses its saddle). Per bit p is ~0 or ~1 (temperature 0.5), so a per-bit gate only pushes bits the target already agrees with |
 
 | Run | Setting | pose | dino_id |
 |---|---|---|---|
@@ -71,8 +73,10 @@ runs, which no setting moved).
 | `noreasm_O2s46` | + AdaIN at scales 4–6 (best of exp6–9) | 0.78 | 0.59 |
 | `corr_l8` | + correspondence bias λ 8, scales 3–6 | 0.80 | 0.61 |
 | **`corr_l8_s4free`** | **edit2**: bias at scales 3, 5–6 | 0.81 | 0.60 |
+| `s3l32` | edit2 with λ₃ 32 | 0.52 | 0.71 |
+| `tk32_65` | edit2 with λ₃ 32 on tokens with mean p ≥ 0.65 (ramp to 0.80) | 0.83 | 0.59 |
 
-Outputs: `outputs/exp5_pose_baseline` … `outputs/exp11_s4free` (`scores.csv`, montages). `/workspace` is not a
+Outputs: `outputs/exp5_pose_baseline` … `outputs/exp13_s3_token_gate` (`scores.csv`, montages). `/workspace` is not a
 volume: copy them off the instance.
 
 ### Why the source has to come through the match
@@ -105,9 +109,11 @@ EDIT1_TWEAKS.md, but it was never evaluated. edit2 uses only its matching, not i
 - **View changes.** The matched source head is a profile; edit2 keeps the target's frontal face but not the source's
   face shape (no Shiba face, German Shepherd ears floppy).
 - **Duplicated parts.** Nearest-neighbour matching is many-to-one (≈30% mutual); new_cat_3 shows an extra ear.
-  Balanced (Sinkhorn) matching, or a bias only where the target is uncertain, are the next candidates.
+  Balanced (Sinkhorn) matching is the next candidate (a bias only where the target is uncertain was tried in exp13: at scale 3 the target is almost never uncertain per bit).
 - **Vacated region.** Old-object leftovers in M₀ \ T (dog2's old snout, dog_01's sand patch) are untouched by
   everything here.
 - **Two passes.** Pass 2 assumes its layout stays close to pass 1's; not measured. A failed pass 1 is inherited.
+- **Scale 3 cannot split layout from appearance.** The tokens where the target disagrees with the matched source
+  carry both the new layout and the lost colour (exp12, exp13), so any scale 3 constraint trades one for the other.
 - **Evidence.** Four posture cases, one seed; dino moves ±0.05 between near-identical runs. More posture cases and
   2–3 seeds are needed before tuning λ or the scales further.

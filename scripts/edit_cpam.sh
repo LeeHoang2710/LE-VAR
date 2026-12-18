@@ -41,6 +41,7 @@
 #   AREDIT_RULE=src|uncond|cfg   drop compared: p_S-p_E (raw) | p_U-p_E (same prefix) | p_S-p_cfg (docs/EDIT1_TWEAKS.md)
 #   CORR_FROM=<run dir>          two-pass correspondence bias (docs/EDIT1_SCALE3_MIX.md): first-pass run whose edit and
 #                                T are matched to the source with DINOv2; with CORR_LAMBDA, CORR_SCALES, CORR_SIM_LO/HI
+#                                CORR_LAMBDA_S3 (scale 3 only), CORR_S3_GATE=none|bit|token with CORR_S3_GATE_LO/HI (exp13)
 #   RETAIN_SRC_POS=same|bbox     soft retain: source keys at their own / box-mapped positions bbox(M_0)->bbox(T)
 #   RETAIN_SRC_EXCLUDE=0.1       soft retain: hide source keys within 0.1 (fraction of image side) of the query
 #   RETAIN_ROWS=eu|e             soft retain on rows E and U / on row E only (CFG amplifies identity)
@@ -172,6 +173,9 @@ python3 "${SCRIPT:-tools/run_cpam_edit.py}" \
     --corr_lambda "${CORR_LAMBDA:-0}" \
     --corr_scales "${CORR_SCALES:-3-6}" \
     --corr_lambda_s3 "${CORR_LAMBDA_S3:--1}" \
+    --corr_s3_gate "${CORR_S3_GATE:-none}" \
+    --corr_s3_gate_lo "${CORR_S3_GATE_LO:-0.2}" \
+    --corr_s3_gate_hi "${CORR_S3_GATE_HI:-0.4}" \
     --corr_sim_lo "${CORR_SIM_LO:-0.55}" \
     --corr_sim_hi "${CORR_SIM_HI:-0.75}" \
     --aredit_mask "${AREDIT_MASK:-0}" \

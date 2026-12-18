@@ -127,6 +127,14 @@ class EditConfig:
     # lambda at the free scale 3 step (keep_scales - 1) only; < 0 = corr_lambda. A large value (e.g. 50) is close
     # to copying the matched source bits there: the source sets the coarse appearance of each part in the new layout.
     corr_lambda_s3: float = -1.0
+    # scale 3 gate on the target's own probability p of the matched source bit (before the bias), so the bias settles
+    # what the target leaves open but does not overrule what it is sure of (the new layout / view):
+    #   'none'  every bit gets lambda_s3 * w
+    #   'bit'   each bit gets lambda_s3 * w * clamp((p - lo) / (hi - lo), 0, 1)
+    #   'token' each token gets the same, with p = the token's mean over its bits
+    corr_s3_gate: str = 'none'
+    corr_s3_gate_lo: float = 0.2
+    corr_s3_gate_hi: float = 0.4
     # Scale 4 (6x6, zero-based s3) samples the pose freely, then uses the same AREdit reassembly rule
     # as scales 5-6: keep source bits inside target mask T where drop <= aredit_bit_thresh.
 
@@ -1102,13 +1110,25 @@ def cpam_edit(
                 tgt_bits = sb[c_idx]                                                     # [L, d'] matched source bits
                 act = c_w > 0
                 p_pre = logits.view(L, -1, 2).float().softmax(-1).gather(-1, tgt_bits.unsqueeze(-1)).squeeze(-1)
-                bias = lam_c * c_w.view(L, 1, 1) * F.one_hot(tgt_bits, 2).float()
+                gate = torch.ones_like(p_pre)                                            # [L, d']
+                is_s3 = si == cfg.keep_scales - 1
+                if is_s3 and cfg.corr_s3_gate != 'none':
+                    pg = p_pre if cfg.corr_s3_gate == 'bit' else p_pre.mean(1, keepdim=True).expand_as(p_pre)
+                    span = max(cfg.corr_s3_gate_hi - cfg.corr_s3_gate_lo, 1e-6)
+                    gate = ((pg - cfg.corr_s3_gate_lo) / span).clamp(0, 1)
+                bias = lam_c * (c_w.view(L, 1) * gate).unsqueeze(-1) * F.one_hot(tgt_bits, 2).float()
                 logits = (logits.view(L, -1, 2) + bias).view(1, L, -1)
                 same = (c_idx == torch.arange(L, device=c_idx.device)) & act
                 log_corr.append(dict(scale=si, lam=float(lam_c), n_active=int(act.sum()),
                                      mean_w=float(c_w[act].mean()) if act.any() else 0.0,
                                      same_pos=float(same.sum()) / max(int(act.sum()), 1),
                                      p_src_pre=float(p_pre[act].mean()) if act.any() else float('nan')))
+                if act.any():
+                    pa, ga = p_pre[act], gate[act]
+                    q = torch.quantile(pa.flatten(), torch.tensor([0.1, 0.25, 0.5], device=pa.device)).tolist()
+                    qt = torch.quantile(pa.mean(1), torch.tensor([0.1, 0.5, 0.9], device=pa.device)).tolist()
+                    log_corr[-1].update(gate=float(ga.mean()), gate_zero=float((ga == 0).float().mean()),
+                                        pre_q10_25_50=q, tok_pre_q10_50_90=qt)
                 corr_pending = (act, tgt_bits)
 
             # ---- sample bits once

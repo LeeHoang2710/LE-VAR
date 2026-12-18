@@ -271,6 +271,10 @@ def build_parser():
     parser.add_argument('--corr_scales', type=str, default='3-6', help='1-based scale bands of the bias')
     parser.add_argument('--corr_lambda_s3', type=float, default=-1.0,
                         help='lambda at the free scale 3 step only (< 0 = corr_lambda); ~50 = copy the matched bits')
+    parser.add_argument('--corr_s3_gate', type=str, default='none', choices=['none', 'bit', 'token'],
+                        help='scale 3: scale the bias by clamp((p_target(matched bit) - lo) / (hi - lo)) per bit/token')
+    parser.add_argument('--corr_s3_gate_lo', type=float, default=0.2)
+    parser.add_argument('--corr_s3_gate_hi', type=float, default=0.4)
     parser.add_argument('--corr_sim_lo', type=float, default=0.55, help='match sim with weight 0')
     parser.add_argument('--corr_sim_hi', type=float, default=0.75, help='match sim with weight 1')
     parser.add_argument('--corr_dino_size', type=int, default=448, help='DINOv2 input side (448 -> 32x32 patches)')
@@ -369,7 +373,8 @@ def edit_config(args, depth: int, refine: bool, retain: bool, src_bias) -> EditC
         scale3_flip_max_prob=args.scale3_flip_max_prob,
         corr_lambda=args.corr_lambda if args.corr_from else 0.0, corr_scales=args.corr_scales_t,
         corr_lambda_s3=args.corr_lambda_s3 if args.corr_from else -1.0,
-        corr_sim_lo=args.corr_sim_lo, corr_sim_hi=args.corr_sim_hi,
+        corr_sim_lo=args.corr_sim_lo, corr_sim_hi=args.corr_sim_hi, corr_s3_gate=args.corr_s3_gate,
+        corr_s3_gate_lo=args.corr_s3_gate_lo, corr_s3_gate_hi=args.corr_s3_gate_hi,
         aredit_mask=bool(args.aredit_mask) and refine,
         aredit_start_scale=args.aredit_start_scale,
         aredit_end_scale=args.aredit_end_scale,
