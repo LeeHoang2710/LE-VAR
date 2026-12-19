@@ -23,7 +23,9 @@ except Exception:
 import torch
 import torch.nn as nn
 from infinity.models.aredit_editor import (AREditConfig, derive_neutral_source_prompt, align_prompt_tokens,
-                                          _allowed_mask, _per_scale, _controlled_ca_forward)
+                                          _allowed_mask, _per_scale, _controlled_ca_forward,
+                                          mask_schedule_weights, combine_mask_signals,
+                                          update_target_mask_cells, _select_budget_tokens)
 
 
 def main():
@@ -57,6 +59,27 @@ def main():
     out2 = _controlled_ca_forward(ca, xn, kvp, src_map, {0: 0, 2: 2})
     assert out1.shape == (1, 3, 8) and torch.isfinite(out1).all()
     assert out2.shape == (1, 3, 8) and torch.isfinite(out2).all()
+
+    # adaptive pipeline helpers: mask schedule, signal combination, add/keep/remove cell mask
+    assert mask_schedule_weights(3, 6, 1.0, 0.6, 0.3) == {3: 1.0, 4: 0.6, 5: 0.3, 6: 0.3}
+    assert mask_schedule_weights(4, 6, 1.0, 0.6, 0.3) == {4: 1.0, 5: 0.6, 6: 0.3}
+    ca_m = torch.zeros(4, 4); ca_m[0, 0] = 1.0
+    conf_m = torch.zeros(4, 4); conf_m[0, 0] = 1.0
+    flip_m = torch.zeros(4, 4); flip_m[0, 0] = 1.0
+    comb = combine_mask_signals(ca_m, conf_m, flip_m, (1 / 3, 1 / 3, 1 / 3))
+    assert comb.shape == (4, 4) and comb[0, 0] > 0.9 and comb[3, 3] < 0.1
+    dom = torch.ones(4, dtype=torch.bool)
+    sel = _select_budget_tokens(torch.tensor([0.1, 0.9, 0.3, 0.8]), dom, 0.5)
+    assert int(sel.sum().item()) == 2 and bool(sel[1]) and bool(sel[3])
+    T = torch.zeros(16, 16, dtype=torch.bool); T[4:12, 4:12] = True
+    B = torch.ones(16, 16, dtype=torch.bool)
+    S = torch.zeros(4, 4); S[0, 0] = 1.0; S[3, 3] = 1.0
+    T1, sup, cnt, info1 = update_target_mask_cells(T, B, S, 1.0, None, None, 0.55, 0.42, 0.30, 2)
+    assert T1[0:4, 0:4].any() and T1[12:16, 12:16].any()
+    S_low = torch.zeros(4, 4); S_low[1, 1] = 1.0
+    T2, sup, cnt, _ = update_target_mask_cells(T1, B, S_low, 1.0, sup, cnt, 0.55, 0.42, 0.30, 2)
+    T3, sup, cnt, info3 = update_target_mask_cells(T2, B, S_low, 1.0, sup, cnt, 0.55, 0.42, 0.30, 2)
+    assert T3[4:8, 4:8].any() and not T3[8:12, 8:12].any()
     print('aredit repro helper tests passed')
 
 

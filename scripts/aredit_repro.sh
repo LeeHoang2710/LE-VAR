@@ -51,6 +51,29 @@ export SOURCE_PROMPT_MODE="${SOURCE_PROMPT_MODE:-null}"
 export MASK_DILATE="${MASK_DILATE:-0}"
 export TOP_K="${TOP_K:-900}"
 export TOP_P="${TOP_P:-0.97}"
+# Adaptive retain=true pipeline (source image + mask + target prompt)
+export PIPELINE="${PIPELINE:-standard}"
+export REF_CONDITIONING="${REF_CONDITIONING:-null}"
+export REF_MASK_SCALE="${REF_MASK_SCALE:-6}"
+export REF_MASK_ALPHA="${REF_MASK_ALPHA:-0.5}"
+export REF_MASK_THRESH="${REF_MASK_THRESH:-0.25}"
+export REF_MASK_MAX_TOKENS="${REF_MASK_MAX_TOKENS:-128}"
+export APPROACH="${APPROACH:-1}"
+export APPROACH1_S3_THRESH="${APPROACH1_S3_THRESH:-0.20}"
+export APPROACH1_FORCE="${APPROACH1_FORCE:-auto}"
+export APPROACH2_S3_BUDGET="${APPROACH2_S3_BUDGET:-0.15}"
+export APPROACH2_S4_BUDGET="${APPROACH2_S4_BUDGET:-0.40}"
+export MASK_SCHEDULE="${MASK_SCHEDULE:-1.0,0.6,0.3}"
+export MASK_THRESH_ADD="${MASK_THRESH_ADD:-0.55}"
+export MASK_THRESH_KEEP="${MASK_THRESH_KEEP:-0.42}"
+export MASK_THRESH_REMOVE="${MASK_THRESH_REMOVE:-0.30}"
+export MASK_PERSIST="${MASK_PERSIST:-2}"
+export MASK_FREEZE_SCALE="${MASK_FREEZE_SCALE:-6}"
+export MASK_SIGNAL_WEIGHTS="${MASK_SIGNAL_WEIGHTS:-0.3333,0.3333,0.3334}"
+export MASK_CA_LAYER_START="${MASK_CA_LAYER_START:-8}"
+export MASK_CA_LAYER_END="${MASK_CA_LAYER_END:-24}"
+export MASK_CA_MODE="${MASK_CA_MODE:-token}"
+export ADAPTIVE_CA_TOKENS="${ADAPTIVE_CA_TOKENS:-action}"
 
 python3 "${SCRIPT:-tools/run_aredit.py}" \
     --pn 1M \
@@ -95,4 +118,26 @@ python3 "${SCRIPT:-tools/run_aredit.py}" \
     --top_p "${TOP_P}" \
     --trajectory "${TRAJECTORY:-1}" \
     --overwrite "${OVERWRITE:-0}" \
+    --edit_pipeline "${PIPELINE}" \
+    --ref_conditioning "${REF_CONDITIONING}" \
+    --ref_mask_scale "${REF_MASK_SCALE}" \
+    --ref_mask_alpha "${REF_MASK_ALPHA}" \
+    --ref_mask_thresh "${REF_MASK_THRESH}" \
+    --ref_mask_max_tokens "${REF_MASK_MAX_TOKENS}" \
+    --approach "${APPROACH}" \
+    --approach1_s3_thresh "${APPROACH1_S3_THRESH}" \
+    --approach1_force "${APPROACH1_FORCE}" \
+    --approach2_s3_budget "${APPROACH2_S3_BUDGET}" \
+    --approach2_s4_budget "${APPROACH2_S4_BUDGET}" \
+    --mask_schedule "${MASK_SCHEDULE}" \
+    --mask_thresh_add "${MASK_THRESH_ADD}" \
+    --mask_thresh_keep "${MASK_THRESH_KEEP}" \
+    --mask_thresh_remove "${MASK_THRESH_REMOVE}" \
+    --mask_persist "${MASK_PERSIST}" \
+    --mask_freeze_scale "${MASK_FREEZE_SCALE}" \
+    --mask_signal_weights "${MASK_SIGNAL_WEIGHTS}" \
+    --mask_ca_layer_start "${MASK_CA_LAYER_START}" \
+    --mask_ca_layer_end "${MASK_CA_LAYER_END}" \
+    --mask_ca_mode "${MASK_CA_MODE}" \
+    --adaptive_ca_tokens "${ADAPTIVE_CA_TOKENS}" \
     "$@"

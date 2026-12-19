@@ -9,8 +9,10 @@ Autoregressive Model* (Wang et al., ICCV 2025) — to our CPAM inputs:
 source image  +  source mask  +  target prompt
 ```
 
-Unlike the `edit1` branch, there is no CPAM CA mask refinement, AREDIT spatial mask heuristics,
-soft source retain, or scale-3/4 source-dominant rules. The pipeline follows AREdit directly.
+The default pipeline (`PIPELINE=standard`) follows AREdit directly: no CPAM CA mask refinement,
+AREDIT spatial mask heuristics, soft source retain, or scale-3/4 source-dominant rules. The new
+opt-in `PIPELINE=adaptive` section below adds retain-object scale-3/4 rules, 3-signal target-mask
+cell refinement, and null vs masked-image reference conditioning.
 
 ## What is implemented
 
@@ -128,14 +130,98 @@ bash scripts/aredit_repro.sh
 
 Foreground-only 55 cases: add `OBJECT_FILTER=foreground`.
 
+## Adaptive retain=true pipeline (new)
+
+`PIPELINE=adaptive` enables the retain-object oriented pipeline on the same inputs
+(`source image + given mask + target prompt`, no source prompt):
+
+1. **Reference pass conditioning (`REF_CONDITIONING`)**
+   - `null` (default): teacher-force source bits under Infinity's null prompt (i.e. `P_src` baseline),
+   - `mask`: build masked source-image tokens at `REF_MASK_SCALE` (default scale 6 = 12x12),
+     select tokens covered by the given mask (`REF_MASK_THRESH`, at most `REF_MASK_MAX_TOKENS`),
+     use them as cross-attention K/V alongside null text K/V, and blend their mean into the AdaLN
+     condition:
+     ```text
+     cond_src = REF_MASK_ALPHA * mean(masked image tokens) + (1 - REF_MASK_ALPHA) * cond_null
+     kvp_src  = [masked image tokens ; kvp_null]
+     ```
+     Still no source prompt generation.
+
+2. **Scales 1-2 frozen** exactly to source bits (1x1, 2x2).
+
+3. **Two scale-3/4 approaches (`APPROACH`)**
+   - **Approach 1** (`APPROACH=1`): at scale 3 compute a source-image + target-prompt decision score
+     from target-vs-source bit confidence `1 - p_tgt[src]`, strong-drop fraction
+     `mean(drop > tau_drop)`, and confident flip density; if `score >= APPROACH1_S3_THRESH`
+     (`APPROACH1_FORCE=auto`) edit scale 3 by target-supported flips and form the target mask from
+     scale 3; otherwise keep scale 3 source and start the target mask at scale 4. Scale 4 always
+     flips bits by target prompt. `APPROACH1_FORCE=edit|keep` overrides auto.
+   - **Approach 2** (`APPROACH=2`): target mask starts at scale 3. Scale 3 is source-dominant with a
+     low confident-flip budget (`APPROACH2_S3_BUDGET`, default 0.15 of gated cells); scale 4 uses a
+     larger flip budget (`APPROACH2_S4_BUDGET`, default 0.40). Scales 5-6 use source-bit reassembly
+     (`drop > AREDIT_TAU`) inside the target mask to preserve identity while refining details.
+
+4. **Per-scale add/keep/remove cell target mask**
+   Three model signals are computed at each active scale:
+   - `CA`: target-prompt cross-attention over target cue tokens (`ADAPTIVE_CA_TOKENS`,
+     layers `MASK_CA_LAYER_START..MASK_CA_LAYER_END`; `MASK_CA_MODE=token|sum`),
+   - `conf_change = 1 - mean_b p_tgt[source_bit]` (target wants the source bit changed),
+   - `flip_conf = mean_b(flipped_bit * p_tgt[sampled_bit])` (confident target flip density).
+
+   The signals are min-max normalised inside the loose bound and combined with
+   `MASK_SIGNAL_WEIGHTS=w_ca,w_conf,w_flip`. A support field is updated with the change weight
+   schedule:
+   - mask start scale 3: `A -> B -> C -> C` for scales 3, 4, 5, 6,
+   - mask start scale 4: `A -> B -> C` for scales 4, 5, 6,
+   with `MASK_SCHEDULE=A,B,C` and `A > B > C` (default `1.0,0.6,0.3`):
+   ```text
+   support_l = (1 - w_l) * support_{l-1} + w_l * S_l       (first active scale: prior = T_{l-1})
+   ```
+   Cell decisions on the current scale grid:
+   ```text
+   outside T and support > MASK_THRESH_ADD     -> add cell
+   inside T, support > MASK_THRESH_KEEP        -> strong keep (reset remove counter)
+   inside T, support >= MASK_THRESH_REMOVE     -> weak keep
+   inside T, support <  MASK_THRESH_REMOVE     -> remove vote; removed after MASK_PERSIST scales
+   ```
+   The mask freezes after `MASK_FREEZE_SCALE` (default 6); scales 7-13 continue source-bit
+   reassembly inside the frozen target mask.
+
+5. **Target mask outputs** (for HTML plotting later)
+   - `target_mask.png`: final pixel-grid target mask `T`,
+   - `aredit_maps.npz`: `target_mask`, per-scale `target_s{si}` cell maps, `mask_allowed`, `mask0`,
+   - `target_masks.png`: heatmap of the target mask at every scale,
+   - `grid.png` includes the target-mask overlay; `results.jsonl` includes `target_mask_area`,
+     `meta.s3_decision`, `meta.mask_schedule`.
+
+### Test the 2 x 2 matrix on server
+
+```bash
+# 5 default cases, null vs mask reference conditioning x Approach 1 vs 2
+PIPELINE=adaptive REF_CONDITIONING=null APPROACH=1 OUT_DIR=outputs/adaptive_null_a1 bash scripts/aredit_repro.sh
+PIPELINE=adaptive REF_CONDITIONING=mask APPROACH=1 OUT_DIR=outputs/adaptive_mask_a1 bash scripts/aredit_repro.sh
+PIPELINE=adaptive REF_CONDITIONING=null APPROACH=2 OUT_DIR=outputs/adaptive_null_a2 bash scripts/aredit_repro.sh
+PIPELINE=adaptive REF_CONDITIONING=mask APPROACH=2 OUT_DIR=outputs/adaptive_mask_a2 bash scripts/aredit_repro.sh
+
+# all 42 retain_object=true foreground records
+LIMIT=-1 SAMPLE_MIX= PIPELINE=adaptive REF_CONDITIONING=mask APPROACH=1 \
+  OUT_DIR=outputs/adaptive_mask_a1_all42 bash scripts/aredit_repro.sh
+```
+
+Useful adaptive overrides: `REF_MASK_ALPHA`, `REF_MASK_SCALE`, `REF_MASK_THRESH`,
+`APPROACH1_S3_THRESH`, `APPROACH1_FORCE`, `APPROACH2_S3_BUDGET`, `APPROACH2_S4_BUDGET`,
+`MASK_SCHEDULE`, `MASK_THRESH_ADD/KEEP/REMOVE`, `MASK_PERSIST`, `MASK_FREEZE_SCALE`,
+`MASK_SIGNAL_WEIGHTS`, `ADAPTIVE_CA_TOKENS`, `MASK_CA_LAYER_START/END`.
+
 ## Code
 
 - `infinity/models/aredit_editor.py` — AREdit cache pass, edit pass, drop mask, re-assembly,
-  attention control.
+  attention control, adaptive retain=true pipeline (`adaptive_aredit_edit`), mask conditioning,
+  target cell mask update.
 - `tools/run_aredit.py` — CPAM dataset runner (same data/mask/image loading and trajectory helper as
   `tools/run_cpam_edit.py`), outputs per-record folders with `source.png`, `recon.png`,
-  `edited.png`, `mask_allowed.png`, `aredit_maps.png/.npz`, `aredit_trajectory.png`,
-  `grid.png`.
+  `edited.png`, `mask_allowed.png`, `target_mask.png`, `aredit_maps.png/.npz`,
+  `target_masks.png` (adaptive), `aredit_trajectory.png`, `grid.png`.
 - `scripts/aredit_repro.sh` — default 5-case runner.
 - `tools/test_aredit_repro.py` — helper unit checks (no GPU/weights needed).
 

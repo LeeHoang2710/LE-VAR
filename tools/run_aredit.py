@@ -26,8 +26,9 @@ from PIL import Image
 from run_infinity import (add_common_arguments, load_tokenizer, load_visual_tokenizer, load_transformer,
                           encode_prompt, transform)
 from infinity.utils.dynamic_resolution import dynamic_resolution_h_w, h_div_w_templates
-from infinity.models.cpam_editor import load_cpam_mask, transform_mask, dilate_mask
-from infinity.models.aredit_editor import AREditConfig, aredit_edit, derive_neutral_source_prompt
+from infinity.models.cpam_editor import load_cpam_mask, transform_mask, dilate_mask, find_object_token_ids
+from infinity.models.aredit_editor import (AREditConfig, aredit_edit, adaptive_aredit_edit,
+                                           derive_neutral_source_prompt)
 from run_cpam_edit import (select_records, save_png, mask_png, mask_overlay, hstack, heat, save_trajectory)
 
 
@@ -72,6 +73,39 @@ def build_parser():
     parser.add_argument('--top_p', type=float, default=0.97)
     parser.add_argument('--trajectory', type=int, default=1, choices=[0, 1])
     parser.add_argument('--overwrite', type=int, default=0, choices=[0, 1])
+    # ---- adaptive retain=true pipeline (source image + mask + target prompt)
+    parser.add_argument('--edit_pipeline', type=str, default='standard', choices=['standard', 'adaptive'],
+                        help='standard: original AREdit reproduction; adaptive: retain=true scale3/4 + cell mask pipeline')
+    parser.add_argument('--ref_conditioning', type=str, default='null', choices=['null', 'mask'],
+                        help='reference pass conditioning: null prompt or masked source-image tokens')
+    parser.add_argument('--ref_mask_scale', type=int, default=6,
+                        help='1-based scale whose masked source tokens condition the mask reference pass')
+    parser.add_argument('--ref_mask_alpha', type=float, default=0.5,
+                        help='pooled image token blend weight in cond_src = alpha*img + (1-alpha)*null')
+    parser.add_argument('--ref_mask_thresh', type=float, default=0.25,
+                        help='select image reference token when its mask area fraction exceeds this')
+    parser.add_argument('--ref_mask_max_tokens', type=int, default=128)
+    parser.add_argument('--approach', type=int, default=1, choices=[1, 2],
+                        help='1: decide scale3 keep/edit; 2: scale3 source-dominant low flips')
+    parser.add_argument('--approach1_s3_thresh', type=float, default=0.20)
+    parser.add_argument('--approach1_force', type=str, default='auto', choices=['auto', 'edit', 'keep'])
+    parser.add_argument('--approach2_s3_budget', type=float, default=0.15)
+    parser.add_argument('--approach2_s4_budget', type=float, default=0.40)
+    parser.add_argument('--mask_schedule', type=str, default='1.0,0.6,0.3',
+                        help='mask-change weights A,B,C (A>B>C); from scale3 A,B,C,C / from scale4 A,B,C')
+    parser.add_argument('--mask_thresh_add', type=float, default=0.55)
+    parser.add_argument('--mask_thresh_keep', type=float, default=0.42)
+    parser.add_argument('--mask_thresh_remove', type=float, default=0.30)
+    parser.add_argument('--mask_persist', type=int, default=2)
+    parser.add_argument('--mask_freeze_scale', type=int, default=6)
+    parser.add_argument('--mask_signal_weights', type=str, default='0.3333,0.3333,0.3334',
+                        help='weights for CA,target-confidence,confident-flip signals')
+    parser.add_argument('--mask_ca_layer_start', type=int, default=8)
+    parser.add_argument('--mask_ca_layer_end', type=int, default=24)
+    parser.add_argument('--mask_ca_mode', type=str, default='token', choices=['token', 'sum'])
+    parser.add_argument('--adaptive_ca_tokens', type=str, default='action',
+                        choices=['action', 'content', 'object', 'all'],
+                        help='target prompt tokens used for the CA mask signal')
     return parser
 
 
@@ -91,6 +125,13 @@ def _parse_cfg(spec):
     if not vals:
         return 4.0
     return vals[0] if len(vals) == 1 else vals
+
+
+def _parse_floats(spec, default):
+    vals = [float(x) for x in str(spec).split(',') if x.strip() != '']
+    if len(vals) != len(default):
+        return list(default)
+    return vals
 
 
 def _load_source_prompt_file(path):
@@ -141,9 +182,11 @@ def main():
     todo = select_records(records, names=args.names, retain_filter=args.retain_filter,
                           object_filter=args.object_filter, sample_mix=args.sample_mix,
                           per_image=args.per_image, start=args.start, limit=args.limit)
-    print(f'[aredit] records={len(todo)} indices={[i for i, _ in todo]} gamma={args.aredit_gamma} '
-          f'tau_drop={args.aredit_tau_drop} cfg={args.cfg} mask_mode={args.aredit_mask_mode} '
-          f'bound={args.aredit_mask_bound} attention_control={args.attention_control}', flush=True)
+    print(f'[aredit] pipeline={args.edit_pipeline} records={len(todo)} indices={[i for i, _ in todo]} '
+          f'gamma={args.aredit_gamma} tau_drop={args.aredit_tau_drop} cfg={args.cfg} '
+          f'mask_mode={args.aredit_mask_mode} bound={args.aredit_mask_bound} '
+          f'attention_control={args.attention_control} ref_conditioning={args.ref_conditioning} '
+          f'approach={args.approach}', flush=True)
     with open(osp.join(args.out_dir, 'args.json'), 'w') as f:
         json.dump(vars(args), f, indent=2, default=str)
 
@@ -151,6 +194,8 @@ def main():
     vae = load_visual_tokenizer(args)
     infinity = load_transformer(vae, args)
 
+    sched = _parse_floats(args.mask_schedule, [1.0, 0.6, 0.3])
+    sig_w = _parse_floats(args.mask_signal_weights, [1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0])
     cfg = AREditConfig(
         gamma=args.aredit_gamma, tau_drop=args.aredit_tau_drop, cfg=_parse_cfg(args.cfg),
         tau_temp=args.tau, top_k=args.top_k, top_p=args.top_p, seed=args.seed,
@@ -158,6 +203,19 @@ def main():
         attention_control=bool(args.attention_control),
         attention_control_max_res=args.attention_control_max_res,
         source_prompt_mode=args.source_prompt_mode,
+        ref_conditioning=args.ref_conditioning, ref_mask_scale=args.ref_mask_scale,
+        ref_mask_alpha=args.ref_mask_alpha, ref_mask_thresh=args.ref_mask_thresh,
+        ref_mask_max_tokens=args.ref_mask_max_tokens,
+        approach=args.approach, approach1_s3_thresh=args.approach1_s3_thresh,
+        approach1_force=args.approach1_force,
+        approach2_s3_budget=args.approach2_s3_budget, approach2_s4_budget=args.approach2_s4_budget,
+        mask_schedule_a=sched[0], mask_schedule_b=sched[1], mask_schedule_c=sched[2],
+        mask_freeze_scale=args.mask_freeze_scale,
+        mask_thresh_add=args.mask_thresh_add, mask_thresh_keep=args.mask_thresh_keep,
+        mask_thresh_remove=args.mask_thresh_remove, mask_persist=args.mask_persist,
+        mask_w_ca=sig_w[0], mask_w_conf=sig_w[1], mask_w_flip=sig_w[2],
+        mask_ca_layer_start=args.mask_ca_layer_start, mask_ca_layer_end=args.mask_ca_layer_end,
+        mask_ca_mode=args.mask_ca_mode,
     )
 
     log_path = osp.join(args.out_dir, 'results.jsonl')
@@ -174,7 +232,10 @@ def main():
             continue
         print(f'[{pos}/{len(todo)}] index={idx} {rec["img_name"]} | {kind} | {prompt}', flush=True)
         try:
-            if args.source_prompt:
+            if args.edit_pipeline == 'adaptive':
+                # adaptive pipeline uses only src image + mask + target prompt (no source prompt)
+                source_prompt, source_prompt_source = None, f'ref_{args.ref_conditioning}'
+            elif args.source_prompt:
                 source_prompt, source_prompt_source = args.source_prompt, 'explicit'
             elif sp_by_idx.get(str(idx)) or sp_by_image.get(rec['img_name']):
                 source_prompt = sp_by_idx.get(str(idx)) or sp_by_image.get(rec['img_name'])
@@ -205,31 +266,56 @@ def main():
 
             src_ids = _token_ids(text_tokenizer, source_prompt) if source_prompt else None
             tgt_ids = _token_ids(text_tokenizer, prompt)
-            print(f'  source_prompt={source_prompt if source_prompt else "(null prompt)"!r}', flush=True)
+            cue_ids = None
+            if args.edit_pipeline == 'adaptive':
+                if args.adaptive_ca_tokens == 'all':
+                    cue_ids = list(range(max(len(tgt_ids) - 1, 1)))
+                else:
+                    cue_ids = find_object_token_ids(text_tokenizer, prompt, obj_prompt,
+                                                    mode=args.adaptive_ca_tokens)
+                print(f'  adaptive ref={args.ref_conditioning} approach={args.approach} '
+                      f'cue_tokens={len(cue_ids) if cue_ids is not None else 0}', flush=True)
+            else:
+                print(f'  source_prompt={source_prompt if source_prompt else "(null prompt)"!r}', flush=True)
             with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16, cache_enabled=True):
                 inp = transform(pil_img, tgt_h, tgt_w).unsqueeze(0).to(device)
                 src_bits = vae.encode(inp, scale_schedule=vae_scale_schedule)[3]
-                src_text_cond = encode_prompt(text_tokenizer, text_encoder, source_prompt) if source_prompt else None
                 tgt_text_cond = encode_prompt(text_tokenizer, text_encoder, prompt)
-                out = aredit_edit(infinity, vae, scale_schedule, vae_scale_schedule, src_bits,
-                                  src_text_cond, tgt_text_cond, mask_t, cfg,
-                                  src_token_ids=src_ids, tgt_token_ids=tgt_ids)
+                if args.edit_pipeline == 'adaptive':
+                    out = adaptive_aredit_edit(infinity, vae, scale_schedule, vae_scale_schedule,
+                                               src_bits, tgt_text_cond, mask_t, cfg,
+                                               cue_token_ids=cue_ids, tgt_token_ids=tgt_ids)
+                else:
+                    src_text_cond = encode_prompt(text_tokenizer, text_encoder, source_prompt) if source_prompt else None
+                    out = aredit_edit(infinity, vae, scale_schedule, vae_scale_schedule, src_bits,
+                                      src_text_cond, tgt_text_cond, mask_t, cfg,
+                                      src_token_ids=src_ids, tgt_token_ids=tgt_ids)
 
             src_np = ((inp[0] + 1) / 2).permute(1, 2, 0).mul(255).clamp(0, 255).to(torch.uint8).cpu().numpy()
+            mask_bound = out.get('mask_bound', out['mask'])
+            target_mask = out.get('target_mask', out['mask'])
             save_png(osp.join(rec_dir, 'source.png'), src_np)
             save_png(osp.join(rec_dir, 'mask_input.png'), mask_png(mask_t.float().cpu().numpy()))
             save_png(osp.join(rec_dir, 'recon.png'), out['recon'])
             save_png(osp.join(rec_dir, 'edited.png'), out['edited'])
-            save_png(osp.join(rec_dir, 'mask_allowed.png'), mask_png(out['mask']))
-            save_png(osp.join(rec_dir, 'grid.png'), hstack([
-                src_np, out['recon'], mask_overlay(src_np, out['mask0']),
-                mask_overlay(src_np, out['mask'], color=(0, 200, 0)), out['edited']]))
+            save_png(osp.join(rec_dir, 'mask_allowed.png'), mask_png(mask_bound))
+            save_png(osp.join(rec_dir, 'target_mask.png'), mask_png(target_mask))
+            grid_tiles = [src_np, out['recon'], mask_overlay(src_np, out['mask0']),
+                          mask_overlay(src_np, mask_bound, color=(0, 160, 255))]
+            if args.edit_pipeline == 'adaptive':
+                grid_tiles.append(mask_overlay(src_np, target_mask, color=(0, 200, 0)))
+            grid_tiles.append(out['edited'])
+            save_png(osp.join(rec_dir, 'grid.png'), hstack(grid_tiles))
 
-            # per-scale AREdit editable-token maps
+            # per-scale AREdit editable-token maps + target mask arrays
             tiles = []
             arrays = {f'edit_s{si}': m for si, m in enumerate(out['mask_maps'])}
-            arrays['mask_allowed'] = out['mask'].astype(np.float32)
+            arrays['mask_allowed'] = mask_bound.astype(np.float32)
             arrays['mask0'] = out['mask0'].astype(np.float32)
+            arrays['target_mask'] = target_mask.astype(np.float32)
+            if 'target_cell_maps' in out:
+                for si, tm in enumerate(out['target_cell_maps']):
+                    arrays[f'target_s{si}'] = np.asarray(tm, dtype=np.float32)
             np.savez_compressed(osp.join(rec_dir, 'aredit_maps.npz'), **arrays)
             for si, info in enumerate(out['scales']):
                 m = np.asarray(info['edit_map'], dtype=np.float32)
@@ -241,6 +327,18 @@ def main():
                     rows.append(hstack(tiles[i:i + 7]))
                 from run_cpam_edit import vstack
                 save_png(osp.join(rec_dir, 'aredit_maps.png'), vstack(rows))
+            if 'target_cell_maps' in out:
+                t_tiles = []
+                for si, tm in enumerate(out['target_cell_maps']):
+                    info = out['scales'][si]
+                    tag = f"T s{si + 1} {info['grid'][0]}x{info['grid'][1]}"
+                    t_tiles.append(heat(np.asarray(tm, dtype=np.float32), 128, tag))
+                rows = []
+                for i in range(0, len(t_tiles), 7):
+                    rows.append(hstack(t_tiles[i:i + 7]))
+                if rows:
+                    from run_cpam_edit import vstack
+                    save_png(osp.join(rec_dir, 'target_masks.png'), vstack(rows))
 
             if args.trajectory:
                 save_trajectory(osp.join(rec_dir, 'aredit'), osp.join(rec_dir, 'source.png'),
@@ -248,15 +346,19 @@ def main():
                                 mask_png(mask_t.float().cpu().numpy()), idx, 'aredit', prompt,
                                 vae, tgt_h, tgt_w, vae_scale_schedule, device)
 
-            m_px = np.array(Image.fromarray(mask_png(out['mask'])).resize(
+            m_px = np.array(Image.fromarray(mask_png(target_mask)).resize(
                 (src_np.shape[1], src_np.shape[0]), Image.NEAREST)) > 127
             diff = np.abs(out['edited'].astype(np.float32) - src_np.astype(np.float32)).mean(-1)
             change_in = float(diff[m_px].mean()) if m_px.any() else 0.0
             change_out = float(diff[~m_px].mean()) if (~m_px).any() else 0.0
+            meta = out.get('meta', {})
             with open(log_path, 'a') as f:
                 f.write(json.dumps(dict(
                     idx=idx, img_name=rec['img_name'], mask=mask_stem, kind=kind,
                     target_text=prompt, object_prompt=obj_prompt,
+                    edit_pipeline=args.edit_pipeline,
+                    ref_conditioning=args.ref_conditioning,
+                    approach=args.approach,
                     source_prompt=source_prompt if source_prompt else '(null)',
                     source_prompt_source=source_prompt_source,
                     source_prompt_mode=args.source_prompt_mode,
@@ -264,14 +366,17 @@ def main():
                     cfg=args.cfg, tau=args.tau, mask_mode=args.aredit_mask_mode,
                     mask_bound=args.aredit_mask_bound, attention_control=args.attention_control,
                     mask_area_input=float((mask_np > 0).mean()),
-                    mask_area_allowed=float((out['mask'] > 0.5).mean()),
+                    mask_area_allowed=float((mask_bound > 0.5).mean()),
+                    target_mask_area=float((target_mask > 0.5).mean()),
                     scale_edit_frac=[x['edit_frac'] for x in out['scales']],
                     scale_drop_mean=[x['drop_mean'] for x in out['scales']],
                     align_pairs=len(out['align_map']),
+                    meta=meta,
                     change_in=change_in, change_out=change_out,
                     edited=osp.join(rec_dir, 'edited.png'),
+                    target_mask=osp.join(rec_dir, 'target_mask.png'),
                 )) + '\n')
-            print(f'  saved {rec_dir}/edited.png | mask {float((out["mask"] > 0.5).mean()):.3f} | '
+            print(f'  saved {rec_dir}/edited.png | target mask {float((target_mask > 0.5).mean()):.3f} | '
                   f'change in/out {change_in:.1f}/{change_out:.1f} | edit frac '
                   f'{[round(x["edit_frac"], 3) for x in out["scales"]]}', flush=True)
         except Exception:

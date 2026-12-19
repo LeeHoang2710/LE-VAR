@@ -25,7 +25,7 @@ import torch.nn.functional as F
 
 from infinity.models.cpam_editor import (
     _encode_text, _pack, _bits_to_tokens, _src_token_bits, _to_np,
-    ca_probs, edited_self_attention, dilate_mask, head_word,
+    ca_probs, edited_self_attention, dilate_mask, head_word, token_maps,
 )
 from infinity.models.infinity import sample_with_top_k_top_p_also_inplace_modifying_logits_
 
@@ -48,6 +48,35 @@ class AREditConfig:
     attention_control: bool = False
     attention_control_max_res: int = 16   # apply cached source CA maps when max(h,w) <= this
     source_prompt_mode: str = 'null'      # 'null' | 'neutral' | 'target'
+
+    # ---- adaptive retain=true pipeline (adaptive_aredit_edit)
+    # Reference pass conditioning (no source prompt): null text vs masked source-image tokens.
+    ref_conditioning: str = 'null'        # 'null' | 'mask'
+    ref_mask_scale: int = 6               # 1-based scale whose source tokens condition the reference pass
+    ref_mask_alpha: float = 0.5           # cond_src = alpha*pooled_img + (1-alpha)*cond_null
+    ref_mask_thresh: float = 0.25         # token selected when area fraction of mask_hw > thresh
+    ref_mask_max_tokens: int = 128
+    approach: int = 1                     # 1: decide scale3 keep/edit; 2: scale3 source-dominant low flips
+    freeze_scales: int = 2                # 1-based number of coarse scales copied exactly (scales 1-2)
+    approach1_s3_thresh: float = 0.20     # decision score threshold for editing scale 3
+    approach1_force: str = 'auto'         # 'auto' | 'edit' | 'keep' (debug override)
+    approach2_s3_budget: float = 0.15     # fraction of gated scale-3 tokens allowed to flip
+    approach2_s4_budget: float = 0.40     # fraction of gated scale-4 tokens allowed to flip
+    # Mask change weight schedule A -> B -> C -> C (scale-3 start) or A -> B -> C (scale-4 start), A>B>C.
+    mask_schedule_a: float = 1.0
+    mask_schedule_b: float = 0.6
+    mask_schedule_c: float = 0.3
+    mask_freeze_scale: int = 6            # 1-based last scale that may update the target mask
+    mask_thresh_add: float = 0.55         # support > add  -> add cell outside T
+    mask_thresh_keep: float = 0.42        # support > keep -> strong keep inside T
+    mask_thresh_remove: float = 0.30      # support < remove for persist scales -> remove cell
+    mask_persist: int = 2                 # consecutive low-support scales before removing a cell
+    mask_w_ca: float = 1.0 / 3.0          # target-prompt cross-attention signal weight
+    mask_w_conf: float = 1.0 / 3.0        # target confidence for source bits (1 - p_tgt[src]) weight
+    mask_w_flip: float = 1.0 / 3.0        # confident flip density weight
+    mask_ca_layer_start: int = 8          # blocks [start, end) provide the CA signal
+    mask_ca_layer_end: int = 24
+    mask_ca_mode: str = 'token'           # 'token' or 'sum' (same as CPAM refinement CA cue)
 
 
 class _SelfCtx:
@@ -197,15 +226,190 @@ def _controlled_ca_forward(ca, xn, kvp, src_map: Optional[np.ndarray],
     return out.unsqueeze(0)
 
 
+def mask_schedule_weights(start_scale: int, end_scale: int = 6,
+                          a: float = 1.0, b: float = 0.6, c: float = 0.3) -> Dict[int, float]:
+    """Mask-change weights (1-based scales): scale-3 start -> A,B,C,C; scale-4 start -> A,B,C."""
+    abc = [float(a), float(b), float(c)]
+    out: Dict[int, float] = {}
+    for i, s in enumerate(range(int(start_scale), int(end_scale) + 1)):
+        out[s] = abc[i] if i < 3 else float(c)
+    return out
+
+
+def _domain_minmax(x: torch.Tensor, domain: Optional[torch.Tensor] = None) -> torch.Tensor:
+    """Min-max normalise a 2-D map to [0, 1] inside a domain (constant -> zeros)."""
+    x = x.float()
+    mask = domain if (domain is not None and bool(domain.any())) else torch.ones_like(x, dtype=torch.bool)
+    vals = x[mask]
+    lo, hi = vals.min(), vals.max()
+    if float((hi - lo).item()) < 1e-6:
+        return torch.zeros_like(x)
+    return ((x - lo) / (hi - lo)).clamp(0.0, 1.0)
+
+
+def combine_mask_signals(ca_map: torch.Tensor, conf_change_map: torch.Tensor,
+                         flip_conf_map: torch.Tensor, weights: Tuple[float, float, float],
+                         domain: Optional[torch.Tensor] = None) -> torch.Tensor:
+    """Combine the 3 target-mask signals into one [h, w] support map in [0, 1].
+
+    Signals (from the notes):
+      ca_map          target-prompt cross-attention over target cue tokens;
+      conf_change_map 1 - p_tgt[source_bit], target confidence that the source bit should change;
+      flip_conf_map   confident flip density after target sampling (flip * p_tgt[new_bit]).
+    Each map is min-max normalised inside the loose bound, then weighted-averaged.
+    """
+    w = [max(float(v), 0.0) for v in weights]
+    ws = sum(w)
+    if ws <= 0:
+        w, ws = [1.0, 1.0, 1.0], 3.0
+    s = (w[0] * _domain_minmax(ca_map, domain) +
+         w[1] * _domain_minmax(conf_change_map, domain) +
+         w[2] * _domain_minmax(flip_conf_map, domain)) / ws
+    return s.clamp(0.0, 1.0)
+
+
+def _cell_to_pixel(cell: torch.Tensor, H: int, W: int) -> torch.Tensor:
+    return F.interpolate(cell.float()[None, None], size=(H, W), mode='nearest')[0, 0] > 0.5
+
+
+def update_target_mask_cells(target_mask: torch.Tensor, bound: torch.Tensor,
+                             signal_cell: torch.Tensor, weight: float,
+                             support_prev: Optional[torch.Tensor],
+                             remove_count: Optional[torch.Tensor],
+                             thresh_add: float = 0.55, thresh_keep: float = 0.42,
+                             thresh_remove: float = 0.30, persist: int = 2):
+    """Per-scale add/keep/remove target-mask update on the current scale's cell grid.
+
+    target_mask / bound: bool [H, W] pixel grid. signal_cell: [h, w] combined support from the 3
+    model signals. weight: mask-change schedule weight A/B/C for this scale.
+
+    A continuous support field is updated as support = (1 - weight) * support_prev + weight * S
+    (first active scale: support = (1 - weight) * T_prev + weight * S). Cells are then classified:
+      outside T, support > thresh_add                  -> add
+      inside T,  support > thresh_keep                 -> keep (strong, reset remove counter)
+      inside T,  thresh_remove <= support <= keep      -> keep (weak)
+      inside T,  support < thresh_remove               -> remove vote; removed after `persist` scales
+    Returns (new_target_mask, new_support_pix, new_remove_count, info).
+    """
+    H, W = target_mask.shape
+    h, w = signal_cell.shape
+    T_prev = target_mask.bool()
+    bound = bound.bool()
+    S_pix = F.interpolate(signal_cell.float()[None, None], size=(H, W), mode='bilinear',
+                          align_corners=False)[0, 0].clamp(0.0, 1.0)
+    wgt = float(max(0.0, min(1.0, weight)))
+    if support_prev is None:
+        support = (1.0 - wgt) * T_prev.float() + wgt * S_pix
+    else:
+        support = (1.0 - wgt) * support_prev.float() + wgt * S_pix
+    support = support.clamp(0.0, 1.0)
+    support_cell = _frac_mask(support, h, w)
+    prev_cell = _frac_mask(T_prev.float(), h, w)
+    inside = prev_cell >= 0.5
+    add_cell = (~inside) & (support_cell > thresh_add)
+    keep_strong_cell = inside & (support_cell > thresh_keep)
+    keep_weak_cell = inside & (support_cell >= thresh_remove) & (~keep_strong_cell)
+    remove_vote_cell = inside & (support_cell < thresh_remove)
+
+    add_pix = _cell_to_pixel(add_cell, H, W) & bound & (~T_prev)
+    vote_pix = _cell_to_pixel(remove_vote_cell, H, W) & T_prev
+    strong_pix = _cell_to_pixel(keep_strong_cell, H, W) & T_prev
+    old_cnt = torch.zeros((H, W), dtype=torch.int32, device=target_mask.device) \
+        if remove_count is None else remove_count.to(device=target_mask.device, dtype=torch.int32)
+    cnt = torch.where(vote_pix, old_cnt + 1, torch.zeros_like(old_cnt))
+    cnt = torch.where(strong_pix | add_pix, torch.zeros_like(cnt), cnt)
+    removal_pix = T_prev & (cnt >= max(int(persist), 1))
+    T_new = ((T_prev & (~removal_pix)) | add_pix) & bound
+    if not bool(T_new.any()):
+        T_new = (T_prev & bound) | add_pix
+        if not bool(T_new.any()):
+            ys, xs = torch.nonzero(bound, as_tuple=True)
+            if ys.numel():
+                cell_max = support_cell.clone()
+                cell_max[~(_frac_mask(bound.float(), h, w) > 0)] = -1.0
+                idx = int(cell_max.argmax().item())
+                cy, cx = divmod(idx, w)
+                ym0, ym1 = int(cy * H / h), max(int((cy + 1) * H / h), int(cy * H / h) + 1)
+                xm0, xm1 = int(cx * W / w), max(int((cx + 1) * W / w), int(cx * W / w) + 1)
+                T_new[ym0:ym1, xm0:xm1] = True
+                T_new &= bound
+    info = dict(
+        add_cells=int(add_cell.sum().item()), keep_strong_cells=int(keep_strong_cell.sum().item()),
+        keep_weak_cells=int(keep_weak_cell.sum().item()), remove_vote_cells=int(remove_vote_cell.sum().item()),
+        removed_pixels=int(removal_pix.sum().item()), added_pixels=int(add_pix.sum().item()),
+        support_mean=float(support_cell.mean().item()), support_max=float(support_cell.max().item()),
+        weight=wgt,
+    )
+    return T_new, support, cnt, info
+
+
+def build_mask_conditioning(model, vae, scale_schedule, vae_scale_schedule, src_bits, mask_hw,
+                            device, cfg: AREditConfig, cond_null: torch.Tensor, kvp_null: torch.Tensor):
+    """Mask conditioning for the reference pass: masked source-image tokens + null text.
+
+    Build source image token embeddings at `ref_mask_scale` (1-based), select tokens covered by the
+    given mask, feed them in the model's D-space cross-attention K/V alongside the null text K/V,
+    and blend their mean into the AdaLN pooled condition:
+        cond_src = alpha * pooled_masked_tokens + (1 - alpha) * cond_null
+        kvp_src  = [masked_tokens ; kvp_null]
+    No source prompt is used.
+    Returns (cond_src [1,D], kvp_src [N,D], meta dict).
+    """
+    n = len(scale_schedule)
+    ref_si = max(0, min(n - 1, int(cfg.ref_mask_scale) - 1))
+    _, vh, vw = vae_scale_schedule[ref_si]
+    up_mode = vae.quantizer.z_interplote_up
+    bits_ref = src_bits[ref_si].to(device).reshape(1, 1, vh, vw, -1)
+    codes = vae.quantizer.lfq.indices_to_codes(bits_ref, label_type='bit_label')
+    tokens = _bits_to_tokens(model, codes, vae_scale_schedule[ref_si], up_mode)[0].float()  # [L,D]
+    ph, pw = int(scale_schedule[ref_si][1]), int(scale_schedule[ref_si][2])
+    frac = _frac_mask(mask_hw.to(device).float(), ph, pw).flatten()
+    sel = frac > float(cfg.ref_mask_thresh)
+    if not bool(sel.any()):
+        sel[int(frac.argmax().item())] = True
+    max_toki = max(1, int(cfg.ref_mask_max_tokens))
+    if int(sel.sum().item()) > max_toki:
+        top = torch.topk(frac, max_toki).indices
+        sel = torch.zeros_like(sel, dtype=torch.bool)
+        sel[top] = True
+    img_kv = tokens[sel].float()
+    img_pool = img_kv.mean(0, keepdim=True).float()                         # [1, D]
+    alpha = float(max(0.0, min(1.0, cfg.ref_mask_alpha)))
+    cond_src = (alpha * img_pool + (1.0 - alpha) * cond_null.float()).float()
+    kvp_src = torch.cat([img_kv, kvp_null.float()], dim=0).contiguous()     # [N_img + N_text, D]
+    meta = dict(ref_conditioning='mask', ref_scale=int(ref_si + 1), n_img_tokens=int(img_kv.shape[0]),
+                n_text_tokens=int(kvp_null.shape[0]), alpha=alpha, mask_thresh=float(cfg.ref_mask_thresh))
+    return cond_src, kvp_src, meta
+
+
+def _select_budget_tokens(score_tok: torch.Tensor, gate_tok: torch.Tensor, budget: float) -> torch.Tensor:
+    """Select at most budget * (#gated tokens) tokens with the highest non-negative score."""
+    selected = torch.zeros_like(gate_tok, dtype=torch.bool)
+    n_gate = int(gate_tok.sum().item())
+    if budget <= 0.0 or n_gate == 0:
+        return selected
+    k = min(n_gate, max(1, int(np.ceil(float(budget) * n_gate))))
+    scores = torch.where(gate_tok, score_tok.float(), torch.full_like(score_tok.float(), -1.0))
+    vals, inds = torch.topk(scores, k)
+    selected[inds[vals > 0]] = True
+    return selected
+
+
 @torch.no_grad()
 def build_source_cache(model, vae, scale_schedule, vae_scale_schedule, src_bits, src_kv_raw,
-                       device, capture_attn: bool = False, attn_max_res: int = 16):
-    """AREdit Alg. 1 cache pass: teacher-force source bits under the source reference prompt.
+                       device, capture_attn: bool = False, attn_max_res: int = 16,
+                       cond_kv: Optional[Tuple[torch.Tensor, torch.Tensor]] = None):
+    """AREdit Alg. 1 cache pass: teacher-force source bits under the source reference condition.
 
     src_kv_raw is either the encoded source prompt features, or the model's null prompt features
-    (IMBA-only mode: source image + mask + target prompt, no separate source text).
+    (IMBA-only mode: source image + mask + target prompt, no separate source text). ``cond_kv``
+    optionally supplies pre-built (cond_src, kvp_src), used by mask conditioning.
     """
-    cond_src, kvp_src = _encode_text(model, src_kv_raw)
+    if cond_kv is not None:
+        cond_src, kvp_src = cond_kv
+        cond_src = cond_src.float()
+    else:
+        cond_src, kvp_src = _encode_text(model, src_kv_raw)
     with torch.autocast('cuda', enabled=False):
         gss_src = model.shared_ada_lin(cond_src.float()).float().contiguous()   # [1,1,6,C]
     kvp_src = kvp_src.float()
@@ -404,3 +608,331 @@ def aredit_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
     return dict(edited=edited, recon=cache['recon'], mask=_to_np(allowed.float()),
                 mask0=_to_np(mask_hw), scales=log_scales, mask_maps=mask_maps,
                 align_map={int(k): int(v) for k, v in align.items()})
+
+
+@torch.no_grad()
+def adaptive_aredit_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
+                         tgt_text_cond, mask_hw, cfg: AREditConfig,
+                         cue_token_ids: Optional[Sequence[int]] = None,
+                         src_token_ids: Optional[Sequence[int]] = None,
+                         tgt_token_ids: Optional[Sequence[int]] = None):
+    """Adaptive retain-object editing on IMBA inputs: source image + given mask + target prompt.
+
+    Reference pass: teacher-force source bits under either
+      * cfg.ref_conditioning='null': Infinity null text prompt, or
+      * cfg.ref_conditioning='mask': masked source-image tokens + null text.
+    Scales 1-2 are frozen to source bits. Scale 3/4 behaviour follows cfg.approach:
+      Approach 1: decide from source bits + target prompt whether scale 3 is kept (target mask starts
+                  at scale 4) or flipped (target mask starts at scale 3); scale 4 always flips by prompt.
+      Approach 2: scale 3 source-dominant with a small flip budget, scale 4 a larger flip budget;
+                  target mask starts at scale 3.
+    Scales 4..6 (and later scales with frozen mask) keep identity by source-bit reassembly while the
+    target cell mask is refined with the 3-signal add/keep/remove algorithm and the schedule weights
+    (A->B->C->C from scale 3, A->B->C from scale 4). Mask stops updating after scale 6; scales 7-13
+    continue target-prompt reassembly inside the frozen target mask.
+
+    Returns dict with edited/recon uint8 images, mask (final target mask), target_mask, mask0,
+    mask_bound, per-scale stats, mask_maps (flipped-bit fraction per scale), target_cell_maps,
+    and meta (conditioning/decision/schedule info).
+    """
+    device = mask_hw.device
+    n = len(scale_schedule)
+    if cfg.ref_conditioning not in ('null', 'mask'):
+        raise ValueError("ref_conditioning must be 'null' or 'mask'")
+    if int(cfg.approach) not in (1, 2):
+        raise ValueError('approach must be 1 or 2')
+    if cfg.approach1_force not in ('auto', 'edit', 'keep'):
+        raise ValueError("approach1_force must be 'auto', 'edit' or 'keep'")
+    freeze = max(0, min(n, int(cfg.freeze_scales)))
+    freeze_scale = max(1, min(n, int(cfg.mask_freeze_scale)))
+    mask_start_limit = max(freeze + 1, 3)          # mask work begins at scale 3 (1-based) at the earliest
+
+    # ---- target + null text conditioning
+    kv_tgt_raw, lens_t = tgt_text_cond[0], tgt_text_cond[1]
+    lt = int(lens_t[0])
+    cond_tgt, kvp_tgt = _encode_text(model, kv_tgt_raw)
+    kv_null_raw = model.cfg_uncond[:lt].to(device=kv_tgt_raw.device, dtype=kv_tgt_raw.dtype)
+    cond_null, kvp_null = _encode_text(model, kv_null_raw)
+    cond_tgt, cond_null = cond_tgt.float(), cond_null.float()
+    kvp_tgt, kvp_null = kvp_tgt.float(), kvp_null.float()
+    n_rows = 2
+    cond = torch.cat([cond_tgt, cond_null], dim=0).float()
+    with torch.autocast('cuda', enabled=False):
+        gss = model.shared_ada_lin(cond.float()).float().contiguous()
+    packed_rows = _pack([kvp_tgt, kvp_null])
+    packed_null = _pack([kvp_null])
+
+    # ---- reference pass: image-only source bit confidence (null or mask conditioning)
+    mask_cond_meta: Dict = dict(ref_conditioning='null', ref_scale=None, n_img_tokens=0, n_text_tokens=lt,
+                                alpha=0.0, mask_thresh=None)
+    if cfg.ref_conditioning == 'mask':
+        cond_src, kvp_src, mask_cond_meta = build_mask_conditioning(
+            model, vae, scale_schedule, vae_scale_schedule, src_bits, mask_hw, device, cfg,
+            cond_null, kvp_null)
+        cache = build_source_cache(model, vae, scale_schedule, vae_scale_schedule, src_bits, None,
+                                   device, capture_attn=False, cond_kv=(cond_src, kvp_src))
+    else:
+        cache = build_source_cache(model, vae, scale_schedule, vae_scale_schedule, src_bits,
+                                   kv_null_raw, device, capture_attn=False)
+
+    # ---- masks: bound = loose allowed region; target mask T starts at M0 inside bound
+    bound_pix = _allowed_mask(mask_hw.to(device), cfg).bool()
+    target_pix = (mask_hw.to(device) > 0.5) & bound_pix
+    if not bool(target_pix.any()):
+        target_pix = bound_pix.clone()
+    H, W = int(target_pix.shape[0]), int(target_pix.shape[1])
+    remove_count = torch.zeros((H, W), dtype=torch.int32, device=device)
+    support_pix = None
+    target_cell_maps: List[np.ndarray] = []
+
+    # target text cue tokens for the cross-attention signal
+    if cue_token_ids is None or len(cue_token_ids) == 0:
+        cue_ids = list(range(max(kvp_tgt.shape[0] - 1, 1)))
+    else:
+        cue_ids = [int(i) for i in cue_token_ids if 0 <= int(i) < kvp_tgt.shape[0]]
+    if not cue_ids:
+        cue_ids = list(range(kvp_tgt.shape[0]))
+
+    rope_grid = model.rope2d_freqs_grid
+    up_mode = vae.quantizer.z_interplote_up
+    self_ctx = _SelfCtx(scale_schedule, rope_grid)
+    chunks = _chunks(model)
+    cfg_vals = _per_scale(cfg.cfg, n)
+    tau_vals = _per_scale(cfg.tau_temp, n)
+    rng = None
+    if cfg.seed is not None:
+        model.rng.manual_seed(cfg.seed)
+        rng = model.rng
+
+    # mask schedule starts at scale 3 for Approach 2; Approach 1 decides at scale 3.
+    mask_start_1based: Optional[int] = None
+    weights_by_scale: Dict[int, float] = {}
+    if int(cfg.approach) == 2:
+        mask_start_1based = max(3, freeze + 1)
+        weights_by_scale = mask_schedule_weights(mask_start_1based, freeze_scale,
+                                                 cfg.mask_schedule_a, cfg.mask_schedule_b, cfg.mask_schedule_c)
+    s3_decision: Optional[Dict] = None
+    meta: Dict = dict(pipeline='adaptive', ref_conditioning=cfg.ref_conditioning,
+                      ref_mask=mask_cond_meta, approach=int(cfg.approach), freeze_scales=freeze,
+                      mask_freeze_scale=freeze_scale, target_mask_area=float(target_pix.float().mean().item()),
+                      mask_schedule={}, s3_decision=None)
+
+    log_scales = []
+    mask_maps = []
+    _reset_kv_cache(model, True)
+    stage = cond.unsqueeze(1) + model.pos_start.expand(n_rows, 1, -1)
+    summed_e = None
+    try:
+        for si, pn in enumerate(scale_schedule):
+            _, vh, vw = vae_scale_schedule[si]
+            pn_h, pn_w = int(pn[1]), int(pn[2])
+            self_ctx.si = si
+            stage = stage.float()
+            scale_1b = si + 1
+            do_mask_scale = (scale_1b >= mask_start_limit and scale_1b <= freeze_scale)
+            ca_acc = {'sum': None, 'cnt': 0}
+            layer_idx = 0
+            for chunk_idx, chunk in enumerate(chunks):
+                if ((model.add_lvl_embeding_only_first_block and chunk_idx == 0)
+                        or not model.add_lvl_embeding_only_first_block):
+                    stage = model.add_lvl_embeding(stage, si, scale_schedule, need_to_pad=0)
+                for blk in chunk:
+                    def ca_fn(b, xn, _si=si, _li=layer_idx):
+                        if (do_mask_scale and (mask_start_1based is None or _si + 1 >= mask_start_1based)
+                                and cfg.mask_ca_layer_start <= _li < cfg.mask_ca_layer_end):
+                            attn = ca_probs(b, xn[:1], kvp_tgt)                # [H, L, N]
+                            if cfg.mask_ca_mode == 'token':
+                                per = token_maps(attn, cue_ids)                # [H, L]
+                            else:
+                                per = attn[..., cue_ids].sum(-1)
+                            a = per.mean(0)                                    # [L]
+                            ca_acc['sum'] = a if ca_acc['sum'] is None else ca_acc['sum'] + a
+                            ca_acc['cnt'] += 1
+                        return b.ca(xn, packed_rows).float()
+                    stage = _block_forward(blk, stage, gss, scale_schedule, rope_grid, si,
+                                           self_ctx, layer_idx, ca_fn)
+                    layer_idx += 1
+
+            logits_rows = model.get_logits(stage, cond).float()
+            raw_e, raw_u = logits_rows[0:1], logits_rows[1:2]
+            bits_src = src_bits[si].to(device).reshape(1, 1, vh, vw, -1)
+            b_tok = cache['src_tok'][si].to(device)                            # [L, d']
+            L, n_bits = b_tok.shape
+            info = dict(si=si, scale=scale_1b, grid=[pn_h, pn_w], reused=False, phase='frozen',
+                        edit_frac=0.0, flip_frac=0.0, drop_mean=0.0,
+                        edit_map=np.zeros((pn_h, pn_w), np.float32),
+                        target_mask_area=float(target_pix.float().mean().item()))
+
+            if si < freeze:
+                # Freeze scales 1-2 exactly to source bits.
+                bits_edit = bits_src
+                edit_map_np = np.zeros((pn_h, pn_w), np.float32)
+            else:
+                # ---- target sampling (CFG + temperature + top-k/top-p)
+                logits_e = raw_e.mul(1.0 / max(tau_vals[si], 1e-8))
+                logits_u = raw_u.mul(1.0 / max(tau_vals[si], 1e-8))
+                w_cfg = cfg_vals[si]
+                logits = w_cfg * logits_e + (1.0 - w_cfg) * logits_u if w_cfg != 1.0 else logits_e
+                idx = sample_with_top_k_top_p_also_inplace_modifying_logits_(
+                    logits.reshape(1, -1, 2), rng=rng, top_k=cfg.top_k, top_p=cfg.top_p,
+                    num_samples=1)[:, :, 0]
+                idx = idx.reshape(1, pn_h, pn_w, -1)
+                idx_flat = idx.reshape(L, n_bits)
+                pe = raw_e.reshape(L, n_bits, 2).softmax(-1)
+                p_tgt_src = pe.gather(-1, b_tok.unsqueeze(-1)).squeeze(-1)      # [L,d]
+                p_src = cache['p_src'][si].to(device)
+                drop = p_src - p_tgt_src                                        # AREdit probability drop
+                p_tgt_new = pe.gather(-1, idx_flat.unsqueeze(-1)).squeeze(-1)   # target confidence in sampled bit
+                flip_raw = idx_flat != b_tok
+                flip_conf_bits = flip_raw.float() * p_tgt_new
+                token_flip_conf = flip_conf_bits.mean(-1)                       # [L]
+                token_flip_frac = flip_raw.float().mean(-1)
+                token_src_conf = p_tgt_src.mean(-1)                             # [L]
+                token_drop_frac = (drop > float(cfg.tau_drop)).float().mean(-1)
+                src_conf_map = token_src_conf.view(pn_h, pn_w)
+                conf_change_map = (1.0 - src_conf_map).clamp(0.0, 1.0)
+                flip_conf_map = token_flip_conf.view(pn_h, pn_w).clamp(0.0, 1.0)
+                drop_frac_map = token_drop_frac.view(pn_h, pn_w)
+                if ca_acc['sum'] is not None and ca_acc['cnt'] > 0:
+                    ca_map = (ca_acc['sum'] / ca_acc['cnt']).view(pn_h, pn_w)
+                else:
+                    ca_map = torch.zeros((pn_h, pn_w), device=device, dtype=torch.float32)
+                bound_cell = _frac_mask(bound_pix.float(), pn_h, pn_w) > 0.0
+                if not bool(bound_cell.any()):
+                    bound_cell = torch.ones((pn_h, pn_w), dtype=torch.bool, device=device)
+                support_sig = combine_mask_signals(
+                    ca_map, conf_change_map, flip_conf_map,
+                    (cfg.mask_w_ca, cfg.mask_w_conf, cfg.mask_w_flip), domain=bound_cell)
+
+                # ---- Approach 1 scale-3 decision (source image + target prompt signals)
+                allow_scale3_edit = True
+                if int(cfg.approach) == 1 and scale_1b == 3:
+                    active = bound_cell
+                    disagree = (1.0 - token_src_conf.view(pn_h, pn_w))[active].mean()
+                    flip_cf = token_flip_conf.view(pn_h, pn_w)[active].mean()
+                    drop_fr = drop_frac_map[active].mean()
+                    decision_score = (disagree + flip_cf + drop_fr) / 3.0
+                    if cfg.approach1_force == 'edit':
+                        edit_s3 = True
+                    elif cfg.approach1_force == 'keep':
+                        edit_s3 = False
+                    else:
+                        edit_s3 = bool(float(decision_score.item()) >= float(cfg.approach1_s3_thresh))
+                    s3_decision = dict(
+                        disagree=float(disagree.item()), flip_conf=float(flip_cf.item()),
+                        drop_frac=float(drop_fr.item()), score=float(decision_score.item()),
+                        threshold=float(cfg.approach1_s3_thresh), edit_s3=edit_s3,
+                        forced=cfg.approach1_force,
+                    )
+                    meta['s3_decision'] = s3_decision
+                    if edit_s3:
+                        mask_start_1based = 3
+                        weights_by_scale = mask_schedule_weights(
+                            3, freeze_scale, cfg.mask_schedule_a, cfg.mask_schedule_b, cfg.mask_schedule_c)
+                    else:
+                        mask_start_1based = 4
+                        weights_by_scale = mask_schedule_weights(
+                            4, freeze_scale, cfg.mask_schedule_a, cfg.mask_schedule_b, cfg.mask_schedule_c)
+                    meta['mask_schedule'] = {int(k): float(v) for k, v in weights_by_scale.items()}
+                    allow_scale3_edit = edit_s3
+
+                # ---- per-scale add/keep/remove target-mask update (3 model signals)
+                mask_updated = False
+                mask_update_info = None
+                if (mask_start_1based is not None and scale_1b in weights_by_scale
+                        and scale_1b >= mask_start_1based):
+                    w_mask = float(weights_by_scale[scale_1b])
+                    target_pix, support_pix, remove_count, mask_update_info = update_target_mask_cells(
+                        target_pix, bound_pix, support_sig, w_mask, support_pix, remove_count,
+                        thresh_add=cfg.mask_thresh_add, thresh_keep=cfg.mask_thresh_keep,
+                        thresh_remove=cfg.mask_thresh_remove, persist=cfg.mask_persist)
+                    mask_updated = True
+                    info['mask_weight'] = w_mask
+                    info['mask_update'] = mask_update_info
+                    info['support_mean'] = float(support_sig.mean().item())
+                    # also store signal maps for diagnostics/HTML later
+                    info['signal_ca'] = _to_np(ca_map)
+                    info['signal_conf_change'] = _to_np(conf_change_map)
+                    info['signal_flip_conf'] = _to_np(flip_conf_map)
+                    info['signal_support'] = _to_np(support_sig)
+
+                # ---- flip selection: gated to current target mask T
+                if bool(target_pix.any()):
+                    gate_tok = _frac_mask(target_pix.float(), pn_h, pn_w).flatten() > 0.5
+                else:
+                    gate_tok = _frac_mask(bound_pix.float(), pn_h, pn_w).flatten() > 0.5
+                strong_drop = drop > float(cfg.tau_drop)
+                if scale_1b == 3 and int(cfg.approach) == 1 and not allow_scale3_edit:
+                    flip_bits = torch.zeros_like(strong_drop, dtype=torch.bool)
+                    info['phase'] = 'scale3_kept'
+                elif scale_1b == 3 and int(cfg.approach) == 1 and allow_scale3_edit:
+                    # Approach 1 edit scale 3: flip bits supported by target prompt inside target mask
+                    flip_bits = strong_drop & gate_tok.unsqueeze(-1)
+                    info['phase'] = 'approach1_scale3_edit'
+                elif scale_1b == 3 and int(cfg.approach) == 2:
+                    # Approach 2 scale 3: source-dominant + low confident flip budget
+                    sel_tok = _select_budget_tokens(token_flip_conf, gate_tok, cfg.approach2_s3_budget)
+                    flip_bits = strong_drop & sel_tok.unsqueeze(-1) & gate_tok.unsqueeze(-1)
+                    info['phase'] = 'approach2_scale3_budget'
+                    info['flip_budget'] = float(cfg.approach2_s3_budget)
+                    info['selected_tokens'] = int(sel_tok.sum().item())
+                elif scale_1b == 4 and int(cfg.approach) == 1:
+                    # Approach 1 scale 4: flip bits by target prompt inside target mask
+                    flip_bits = strong_drop & gate_tok.unsqueeze(-1)
+                    info['phase'] = 'approach1_scale4_flip'
+                elif scale_1b == 4 and int(cfg.approach) == 2:
+                    # Approach 2 scale 4: larger confident flip budget
+                    sel_tok = _select_budget_tokens(token_flip_conf, gate_tok, cfg.approach2_s4_budget)
+                    flip_bits = strong_drop & sel_tok.unsqueeze(-1) & gate_tok.unsqueeze(-1)
+                    info['phase'] = 'approach2_scale4_budget'
+                    info['flip_budget'] = float(cfg.approach2_s4_budget)
+                    info['selected_tokens'] = int(sel_tok.sum().item())
+                else:
+                    # scales 5-6 identity-preserving refinement and scales 7-13 fine details:
+                    # AREdit bit reassembly inside frozen/current target mask (default = source bits)
+                    flip_bits = strong_drop & gate_tok.unsqueeze(-1)
+                    info['phase'] = 'reassembly_refine' if scale_1b <= freeze_scale else 'reassembly_frozen'
+
+                tok_flat = torch.where(flip_bits, idx_flat, b_tok).view(1, pn_h, pn_w, -1)
+                flip_final = (tok_flat.reshape(L, n_bits) != b_tok).float().mean(-1).view(pn_h, pn_w)
+                edit_map_np = _to_np(flip_final)
+                info['edit_frac'] = float(flip_final.mean().item())
+                info['flip_frac'] = float(flip_final.mean().item())
+                info['proposed_flip_frac'] = float(token_flip_frac.mean().item())
+                info['drop_mean'] = float(drop.mean().item())
+                info['edit_map'] = edit_map_np
+                info['mask_updated'] = mask_updated
+                if mask_update_info is not None:
+                    info['mask_update'] = mask_update_info
+                tok = tok_flat
+                if model.apply_spatial_patchify:
+                    tok = F.pixel_shuffle(tok.permute(0, 3, 1, 2), 2).permute(0, 2, 3, 1)
+                bits_edit = tok.unsqueeze(1)
+
+            info['target_mask_area'] = float(target_pix.float().mean().item())
+            log_scales.append(info)
+            mask_maps.append(edit_map_np)
+            target_cell_maps.append(_to_np(_frac_mask(target_pix.float(), pn_h, pn_w)))
+            codes_e = vae.quantizer.lfq.indices_to_codes(bits_edit, label_type='bit_label')
+            up_e = F.interpolate(codes_e, size=vae_scale_schedule[-1], mode=up_mode) \
+                if si != n - 1 else codes_e
+            summed_e = up_e if summed_e is None else summed_e + up_e
+            if si != n - 1:
+                tok_e = _bits_to_tokens(model, summed_e, vae_scale_schedule[si + 1], up_mode)
+                stage = torch.cat([tok_e, tok_e], dim=0)
+    finally:
+        _reset_kv_cache(model, False)
+
+    assert summed_e is not None
+    img = vae.decode(summed_e.squeeze(-3))
+    img = (img + 1) / 2
+    edited = img[0].permute(1, 2, 0).mul(255).clamp(0, 255).to(torch.uint8).cpu().numpy()
+    target_np = _to_np(target_pix.float())
+    meta['target_mask_area'] = float((target_np > 0.5).mean())
+    meta['mask_schedule'] = {int(k): float(v) for k, v in weights_by_scale.items()}
+    if mask_start_1based is not None:
+        meta['mask_start_scale'] = int(mask_start_1based)
+    return dict(edited=edited, recon=cache['recon'], mask=target_np, target_mask=target_np,
+                mask0=_to_np(mask_hw), mask_bound=_to_np(bound_pix.float()),
+                scales=log_scales, mask_maps=mask_maps, target_cell_maps=target_cell_maps,
+                align_map={}, meta=meta)
