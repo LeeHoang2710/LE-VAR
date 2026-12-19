@@ -61,7 +61,7 @@ class AREditConfig:
     approach1_s3_thresh: float = 0.20     # decision score threshold for editing scale 3
     approach1_force: str = 'auto'         # 'auto' | 'edit' | 'keep' (debug override)
     approach2_s3_budget: float = 0.15     # fraction of gated scale-3 tokens allowed to flip (keep low)
-    approach2_s4_budget: float = 1.00     # fraction of gated scale-4 tokens allowed to flip (higher)
+    approach2_s4_budget: float = 0.70     # fraction of gated scale-4 tokens allowed to flip (moderately higher)
     approach2_flip_tau: float = 0.05      # relaxed drop threshold for approach-2 scale 4 only
                                           # (scale 3 keeps the original tau_drop threshold)
     # Mask change weight schedule A -> B -> C -> C (scale-3 start) or A -> B -> C (scale-4 start), A>B>C.

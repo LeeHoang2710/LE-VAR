@@ -159,7 +159,7 @@ Foreground-only 55 cases: add `OBJECT_FILTER=foreground`.
    - **Approach 2** (`APPROACH=2`, default): target mask starts at scale 3. Scale 3 stays
      source-dominant with the original low flip budget (`APPROACH2_S3_BUDGET`, default 0.15 of
      gated cells) and original drop threshold (`AREDIT_TAU`, default 0.20). Scale 4 has high flip
-     freedom: `APPROACH2_S4_BUDGET=1.0` (all gated tokens eligible) with relaxed drop threshold
+     freedom: `APPROACH2_S4_BUDGET=0.70` of gated tokens with relaxed drop threshold
      `APPROACH2_FLIP_TAU=0.05`. Scales 5-6 use source-bit reassembly (`drop > AREDIT_TAU`) inside
      the target mask to preserve identity while refining details.
      The default adaptive experiment is `PIPELINE=adaptive REF_CONDITIONING=null APPROACH=2`.
