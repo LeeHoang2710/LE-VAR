@@ -156,21 +156,28 @@ Foreground-only 55 cases: add `OBJECT_FILTER=foreground`.
      (`APPROACH1_FORCE=auto`) edit scale 3 by target-supported flips and form the target mask from
      scale 3; otherwise keep scale 3 source and start the target mask at scale 4. Scale 4 always
      flips bits by target prompt. `APPROACH1_FORCE=edit|keep` overrides auto.
-   - **Approach 2** (`APPROACH=2`): target mask starts at scale 3. Scale 3 is source-dominant with a
-     low confident-flip budget (`APPROACH2_S3_BUDGET`, default 0.15 of gated cells); scale 4 uses a
-     larger flip budget (`APPROACH2_S4_BUDGET`, default 0.40). Scales 5-6 use source-bit reassembly
+   - **Approach 2** (`APPROACH=2`, default): target mask starts at scale 3. Scale 3 is
+     source-dominant with an increased confident-flip budget (`APPROACH2_S3_BUDGET`, default 0.30
+     of gated cells); scale 4 uses a larger flip budget (`APPROACH2_S4_BUDGET`, default 0.85).
+     Approach-2 scales 3-4 use a relaxed coarse drop threshold `APPROACH2_FLIP_TAU` (default 0.05)
+     so more target-supported flips are allowed. Scales 5-6 use source-bit reassembly
      (`drop > AREDIT_TAU`) inside the target mask to preserve identity while refining details.
+     The default adaptive experiment is `PIPELINE=adaptive REF_CONDITIONING=null APPROACH=2`.
 
 4. **Per-scale add/keep/remove cell target mask**
-   Three model signals are computed at each active scale:
+   In the default `MASK_SIGNAL_MODE=target_conf`, the mask support uses ONLY **target confidence
+   for source bits**:
+   - `conf_change = 1 - mean_b p_tgt[source_bit]` — high where the target prompt wants the source
+     bit changed, low where it still agrees with the source.
+
+   In `MASK_SIGNAL_MODE=all3`, two extra signals are included:
    - `CA`: target-prompt cross-attention over target cue tokens (`ADAPTIVE_CA_TOKENS`,
      layers `MASK_CA_LAYER_START..MASK_CA_LAYER_END`; `MASK_CA_MODE=token|sum`),
-   - `conf_change = 1 - mean_b p_tgt[source_bit]` (target wants the source bit changed),
    - `flip_conf = mean_b(flipped_bit * p_tgt[sampled_bit])` (confident target flip density).
 
-   The signals are min-max normalised inside the loose bound and combined with
-   `MASK_SIGNAL_WEIGHTS=w_ca,w_conf,w_flip`. A support field is updated with the change weight
-   schedule:
+   Signals are min-max normalised inside the loose bound. In `all3` mode they are combined with
+   `MASK_SIGNAL_WEIGHTS=w_ca,w_conf,w_flip` (default `0,1,0`, so CA and flip are off). A support
+   field is updated with the change weight schedule:
    - mask start scale 3: `A -> B -> C -> C` for scales 3, 4, 5, 6,
    - mask start scale 4: `A -> B -> C` for scales 4, 5, 6,
    with `MASK_SCHEDULE=A,B,C` and `A > B > C` (default `1.0,0.6,0.3`):
@@ -197,7 +204,10 @@ Foreground-only 55 cases: add `OBJECT_FILTER=foreground`.
 ### Test the 2 x 2 matrix on server
 
 ```bash
-# 5 default cases, null vs mask reference conditioning x Approach 1 vs 2
+# Default 5 cases: null conditioning, Approach 2, target-confidence-only cell mask
+OUT_DIR=outputs/adaptive_null_a2 bash scripts/aredit_repro.sh
+
+# 2 x 2 matrix, null vs mask reference conditioning x Approach 1 vs 2
 PIPELINE=adaptive REF_CONDITIONING=null APPROACH=1 OUT_DIR=outputs/adaptive_null_a1 bash scripts/aredit_repro.sh
 PIPELINE=adaptive REF_CONDITIONING=mask APPROACH=1 OUT_DIR=outputs/adaptive_mask_a1 bash scripts/aredit_repro.sh
 PIPELINE=adaptive REF_CONDITIONING=null APPROACH=2 OUT_DIR=outputs/adaptive_null_a2 bash scripts/aredit_repro.sh
@@ -210,8 +220,9 @@ LIMIT=-1 SAMPLE_MIX= PIPELINE=adaptive REF_CONDITIONING=mask APPROACH=1 \
 
 Useful adaptive overrides: `REF_MASK_ALPHA`, `REF_MASK_SCALE`, `REF_MASK_THRESH`,
 `APPROACH1_S3_THRESH`, `APPROACH1_FORCE`, `APPROACH2_S3_BUDGET`, `APPROACH2_S4_BUDGET`,
-`MASK_SCHEDULE`, `MASK_THRESH_ADD/KEEP/REMOVE`, `MASK_PERSIST`, `MASK_FREEZE_SCALE`,
-`MASK_SIGNAL_WEIGHTS`, `ADAPTIVE_CA_TOKENS`, `MASK_CA_LAYER_START/END`.
+`APPROACH2_FLIP_TAU`, `MASK_SIGNAL_MODE`, `MASK_SCHEDULE`, `MASK_THRESH_ADD/KEEP/REMOVE`,
+`MASK_PERSIST`, `MASK_FREEZE_SCALE`, `MASK_SIGNAL_WEIGHTS`, `ADAPTIVE_CA_TOKENS`,
+`MASK_CA_LAYER_START/END`.
 
 ## Code
 

@@ -56,12 +56,13 @@ class AREditConfig:
     ref_mask_alpha: float = 0.5           # cond_src = alpha*pooled_img + (1-alpha)*cond_null
     ref_mask_thresh: float = 0.25         # token selected when area fraction of mask_hw > thresh
     ref_mask_max_tokens: int = 128
-    approach: int = 1                     # 1: decide scale3 keep/edit; 2: scale3 source-dominant low flips
+    approach: int = 2                     # 1: decide scale3 keep/edit; 2: scale3 source-dominant + larger scale4 flips
     freeze_scales: int = 2                # 1-based number of coarse scales copied exactly (scales 1-2)
     approach1_s3_thresh: float = 0.20     # decision score threshold for editing scale 3
     approach1_force: str = 'auto'         # 'auto' | 'edit' | 'keep' (debug override)
-    approach2_s3_budget: float = 0.15     # fraction of gated scale-3 tokens allowed to flip
-    approach2_s4_budget: float = 0.40     # fraction of gated scale-4 tokens allowed to flip
+    approach2_s3_budget: float = 0.30     # fraction of gated scale-3 tokens allowed to flip
+    approach2_s4_budget: float = 0.85     # fraction of gated scale-4 tokens allowed to flip
+    approach2_flip_tau: float = 0.05      # relaxed drop threshold for approach-2 coarse scales 3-4
     # Mask change weight schedule A -> B -> C -> C (scale-3 start) or A -> B -> C (scale-4 start), A>B>C.
     mask_schedule_a: float = 1.0
     mask_schedule_b: float = 0.6
@@ -71,9 +72,12 @@ class AREditConfig:
     mask_thresh_keep: float = 0.42        # support > keep -> strong keep inside T
     mask_thresh_remove: float = 0.30      # support < remove for persist scales -> remove cell
     mask_persist: int = 2                 # consecutive low-support scales before removing a cell
-    mask_w_ca: float = 1.0 / 3.0          # target-prompt cross-attention signal weight
-    mask_w_conf: float = 1.0 / 3.0        # target confidence for source bits (1 - p_tgt[src]) weight
-    mask_w_flip: float = 1.0 / 3.0        # confident flip density weight
+    # 'target_conf': mask support uses ONLY target confidence for source bits p_tgt[source_bit]
+    #                (conf_change = 1 - mean_b p_tgt[source_bit]); 'all3' keeps CA + conf + flip.
+    mask_signal_mode: str = 'target_conf'
+    mask_w_ca: float = 0.0                # target-prompt cross-attention signal weight (all3 mode)
+    mask_w_conf: float = 1.0              # target confidence for source bits (1 - p_tgt[src]) weight
+    mask_w_flip: float = 0.0              # confident flip density weight (all3 mode)
     mask_ca_layer_start: int = 8          # blocks [start, end) provide the CA signal
     mask_ca_layer_end: int = 24
     mask_ca_mode: str = 'token'           # 'token' or 'sum' (same as CPAM refinement CA cue)
@@ -627,9 +631,11 @@ def adaptive_aredit_edit(model, vae, scale_schedule, vae_scale_schedule, src_bit
       Approach 2: scale 3 source-dominant with a small flip budget, scale 4 a larger flip budget;
                   target mask starts at scale 3.
     Scales 4..6 (and later scales with frozen mask) keep identity by source-bit reassembly while the
-    target cell mask is refined with the 3-signal add/keep/remove algorithm and the schedule weights
-    (A->B->C->C from scale 3, A->B->C from scale 4). Mask stops updating after scale 6; scales 7-13
-    continue target-prompt reassembly inside the frozen target mask.
+    target cell mask is refined with the add/keep/remove cell algorithm and the schedule weights
+    (A->B->C->C from scale 3, A->B->C from scale 4). By default (cfg.mask_signal_mode='target_conf')
+    the mask support uses ONLY target confidence for source bits p_tgt[source_bit]; cfg.mask_signal_mode
+    ='all3' also includes target-prompt CA and confident flip density. Mask stops updating after scale 6;
+    scales 7-13 continue target-prompt reassembly inside the frozen target mask.
 
     Returns dict with edited/recon uint8 images, mask (final target mask), target_mask, mask0,
     mask_bound, per-scale stats, mask_maps (flipped-bit fraction per scale), target_cell_maps,
@@ -643,6 +649,10 @@ def adaptive_aredit_edit(model, vae, scale_schedule, vae_scale_schedule, src_bit
         raise ValueError('approach must be 1 or 2')
     if cfg.approach1_force not in ('auto', 'edit', 'keep'):
         raise ValueError("approach1_force must be 'auto', 'edit' or 'keep'")
+    if cfg.mask_signal_mode not in ('target_conf', 'all3'):
+        raise ValueError("mask_signal_mode must be 'target_conf' or 'all3'")
+    conf_only = cfg.mask_signal_mode == 'target_conf'
+    capture_ca = not conf_only
     freeze = max(0, min(n, int(cfg.freeze_scales)))
     freeze_scale = max(1, min(n, int(cfg.mask_freeze_scale)))
     mask_start_limit = max(freeze + 1, 3)          # mask work begins at scale 3 (1-based) at the earliest
@@ -714,7 +724,11 @@ def adaptive_aredit_edit(model, vae, scale_schedule, vae_scale_schedule, src_bit
     s3_decision: Optional[Dict] = None
     meta: Dict = dict(pipeline='adaptive', ref_conditioning=cfg.ref_conditioning,
                       ref_mask=mask_cond_meta, approach=int(cfg.approach), freeze_scales=freeze,
-                      mask_freeze_scale=freeze_scale, target_mask_area=float(target_pix.float().mean().item()),
+                      mask_freeze_scale=freeze_scale, mask_signal_mode=cfg.mask_signal_mode,
+                      approach2_s3_budget=float(cfg.approach2_s3_budget),
+                      approach2_s4_budget=float(cfg.approach2_s4_budget),
+                      approach2_flip_tau=float(cfg.approach2_flip_tau),
+                      target_mask_area=float(target_pix.float().mean().item()),
                       mask_schedule={}, s3_decision=None)
 
     log_scales = []
@@ -738,7 +752,8 @@ def adaptive_aredit_edit(model, vae, scale_schedule, vae_scale_schedule, src_bit
                     stage = model.add_lvl_embeding(stage, si, scale_schedule, need_to_pad=0)
                 for blk in chunk:
                     def ca_fn(b, xn, _si=si, _li=layer_idx):
-                        if (do_mask_scale and (mask_start_1based is None or _si + 1 >= mask_start_1based)
+                        if (capture_ca and do_mask_scale
+                                and (mask_start_1based is None or _si + 1 >= mask_start_1based)
                                 and cfg.mask_ca_layer_start <= _li < cfg.mask_ca_layer_end):
                             attn = ca_probs(b, xn[:1], kvp_tgt)                # [H, L, N]
                             if cfg.mask_ca_mode == 'token':
@@ -800,9 +815,13 @@ def adaptive_aredit_edit(model, vae, scale_schedule, vae_scale_schedule, src_bit
                 bound_cell = _frac_mask(bound_pix.float(), pn_h, pn_w) > 0.0
                 if not bool(bound_cell.any()):
                     bound_cell = torch.ones((pn_h, pn_w), dtype=torch.bool, device=device)
-                support_sig = combine_mask_signals(
-                    ca_map, conf_change_map, flip_conf_map,
-                    (cfg.mask_w_ca, cfg.mask_w_conf, cfg.mask_w_flip), domain=bound_cell)
+                if conf_only:
+                    # target-confidence-only mask signal: use p_tgt[source_bit] only
+                    support_sig = _domain_minmax(conf_change_map, domain=bound_cell)
+                else:
+                    support_sig = combine_mask_signals(
+                        ca_map, conf_change_map, flip_conf_map,
+                        (cfg.mask_w_ca, cfg.mask_w_conf, cfg.mask_w_flip), domain=bound_cell)
 
                 # ---- Approach 1 scale-3 decision (source image + target prompt signals)
                 allow_scale3_edit = True
@@ -850,10 +869,11 @@ def adaptive_aredit_edit(model, vae, scale_schedule, vae_scale_schedule, src_bit
                     info['mask_weight'] = w_mask
                     info['mask_update'] = mask_update_info
                     info['support_mean'] = float(support_sig.mean().item())
-                    # also store signal maps for diagnostics/HTML later
-                    info['signal_ca'] = _to_np(ca_map)
+                    # store signal maps for diagnostics/HTML later
                     info['signal_conf_change'] = _to_np(conf_change_map)
-                    info['signal_flip_conf'] = _to_np(flip_conf_map)
+                    if not conf_only:
+                        info['signal_ca'] = _to_np(ca_map)
+                        info['signal_flip_conf'] = _to_np(flip_conf_map)
                     info['signal_support'] = _to_np(support_sig)
 
                 # ---- flip selection: gated to current target mask T
@@ -862,6 +882,8 @@ def adaptive_aredit_edit(model, vae, scale_schedule, vae_scale_schedule, src_bit
                 else:
                     gate_tok = _frac_mask(bound_pix.float(), pn_h, pn_w).flatten() > 0.5
                 strong_drop = drop > float(cfg.tau_drop)
+                coarse_tau = min(float(cfg.tau_drop), float(cfg.approach2_flip_tau))
+                strong_drop_coarse = drop > coarse_tau
                 if scale_1b == 3 and int(cfg.approach) == 1 and not allow_scale3_edit:
                     flip_bits = torch.zeros_like(strong_drop, dtype=torch.bool)
                     info['phase'] = 'scale3_kept'
@@ -870,22 +892,24 @@ def adaptive_aredit_edit(model, vae, scale_schedule, vae_scale_schedule, src_bit
                     flip_bits = strong_drop & gate_tok.unsqueeze(-1)
                     info['phase'] = 'approach1_scale3_edit'
                 elif scale_1b == 3 and int(cfg.approach) == 2:
-                    # Approach 2 scale 3: source-dominant + low confident flip budget
+                    # Approach 2 scale 3: source-dominant + increased confident flip budget
                     sel_tok = _select_budget_tokens(token_flip_conf, gate_tok, cfg.approach2_s3_budget)
-                    flip_bits = strong_drop & sel_tok.unsqueeze(-1) & gate_tok.unsqueeze(-1)
+                    flip_bits = strong_drop_coarse & sel_tok.unsqueeze(-1) & gate_tok.unsqueeze(-1)
                     info['phase'] = 'approach2_scale3_budget'
                     info['flip_budget'] = float(cfg.approach2_s3_budget)
+                    info['flip_tau'] = coarse_tau
                     info['selected_tokens'] = int(sel_tok.sum().item())
                 elif scale_1b == 4 and int(cfg.approach) == 1:
                     # Approach 1 scale 4: flip bits by target prompt inside target mask
                     flip_bits = strong_drop & gate_tok.unsqueeze(-1)
                     info['phase'] = 'approach1_scale4_flip'
                 elif scale_1b == 4 and int(cfg.approach) == 2:
-                    # Approach 2 scale 4: larger confident flip budget
+                    # Approach 2 scale 4: larger confident flip budget (more coarse pose freedom)
                     sel_tok = _select_budget_tokens(token_flip_conf, gate_tok, cfg.approach2_s4_budget)
-                    flip_bits = strong_drop & sel_tok.unsqueeze(-1) & gate_tok.unsqueeze(-1)
+                    flip_bits = strong_drop_coarse & sel_tok.unsqueeze(-1) & gate_tok.unsqueeze(-1)
                     info['phase'] = 'approach2_scale4_budget'
                     info['flip_budget'] = float(cfg.approach2_s4_budget)
+                    info['flip_tau'] = coarse_tau
                     info['selected_tokens'] = int(sel_tok.sum().item())
                 else:
                     # scales 5-6 identity-preserving refinement and scales 7-13 fine details:

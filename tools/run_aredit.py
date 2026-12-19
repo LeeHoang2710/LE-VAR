@@ -85,12 +85,14 @@ def build_parser():
     parser.add_argument('--ref_mask_thresh', type=float, default=0.25,
                         help='select image reference token when its mask area fraction exceeds this')
     parser.add_argument('--ref_mask_max_tokens', type=int, default=128)
-    parser.add_argument('--approach', type=int, default=1, choices=[1, 2],
-                        help='1: decide scale3 keep/edit; 2: scale3 source-dominant low flips')
+    parser.add_argument('--approach', type=int, default=2, choices=[1, 2],
+                        help='1: decide scale3 keep/edit; 2: scale3 source-dominant + larger scale4 flips')
     parser.add_argument('--approach1_s3_thresh', type=float, default=0.20)
     parser.add_argument('--approach1_force', type=str, default='auto', choices=['auto', 'edit', 'keep'])
-    parser.add_argument('--approach2_s3_budget', type=float, default=0.15)
-    parser.add_argument('--approach2_s4_budget', type=float, default=0.40)
+    parser.add_argument('--approach2_s3_budget', type=float, default=0.30)
+    parser.add_argument('--approach2_s4_budget', type=float, default=0.85)
+    parser.add_argument('--approach2_flip_tau', type=float, default=0.05,
+                        help='relaxed AREdit drop threshold for approach-2 coarse scales 3-4')
     parser.add_argument('--mask_schedule', type=str, default='1.0,0.6,0.3',
                         help='mask-change weights A,B,C (A>B>C); from scale3 A,B,C,C / from scale4 A,B,C')
     parser.add_argument('--mask_thresh_add', type=float, default=0.55)
@@ -98,8 +100,10 @@ def build_parser():
     parser.add_argument('--mask_thresh_remove', type=float, default=0.30)
     parser.add_argument('--mask_persist', type=int, default=2)
     parser.add_argument('--mask_freeze_scale', type=int, default=6)
-    parser.add_argument('--mask_signal_weights', type=str, default='0.3333,0.3333,0.3334',
-                        help='weights for CA,target-confidence,confident-flip signals')
+    parser.add_argument('--mask_signal_mode', type=str, default='target_conf', choices=['target_conf', 'all3'],
+                        help='target_conf: mask uses only p_tgt[source_bit]; all3: CA+conf+flip signals')
+    parser.add_argument('--mask_signal_weights', type=str, default='0,1,0',
+                        help='all3 mode weights for CA,target-confidence,confident-flip signals')
     parser.add_argument('--mask_ca_layer_start', type=int, default=8)
     parser.add_argument('--mask_ca_layer_end', type=int, default=24)
     parser.add_argument('--mask_ca_mode', type=str, default='token', choices=['token', 'sum'])
@@ -195,7 +199,7 @@ def main():
     infinity = load_transformer(vae, args)
 
     sched = _parse_floats(args.mask_schedule, [1.0, 0.6, 0.3])
-    sig_w = _parse_floats(args.mask_signal_weights, [1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0])
+    sig_w = _parse_floats(args.mask_signal_weights, [0.0, 1.0, 0.0])
     cfg = AREditConfig(
         gamma=args.aredit_gamma, tau_drop=args.aredit_tau_drop, cfg=_parse_cfg(args.cfg),
         tau_temp=args.tau, top_k=args.top_k, top_p=args.top_p, seed=args.seed,
@@ -209,6 +213,7 @@ def main():
         approach=args.approach, approach1_s3_thresh=args.approach1_s3_thresh,
         approach1_force=args.approach1_force,
         approach2_s3_budget=args.approach2_s3_budget, approach2_s4_budget=args.approach2_s4_budget,
+        approach2_flip_tau=args.approach2_flip_tau, mask_signal_mode=args.mask_signal_mode,
         mask_schedule_a=sched[0], mask_schedule_b=sched[1], mask_schedule_c=sched[2],
         mask_freeze_scale=args.mask_freeze_scale,
         mask_thresh_add=args.mask_thresh_add, mask_thresh_keep=args.mask_thresh_keep,

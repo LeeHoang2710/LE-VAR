@@ -60,7 +60,12 @@ def main():
     assert out1.shape == (1, 3, 8) and torch.isfinite(out1).all()
     assert out2.shape == (1, 3, 8) and torch.isfinite(out2).all()
 
-    # adaptive pipeline helpers: mask schedule, signal combination, add/keep/remove cell mask
+    # adaptive pipeline defaults + helpers: null conditioning, approach 2, target-confidence-only mask
+    cfg_def = AREditConfig()
+    assert cfg_def.ref_conditioning == 'null'
+    assert cfg_def.approach == 2
+    assert cfg_def.mask_signal_mode == 'target_conf'
+    assert cfg_def.approach2_s3_budget == 0.30 and cfg_def.approach2_s4_budget == 0.85
     assert mask_schedule_weights(3, 6, 1.0, 0.6, 0.3) == {3: 1.0, 4: 0.6, 5: 0.3, 6: 0.3}
     assert mask_schedule_weights(4, 6, 1.0, 0.6, 0.3) == {4: 1.0, 5: 0.6, 6: 0.3}
     ca_m = torch.zeros(4, 4); ca_m[0, 0] = 1.0
