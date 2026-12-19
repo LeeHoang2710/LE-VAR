@@ -60,9 +60,10 @@ class AREditConfig:
     freeze_scales: int = 2                # 1-based number of coarse scales copied exactly (scales 1-2)
     approach1_s3_thresh: float = 0.20     # decision score threshold for editing scale 3
     approach1_force: str = 'auto'         # 'auto' | 'edit' | 'keep' (debug override)
-    approach2_s3_budget: float = 0.30     # fraction of gated scale-3 tokens allowed to flip
-    approach2_s4_budget: float = 0.85     # fraction of gated scale-4 tokens allowed to flip
-    approach2_flip_tau: float = 0.05      # relaxed drop threshold for approach-2 coarse scales 3-4
+    approach2_s3_budget: float = 0.15     # fraction of gated scale-3 tokens allowed to flip (keep low)
+    approach2_s4_budget: float = 1.00     # fraction of gated scale-4 tokens allowed to flip (higher)
+    approach2_flip_tau: float = 0.05      # relaxed drop threshold for approach-2 scale 4 only
+                                          # (scale 3 keeps the original tau_drop threshold)
     # Mask change weight schedule A -> B -> C -> C (scale-3 start) or A -> B -> C (scale-4 start), A>B>C.
     mask_schedule_a: float = 1.0
     mask_schedule_b: float = 0.6
@@ -892,19 +893,19 @@ def adaptive_aredit_edit(model, vae, scale_schedule, vae_scale_schedule, src_bit
                     flip_bits = strong_drop & gate_tok.unsqueeze(-1)
                     info['phase'] = 'approach1_scale3_edit'
                 elif scale_1b == 3 and int(cfg.approach) == 2:
-                    # Approach 2 scale 3: source-dominant + increased confident flip budget
+                    # Approach 2 scale 3: source-dominant + original low flip budget/threshold
                     sel_tok = _select_budget_tokens(token_flip_conf, gate_tok, cfg.approach2_s3_budget)
-                    flip_bits = strong_drop_coarse & sel_tok.unsqueeze(-1) & gate_tok.unsqueeze(-1)
+                    flip_bits = strong_drop & sel_tok.unsqueeze(-1) & gate_tok.unsqueeze(-1)
                     info['phase'] = 'approach2_scale3_budget'
                     info['flip_budget'] = float(cfg.approach2_s3_budget)
-                    info['flip_tau'] = coarse_tau
+                    info['flip_tau'] = float(cfg.tau_drop)
                     info['selected_tokens'] = int(sel_tok.sum().item())
                 elif scale_1b == 4 and int(cfg.approach) == 1:
                     # Approach 1 scale 4: flip bits by target prompt inside target mask
                     flip_bits = strong_drop & gate_tok.unsqueeze(-1)
                     info['phase'] = 'approach1_scale4_flip'
                 elif scale_1b == 4 and int(cfg.approach) == 2:
-                    # Approach 2 scale 4: larger confident flip budget (more coarse pose freedom)
+                    # Approach 2 scale 4: high flip freedom for pose change
                     sel_tok = _select_budget_tokens(token_flip_conf, gate_tok, cfg.approach2_s4_budget)
                     flip_bits = strong_drop_coarse & sel_tok.unsqueeze(-1) & gate_tok.unsqueeze(-1)
                     info['phase'] = 'approach2_scale4_budget'

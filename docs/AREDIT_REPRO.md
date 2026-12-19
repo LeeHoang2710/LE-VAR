@@ -156,12 +156,12 @@ Foreground-only 55 cases: add `OBJECT_FILTER=foreground`.
      (`APPROACH1_FORCE=auto`) edit scale 3 by target-supported flips and form the target mask from
      scale 3; otherwise keep scale 3 source and start the target mask at scale 4. Scale 4 always
      flips bits by target prompt. `APPROACH1_FORCE=edit|keep` overrides auto.
-   - **Approach 2** (`APPROACH=2`, default): target mask starts at scale 3. Scale 3 is
-     source-dominant with an increased confident-flip budget (`APPROACH2_S3_BUDGET`, default 0.30
-     of gated cells); scale 4 uses a larger flip budget (`APPROACH2_S4_BUDGET`, default 0.85).
-     Approach-2 scales 3-4 use a relaxed coarse drop threshold `APPROACH2_FLIP_TAU` (default 0.05)
-     so more target-supported flips are allowed. Scales 5-6 use source-bit reassembly
-     (`drop > AREDIT_TAU`) inside the target mask to preserve identity while refining details.
+   - **Approach 2** (`APPROACH=2`, default): target mask starts at scale 3. Scale 3 stays
+     source-dominant with the original low flip budget (`APPROACH2_S3_BUDGET`, default 0.15 of
+     gated cells) and original drop threshold (`AREDIT_TAU`, default 0.20). Scale 4 has high flip
+     freedom: `APPROACH2_S4_BUDGET=1.0` (all gated tokens eligible) with relaxed drop threshold
+     `APPROACH2_FLIP_TAU=0.05`. Scales 5-6 use source-bit reassembly (`drop > AREDIT_TAU`) inside
+     the target mask to preserve identity while refining details.
      The default adaptive experiment is `PIPELINE=adaptive REF_CONDITIONING=null APPROACH=2`.
 
 4. **Per-scale add/keep/remove cell target mask**

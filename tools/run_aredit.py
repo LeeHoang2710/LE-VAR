@@ -89,10 +89,10 @@ def build_parser():
                         help='1: decide scale3 keep/edit; 2: scale3 source-dominant + larger scale4 flips')
     parser.add_argument('--approach1_s3_thresh', type=float, default=0.20)
     parser.add_argument('--approach1_force', type=str, default='auto', choices=['auto', 'edit', 'keep'])
-    parser.add_argument('--approach2_s3_budget', type=float, default=0.30)
-    parser.add_argument('--approach2_s4_budget', type=float, default=0.85)
+    parser.add_argument('--approach2_s3_budget', type=float, default=0.15)
+    parser.add_argument('--approach2_s4_budget', type=float, default=1.00)
     parser.add_argument('--approach2_flip_tau', type=float, default=0.05,
-                        help='relaxed AREdit drop threshold for approach-2 coarse scales 3-4')
+                        help='relaxed AREdit drop threshold for approach-2 scale 4 only')
     parser.add_argument('--mask_schedule', type=str, default='1.0,0.6,0.3',
                         help='mask-change weights A,B,C (A>B>C); from scale3 A,B,C,C / from scale4 A,B,C')
     parser.add_argument('--mask_thresh_add', type=float, default=0.55)
