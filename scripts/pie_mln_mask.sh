@@ -1,15 +1,27 @@
 #!/usr/bin/env bash
-# Cross-Attention-Driven Masking experiment on Infinity for all 700 PIE-Bench cases.
-# q=0.90, layers 3..15 (inclusive, 0-based blocks), difference restricted to the
-# given PIE-Bench edit mask. Each case outputs exactly:
-#   <OUT_DIR>/<case_id>/attention_diff.png
-#   <OUT_DIR>/<case_id>/src_with_mask.png
+# MLN-style cross-attention mask analysis on Infinity for PIE-Bench.
+#
+# Two scale options:
+#   SCALE_MODE=last_scale    official MLN reference code: final-scale attention on fixed source prefix
+#   SCALE_MODE=from_scale7   fix scales 1-6 from source; regenerate scales 7..last per prompt;
+#                            compare final-scale attention from the two regenerated prefixes
+#
+# Shared:
+#   layers 3..15 inclusive (0-based blocks)
+#   q = 0.90, threshold inside the given PIE-Bench edit mask
+#   output per case: <OUT_DIR>/<case_id>/{attention_diff.png,src_with_mask.png}
+#
+# Examples:
+#   CASES=5  SCALE_MODE=last_scale  OUT_DIR=outputs/pie_mln_last_5  bash scripts/pie_mln_mask.sh
+#   CASES=20 SCALE_MODE=from_scale7 OUT_DIR=outputs/pie_mln_from7_20 bash scripts/pie_mln_mask.sh
+#   CASES=all SCALE_MODE=last_scale OUT_DIR=outputs/pie_mln_last_all bash scripts/pie_mln_mask.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-if [ -f "${VENV:-/venv/main}/bin/activate" ]; then
+VENV_DIR="${VENV:-/venv/main}"
+if [ -f "${VENV_DIR}/bin/activate" ]; then
   # shellcheck disable=SC1090
-  source "${VENV:-/venv/main}/bin/activate"
+  source "${VENV_DIR}/bin/activate"
 fi
 export PYTHONPATH="${PWD}:${PYTHONPATH:-}"
 
@@ -61,7 +73,21 @@ if [ ! -f "${PIE_ROOT}/mapping_file.json" ]; then
   exit 1
 fi
 
-"${PYTHON}" "${SCRIPT:-tools/run_pie_ca_diff_mask.py}" \
+CASES="${CASES:-all}"
+if [ -n "${LIMIT:-}" ]; then
+  LIMIT_VAL="${LIMIT}"
+elif [ "${CASES}" = "all" ]; then
+  LIMIT_VAL=-1
+else
+  LIMIT_VAL="${CASES}"
+fi
+SCALE_MODE="${SCALE_MODE:-${SCALE:-last_scale}}"
+if [ "${SCALE_MODE}" != "last_scale" ] && [ "${SCALE_MODE}" != "from_scale7" ]; then
+  echo "SCALE_MODE must be last_scale or from_scale7 (got ${SCALE_MODE})" >&2
+  exit 1
+fi
+
+"${PYTHON}" "${SCRIPT:-tools/run_pie_mln_mask.py}" \
   --pn 1M \
   --model_type "${MODEL_TYPE}" \
   --model_path "${MODEL_PATH}" \
@@ -82,19 +108,17 @@ fi
   --tau "${TAU}" \
   --seed "${SEED:-0}" \
   --pie_root "${PIE_ROOT}" \
-  --out_dir "${OUT_DIR:-outputs/pie_ca_diff_mask}" \
+  --out_dir "${OUT_DIR:-outputs/pie_mln_mask}" \
   --start "${START:-0}" \
-  --limit "${LIMIT:--1}" \
+  --limit "${LIMIT_VAL}" \
   --ids "${IDS:-}" \
   --overwrite "${OVERWRITE:-0}" \
-  --scale "${CA_DIFF_SCALE:-${CA_DIFF_SCALES:-13}}" \
-  --layer_start "${CA_DIFF_LAYER_START:-3}" \
-  --layer_end "${CA_DIFF_LAYER_END:-15}" \
-  --quantile "${CA_DIFF_QUANTILE:-0.90}" \
-  --smooth "${CA_DIFF_SMOOTH:-1.5}" \
-  --signal "${CA_DIFF_SIGNAL:-ca}" \
-  --fuse_weight "${CA_DIFF_FUSE_W:-0.5}" \
-  --multiscale "${CA_DIFF_MULTISCALE:-1}" \
-  --coarse_scales "${CA_DIFF_COARSE_SCALES:-4,5,6}" \
-  --coarse_weight "${CA_DIFF_COARSE_W:-0.6}" \
-  --token_mode "${CA_DIFF_TOKEN_MODE:-all}"
+  --scale_mode "${SCALE_MODE}" \
+  --regen_start "${REGEN_START:-7}" \
+  --layer_start "${LAYER_START:-3}" \
+  --layer_end "${LAYER_END:-15}" \
+  --quantile "${MLN_Q:-0.90}" \
+  --regen_tau "${REGEN_TAU:-0.5}" \
+  --regen_top_k "${REGEN_TOP_K:-900}" \
+  --regen_top_p "${REGEN_TOP_P:-0.97}" \
+  --regen_seed "${REGEN_SEED:-0}"
