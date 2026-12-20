@@ -267,6 +267,23 @@ the updated labeled source prompts in `docs/source_target_prompts_imba42.csv` (a
 Run the mask-only experiment on the GPU server:
 
 ```bash
+# One-command minimal setup for this experiment only (server venv only; no eval models/flash-attn)
+# Installs minimal packages, Infinity-2B + VAE + flan-t5-xl, checks dataset/prompts.
+cd /workspace/LE-VAR
+bash scripts/setup_ca_diff_mask.sh
+
+# Setup + run all 42 cases in one go
+bash scripts/setup_ca_diff_mask.sh --run
+
+# Setup only specific steps / check later
+STEPS=check bash scripts/setup_ca_diff_mask.sh
+STEPS=weights bash scripts/setup_ca_diff_mask.sh
+```
+
+`setup_ca_diff_mask.sh` uses `/venv/main` when present (or a dedicated `/workspace/levar-venv`
+when `/workspace` is writable) and refuses to use/install into `/home/ubuntu/...` Python.
+
+```bash
 # Quick 5-case check (CSV source prompts loaded automatically when SOURCE_PROMPT_FILE is empty)
 PIPELINE=ca_diff_mask \
 LIMIT=5 SAMPLE_MIX=dog:2,cat:2,other:1 \
@@ -299,6 +316,8 @@ Useful ca_diff overrides: `CA_DIFF_SCALES` (default `13`), `CA_DIFF_LAYER_START`
   `edited.png`, `mask_allowed.png`, `target_mask.png`, `aredit_maps.png/.npz`,
   `target_masks.png` (adaptive), `aredit_trajectory.png`, `grid.png`.
 - `scripts/aredit_repro.sh` — default 5-case runner.
+- `scripts/setup_ca_diff_mask.sh` — minimal one-command server setup for the mask-only CA-diff
+  experiment (server venv only, minimal packages, Infinity-2B + VAE + flan-t5-xl, checks, optional --run).
 - `tools/test_aredit_repro.py` — helper unit checks (no GPU/weights needed).
 
 ## Pull code and set up everything
