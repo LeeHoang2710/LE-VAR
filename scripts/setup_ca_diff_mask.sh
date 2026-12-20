@@ -22,6 +22,7 @@
 #   OUT_DIR=outputs/ca_diff_mask_all42
 #   LIMIT=-1 SAMPLE_MIX=   (default all 42 retain_object=true foreground cases)
 #   CA_DIFF_SCALES=13 CA_DIFF_LAYER_START=0 CA_DIFF_LAYER_END=0 CA_DIFF_QUANTILE=0.90 CA_DIFF_SMOOTH=1.5
+#   CA_DIFF_SIGNAL=fused|ca|drop CA_DIFF_FUSE_W=0.5
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

@@ -99,6 +99,8 @@ class CADiffConfig:
     quantile: float = 0.90                    # threshold = Quantile(diff_norm, quantile); 0.90 -> top ~10%
     smooth_sigma: float = 1.5                 # Gaussian blur (token cells) on D before thresholding; 0=off
     token_mode: str = 'all'                   # 'all' | 'shared' | 'unmatched' prompt tokens
+    signal: str = 'fused'                     # 'ca' | 'drop' | 'fused': mask signal (fused = w*CA + (1-w)*drop)
+    fuse_weight: float = 0.5                  # weight of normalized CA-diff in fused signal
     edit_mask_scale: int = 13                 # 1-based scale whose mask is resized to all edit scales; 0=per-scale
     mask_combine: str = 'none'                # 'none' | 'given' | 'bound': combine CA-diff with input mask
     drop_gate: bool = False                   # also require AREdit drop > tau_drop inside the CA-diff mask
@@ -614,7 +616,8 @@ def cross_attention_diff_masks(model, vae, scale_schedule, vae_scale_schedule, s
                                special_ids: Optional[Sequence[int]] = None,
                                src_token_texts: Optional[Sequence[str]] = None,
                                tgt_token_texts: Optional[Sequence[str]] = None,
-                               smooth_sigma: float = 0.0):
+                               smooth_sigma: float = 0.0,
+                               signal: str = 'fused', fuse_weight: float = 0.5):
     """Record source-vs-target cross-attention differences on Infinity.
 
     Both prompts are run in one two-row batch with the SAME teacher-forced source-bit prefix at every
@@ -627,6 +630,9 @@ def cross_attention_diff_masks(model, vae, scale_schedule, vae_scale_schedule, s
         raise ValueError('cross_attention_diff_masks requires a source prompt conditioning')
     if token_mode not in ('all', 'shared', 'unmatched'):
         raise ValueError("token_mode must be 'all', 'shared' or 'unmatched'")
+    if signal not in ('ca', 'drop', 'fused'):
+        raise ValueError("signal must be 'ca', 'drop' or 'fused'")
+    fuse_weight = float(min(max(float(fuse_weight), 0.0), 1.0))
     device = src_bits[0].device
     n = len(scale_schedule)
     if selected_si is None:
@@ -683,6 +689,10 @@ def cross_attention_diff_masks(model, vae, scale_schedule, vae_scale_schedule, s
     diffs, diff_norm, masks, scale_meta = {}, {}, {}, {}
     attn_src, attn_tgt, raw_attn_src, raw_attn_tgt = {}, {}, {}, {}
     token_attn_src, token_attn_tgt = {}, {}
+    ca_diffs, ca_norms, ca_masks = {}, {}, {}
+    drop_diffs, drop_norms, drop_masks = {}, {}, {}
+    fused_diffs, fused_norms, fused_masks = {}, {}, {}
+    conf_maps = {}
     try:
         for si, pn in enumerate(scale_schedule):
             pn_h, pn_w = int(pn[1]), int(pn[2])
@@ -724,6 +734,7 @@ def cross_attention_diff_masks(model, vae, scale_schedule, vae_scale_schedule, s
                     stage = _block_forward(blk, stage, gss, scale_schedule, rope_grid, si,
                                            self_ctx, layer_idx, ca_fn)
                     layer_idx += 1
+            bits_src = src_bits[si].to(device).reshape(1, 1, vh, vw, -1)
             if capture:
                 denom = max(layer_cnt[0], 1)
                 norm_tgt_tok = acc_tgt_tok / float(denom)                    # [L, Nt]
@@ -731,11 +742,45 @@ def cross_attention_diff_masks(model, vae, scale_schedule, vae_scale_schedule, s
                 raw_tgt_tok = acc_raw_tgt / float(denom)
                 raw_src_tok = acc_raw_src / float(denom)
                 raw = (acc_diff / float(denom)).view(pn_h, pn_w)
-                smooth = _smooth_map_2d(raw, float(smooth_sigma))
-                mask, xn = ca_diff_mask_from_map(smooth, quantile)
-                diffs[si] = _to_np(smooth)
-                diff_norm[si] = _to_np(xn)
-                masks[si] = mask.detach().cpu().numpy().reshape(pn_h, pn_w).astype(bool)
+                ca_smooth = _smooth_map_2d(raw, float(smooth_sigma))
+
+                # bit-confidence drop signal from the same two-row target/source-pass logits
+                b_tok = _src_token_bits(model, bits_src).to(device)
+                n_bits = int(b_tok.shape[-1])
+                logits_rows = model.get_logits(stage, cond).float()       # [2, L, 2*n_bits]
+                pe = logits_rows[0:1].reshape(L_scale, n_bits, 2).softmax(-1)  # target prompt
+                ps = logits_rows[1:2].reshape(L_scale, n_bits, 2).softmax(-1)  # source prompt
+                p_tgt_b = pe.gather(-1, b_tok.unsqueeze(-1)).squeeze(-1)  # [L, n_bits]
+                p_src_b = ps.gather(-1, b_tok.unsqueeze(-1)).squeeze(-1)
+                drop_tok = (p_src_b - p_tgt_b).clamp_min(0.0).mean(dim=-1)  # [L]
+                conf_tok = (1.0 - p_tgt_b).clamp(0.0, 1.0).mean(dim=-1)     # [L]
+                drop_raw = _smooth_map_2d(drop_tok.view(pn_h, pn_w), float(smooth_sigma))
+                conf_raw = _smooth_map_2d(conf_tok.view(pn_h, pn_w), float(smooth_sigma))
+
+                ca_mask, ca_norm_t = ca_diff_mask_from_map(ca_smooth, quantile)
+                drop_mask, drop_norm_t = ca_diff_mask_from_map(drop_raw, quantile)
+                fused_raw = fuse_weight * ca_norm_t + (1.0 - fuse_weight) * drop_norm_t
+                fused_mask, fused_norm_t = ca_diff_mask_from_map(fused_raw, quantile)
+                if signal == 'ca':
+                    sel_raw, sel_norm_t, sel_mask = ca_smooth, ca_norm_t, ca_mask
+                elif signal == 'drop':
+                    sel_raw, sel_norm_t, sel_mask = drop_raw, drop_norm_t, drop_mask
+                else:
+                    sel_raw, sel_norm_t, sel_mask = fused_raw, fused_norm_t, fused_mask
+
+                diffs[si] = _to_np(sel_raw)
+                diff_norm[si] = _to_np(sel_norm_t)
+                masks[si] = sel_mask.detach().cpu().numpy().reshape(pn_h, pn_w).astype(bool)
+                ca_diffs[si] = _to_np(ca_smooth)
+                ca_norms[si] = _to_np(ca_norm_t)
+                ca_masks[si] = ca_mask.detach().cpu().numpy().reshape(pn_h, pn_w).astype(bool)
+                drop_diffs[si] = _to_np(drop_raw)
+                drop_norms[si] = _to_np(drop_norm_t)
+                drop_masks[si] = drop_mask.detach().cpu().numpy().reshape(pn_h, pn_w).astype(bool)
+                fused_diffs[si] = _to_np(fused_raw)
+                fused_norms[si] = _to_np(fused_norm_t)
+                fused_masks[si] = fused_mask.detach().cpu().numpy().reshape(pn_h, pn_w).astype(bool)
+                conf_maps[si] = _to_np(conf_raw)
                 attn_src[si] = _to_np(norm_src_tok.mean(dim=1).view(pn_h, pn_w))
                 attn_tgt[si] = _to_np(norm_tgt_tok.mean(dim=1).view(pn_h, pn_w))
                 token_attn_src[si] = _to_np(norm_src_tok.transpose(0, 1).reshape(Ns, pn_h, pn_w))
@@ -744,11 +789,14 @@ def cross_attention_diff_masks(model, vae, scale_schedule, vae_scale_schedule, s
                 raw_attn_tgt[si] = _to_np(raw_tgt_tok.transpose(0, 1).reshape(Nt, pn_h, pn_w))
                 scale_meta[si] = dict(
                     scale=int(si + 1), grid=[pn_h, pn_w], n_blocks=int(layer_cnt[0]),
-                    threshold=float(xn.flatten().quantile(float(min(max(quantile, 0.0), 1.0))).item()),
-                    mask_area=float(mask.float().mean().item()), smooth_sigma=float(smooth_sigma),
+                    threshold=float(sel_norm_t.flatten().quantile(float(min(max(quantile, 0.0), 1.0))).item()),
+                    mask_area=float(sel_mask.float().mean().item()), smooth_sigma=float(smooth_sigma),
+                    signal=signal, fuse_weight=fuse_weight,
+                    ca_mask_area=float(ca_mask.float().mean().item()),
+                    drop_mask_area=float(drop_mask.float().mean().item()),
+                    fused_mask_area=float(fused_mask.float().mean().item()),
                 )
             # teacher-force source bits for the next scale (both rows share the source prefix)
-            bits_src = src_bits[si].to(device).reshape(1, 1, vh, vw, -1)
             codes_s = vae.quantizer.lfq.indices_to_codes(bits_src, label_type='bit_label')
             up_s = F.interpolate(codes_s, size=vae_scale_schedule[-1], mode=up_mode) \
                 if si != n - 1 else codes_s
@@ -763,10 +811,14 @@ def cross_attention_diff_masks(model, vae, scale_schedule, vae_scale_schedule, s
         diffs=diffs, diff_norm=diff_norm, masks=masks, attn_src=attn_src, attn_tgt=attn_tgt,
         token_attn_src=token_attn_src, token_attn_tgt=token_attn_tgt,
         raw_attn_src=raw_attn_src, raw_attn_tgt=raw_attn_tgt, scales=scale_meta,
+        ca_diffs=ca_diffs, ca_norms=ca_norms, ca_masks=ca_masks,
+        drop_diffs=drop_diffs, drop_norms=drop_norms, drop_masks=drop_masks,
+        fused_diffs=fused_diffs, fused_norms=fused_norms, fused_masks=fused_masks,
+        conf_maps=conf_maps,
         meta=dict(
             method='cross_attention_difference', selected_scales=[int(s + 1) for s in selected_si],
             layer_start=l0, layer_end=l1, depth=depth, quantile=float(quantile),
-            smooth_sigma=float(smooth_sigma),
+            smooth_sigma=float(smooth_sigma), signal=signal, fuse_weight=fuse_weight,
             token_mode=token_mode, pairs=len(pairs), unmatched_tgt=len(un_tgt), unmatched_src=len(un_src),
             src_tokens=Nt, tgt_tokens=Ns,
             pairs_positions=[[int(j), int(i)] for j, i in pairs],
@@ -1042,7 +1094,7 @@ def ca_diff_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
         layer_start=dcfg.layer_start, layer_end=dcfg.layer_end, quantile=dcfg.quantile,
         token_mode=dcfg.token_mode, special_ids=special_ids,
         src_token_texts=src_token_texts, tgt_token_texts=tgt_token_texts,
-        smooth_sigma=dcfg.smooth_sigma)
+        smooth_sigma=dcfg.smooth_sigma, signal=dcfg.signal, fuse_weight=dcfg.fuse_weight)
 
     # source cache under the source prompt (teacher-forced source bits)
     cache = build_source_cache(model, vae, scale_schedule, vae_scale_schedule, src_bits,

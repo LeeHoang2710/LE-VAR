@@ -129,6 +129,12 @@ def build_parser():
                         help='threshold quantile on normalized CA-diff map (default 0.90 -> top ~10%%)')
     parser.add_argument('--ca_diff_smooth', type=float, default=1.5,
                         help='Gaussian blur sigma (token cells) applied to D before thresholding; 0=off')
+    parser.add_argument('--ca_diff_signal', type=str, default='fused',
+                        choices=['ca', 'drop', 'fused'],
+                        help='mask signal: ca=cross-attention diff, drop=bit-confidence drop, '
+                             'fused=w*CA+(1-w)*drop (default fused)')
+    parser.add_argument('--ca_diff_fuse_weight', type=float, default=0.5,
+                        help='weight of normalized CA-diff in fused signal (default 0.5)')
     parser.add_argument('--ca_diff_token_mode', type=str, default='all',
                         choices=['all', 'shared', 'unmatched'],
                         help='prompt tokens included in the CA difference (aligned shared/unmatched/all)')
@@ -347,11 +353,49 @@ def _write_mask_on_source(path, src_np, mask_pix, idx, source_prompt, target_pro
     canvas.save(path)
 
 
+def _write_signal_comparison(path, src_np, masks_pix, idx, source_prompt, target_prompt,
+                             scale_label, layer_label, q, smooth_sigma, signal_label):
+    """Side-by-side source overlays for CA-diff, bit-drop, and fused masks."""
+    items = [('ca', 'CA-diff only'), ('drop', 'Bit-drop only'),
+             ('fused', f'Fused ({signal_label})')]
+    items = [(k, name) for k, name in items if masks_pix.get(k) is not None]
+    if not items:
+        return
+    panel, header_h, label_h, pad = 320, 92, 24, 14
+    W = pad + len(items) * (panel + pad)
+    H = header_h + label_h + panel + 24
+    canvas = Image.new('RGB', (W, H), 'white')
+    draw = ImageDraw.Draw(canvas)
+    f_title = _render_font(17, bold=True)
+    f_body = _render_font(13)
+    f_meta = _render_font(12)
+    f_label = _render_font(13, bold=True)
+    draw.text((pad, 5), _fit_text(
+        draw, f'IMBA{idx:03d} | Signal comparison: CA-diff vs bit-drop vs fused',
+        f_title, W - 2 * pad), font=f_title, fill=(15, 15, 15))
+    draw.text((pad, 30), _fit_text(draw, f'Source prompt: {source_prompt}', f_body, W - 2 * pad),
+              font=f_body, fill=(20, 80, 120))
+    draw.text((pad, 50), _fit_text(draw, f'Target prompt: {target_prompt}', f_body, W - 2 * pad),
+              font=f_body, fill=(160, 55, 20))
+    draw.text((pad, 70), _fit_text(
+        draw, f'scale {scale_label} | layers {layer_label} | q={q:.2f} | '
+              f'smooth sigma={smooth_sigma:g} | {signal_label}', f_meta, W - 2 * pad),
+        font=f_meta, fill=(55, 55, 55))
+    for i, (key, name) in enumerate(items):
+        m = masks_pix[key]
+        x = pad + i * (panel + pad)
+        draw.text((x + 2, header_h + 2), f'{name} | area={float(m.mean()):.1%}',
+                  font=f_label, fill=(25, 25, 25))
+        ov = _fit_square(_overlay_mask_np(src_np, m), panel)
+        canvas.paste(Image.fromarray(ov), (x, header_h + label_h))
+    canvas.save(path)
+
+
 def _write_ca_diff_figure(path, src_np, mask_pix, attn_src, attn_tgt, diff_norm, mask_grid,
                           idx, source_prompt, target_prompt, scale_label, layer_label, q, mask_area,
                           a_src_label='A^s_k  source prompt attention',
                           a_tgt_label='A^t_k  target prompt attention',
-                          smooth_sigma=0.0):
+                          smooth_sigma=0.0, signal_label='CA diff'):
     """Paper-style figure: source + mask overlay, A_s, A_t, D_k, M_k."""
     W, H = 1380, 820
     canvas = Image.new('RGB', (W, H), 'white')
@@ -368,7 +412,8 @@ def _write_ca_diff_figure(path, src_np, mask_pix, attn_src, attn_tgt, diff_norm,
               font=f_body, fill=(160, 55, 20))
     draw.text((20, 78), _fit_text(
         draw, f'scale {scale_label} (last) | layers {layer_label} | threshold q={q:.2f} '
-              f'| smooth sigma={smooth_sigma:g} | M = 1[D > Quantile(D, q)] | edited area={mask_area:.1%}',
+              f'| smooth sigma={smooth_sigma:g} | signal={signal_label} '
+              f'| M = 1[D > Quantile(D, q)] | edited area={mask_area:.1%}',
         f_meta, W - 40),
         font=f_meta, fill=(55, 55, 55))
 
@@ -385,7 +430,7 @@ def _write_ca_diff_figure(path, src_np, mask_pix, attn_src, attn_tgt, diff_norm,
               f'A^s_k: per-token normalized source-prompt attention for [{a_src_label}] '
               '(mean over selected layers/heads)', font=_render_font(12), fill=(55, 55, 55))
     draw.text((20, legend_y + 18), f'A^t_k: per-token normalized target-prompt attention for '
-              f'[{a_tgt_label}] ; D_k: smoothed normalized |A^s - A^t|',
+              f'[{a_tgt_label}] ; D_k: {signal_label}',
               font=_render_font(12), fill=(55, 55, 55))
     draw.text((20, legend_y + 36), 'M_k: binary mask (white = edit region); stop-word prompt tokens '
               'excluded; cells on the scale token grid', font=_render_font(12), fill=(55, 55, 55))
@@ -517,7 +562,8 @@ def main():
     dcfg = CADiffConfig(
         scales=tuple(ca_diff_scale_labels), layer_start=args.ca_diff_layer_start,
         layer_end=args.ca_diff_layer_end, quantile=args.ca_diff_quantile,
-        smooth_sigma=args.ca_diff_smooth,
+        smooth_sigma=args.ca_diff_smooth, signal=args.ca_diff_signal,
+        fuse_weight=args.ca_diff_fuse_weight,
         token_mode=args.ca_diff_token_mode, edit_mask_scale=args.ca_diff_edit_mask_scale,
         mask_combine=args.ca_diff_mask_combine, drop_gate=bool(args.ca_diff_drop_gate),
     )
@@ -619,7 +665,8 @@ def main():
                               if args.ca_diff_layer_end > 0 else 'all')
                 print(f'  {args.edit_pipeline} source_prompt={source_prompt!r} scales={ca_diff_scale_labels} '
                       f'layers={layer_desc} '
-                      f'q={args.ca_diff_quantile} mask_scale={args.ca_diff_edit_mask_scale} '
+                      f'q={args.ca_diff_quantile} signal={args.ca_diff_signal} '
+                      f'fuse_w={args.ca_diff_fuse_weight} mask_scale={args.ca_diff_edit_mask_scale} '
                       f'combine={args.ca_diff_mask_combine}', flush=True)
             else:
                 print(f'  source_prompt={source_prompt if source_prompt else "(null prompt)"!r}', flush=True)
@@ -656,7 +703,8 @@ def main():
                         layer_end=args.ca_diff_layer_end, quantile=args.ca_diff_quantile,
                         token_mode=args.ca_diff_token_mode, special_ids=special_ids,
                         src_token_texts=src_token_texts, tgt_token_texts=tgt_token_texts,
-                        smooth_sigma=args.ca_diff_smooth)
+                        smooth_sigma=args.ca_diff_smooth,
+                        signal=args.ca_diff_signal, fuse_weight=args.ca_diff_fuse_weight)
                 else:
                     src_text_cond = encode_prompt(text_tokenizer, text_encoder, source_prompt) if source_prompt else None
                     out = aredit_edit(infinity, vae, scale_schedule, vae_scale_schedule, src_bits,
@@ -672,17 +720,34 @@ def main():
                            else max(diff_out['masks'].keys()))
                 if mask_si not in diff_out['masks']:
                     mask_si = max(diff_out['masks'].keys())
+                def _mask_grid_to_pix(mask_g):
+                    mg = torch.from_numpy(np.asarray(mask_g, dtype=np.float32)).to(mask_t.device)
+                    mp = F.interpolate(mg[None, None], size=(tgt_h, tgt_w), mode='bilinear',
+                                       align_corners=False)[0, 0] > 0.5
+                    if args.ca_diff_mask_combine == 'given':
+                        mp = mp & (mask_t > 0.5)
+                    elif args.ca_diff_mask_combine == 'bound':
+                        mp = mp & (dilate_mask(mask_t, cfg.mask_bound).clamp(0, 1) > 0.5)
+                    return mp.detach().cpu().numpy().astype(bool)
+
+                signal_mask_grids = {
+                    'ca': diff_out.get('ca_masks', {}).get(mask_si),
+                    'drop': diff_out.get('drop_masks', {}).get(mask_si),
+                    'fused': diff_out.get('fused_masks', {}).get(mask_si),
+                }
+                signal_masks_pix = {}
+                for _key, _mg in signal_mask_grids.items():
+                    if _mg is not None:
+                        signal_masks_pix[_key] = _mask_grid_to_pix(_mg)
+                if args.ca_diff_signal not in signal_masks_pix:
+                    signal_masks_pix[args.ca_diff_signal] = _mask_grid_to_pix(
+                        diff_out['masks'][mask_si])
                 mask_grid = np.asarray(diff_out['masks'][mask_si], dtype=bool)
-                mg_t = torch.from_numpy(mask_grid.astype(np.float32)).to(mask_t.device)
-                mask_pix_t = F.interpolate(mg_t[None, None], size=(tgt_h, tgt_w), mode='bilinear',
-                                           align_corners=False)[0, 0] > 0.5
-                if args.ca_diff_mask_combine == 'given':
-                    mask_pix_t = mask_pix_t & (mask_t > 0.5)
-                elif args.ca_diff_mask_combine == 'bound':
-                    mask_pix_t = mask_pix_t & (dilate_mask(mask_t, cfg.mask_bound).clamp(0, 1) > 0.5)
-                mask_pix = mask_pix_t.detach().cpu().numpy().astype(bool)
+                mask_pix = signal_masks_pix[args.ca_diff_signal]
                 mask_area = float(mask_pix.mean())
                 scale_label = str(mask_si + 1)
+                signal_label = (f"fused w={args.ca_diff_fuse_weight:.2f}"
+                                if args.ca_diff_signal == 'fused' else str(args.ca_diff_signal))
                 meta_diff = diff_out.get('meta', {})
                 l0_meta = int(meta_diff.get('layer_start', args.ca_diff_layer_start))
                 l1_meta = int(meta_diff.get('layer_end', args.ca_diff_layer_end))
@@ -743,26 +808,53 @@ def main():
                 save_png(osp.join(rec_dir, 'target_mask.png'), mask_png(mask_pix))
                 save_png(osp.join(rec_dir, 'ca_diff_mask.png'), mask_png(mask_pix))
                 save_png(osp.join(rec_dir, 'ca_diff_mask_grid.png'), mask_png(mask_grid))
+                for _key, _mpix in signal_masks_pix.items():
+                    save_png(osp.join(rec_dir, f'mask_{_key}.png'), mask_png(_mpix))
+                comparison_path = osp.join(rec_dir, 'signal_comparison.png')
+                _write_signal_comparison(
+                    comparison_path, src_np, signal_masks_pix, idx, source_prompt, prompt,
+                    scale_label, layer_label, float(args.ca_diff_quantile),
+                    float(args.ca_diff_smooth), signal_label)
+
+                def _map_or_empty(container, key, fallback=None):
+                    val = container.get(key, fallback) if isinstance(container, dict) else fallback
+                    return (np.asarray(val, dtype=np.float32) if val is not None
+                            else np.zeros((0,), dtype=np.float32))
+
                 npz_path = osp.join(rec_dir, 'ca_diff_maps.npz')
-                np.savez_compressed(
-                    npz_path,
-                    **{
-                        f'A_src_s{scale_label}': A_s,
-                        f'A_tgt_s{scale_label}': A_t,
-                        f'token_attn_src_s{scale_label}': np.asarray(vis_src_map, dtype=np.float32)
-                        if vis_src_map is not None else np.zeros((0,), dtype=np.float32),
-                        f'token_attn_tgt_s{scale_label}': np.asarray(vis_tgt_map, dtype=np.float32)
-                        if vis_tgt_map is not None else np.zeros((0,), dtype=np.float32),
-                        f'raw_attn_src_s{scale_label}': np.asarray(raw_src_map, dtype=np.float32)
-                        if raw_src_map is not None else np.zeros((0,), dtype=np.float32),
-                        f'raw_attn_tgt_s{scale_label}': np.asarray(raw_tgt_map, dtype=np.float32)
-                        if raw_tgt_map is not None else np.zeros((0,), dtype=np.float32),
-                        f'ca_diff_s{scale_label}': D_raw,
-                        f'ca_diff_norm_s{scale_label}': D_norm,
-                        f'ca_diff_mask_s{scale_label}': mask_grid.astype(np.float32),
-                        'mask_pixel': mask_pix.astype(np.float32),
-                        'mask_input': (mask_np > 0).astype(np.float32),
-                    })
+                npz_dict = {
+                    f'A_src_s{scale_label}': A_s,
+                    f'A_tgt_s{scale_label}': A_t,
+                    f'token_attn_src_s{scale_label}': np.asarray(vis_src_map, dtype=np.float32)
+                    if vis_src_map is not None else np.zeros((0,), dtype=np.float32),
+                    f'token_attn_tgt_s{scale_label}': np.asarray(vis_tgt_map, dtype=np.float32)
+                    if vis_tgt_map is not None else np.zeros((0,), dtype=np.float32),
+                    f'raw_attn_src_s{scale_label}': np.asarray(raw_src_map, dtype=np.float32)
+                    if raw_src_map is not None else np.zeros((0,), dtype=np.float32),
+                    f'raw_attn_tgt_s{scale_label}': np.asarray(raw_tgt_map, dtype=np.float32)
+                    if raw_tgt_map is not None else np.zeros((0,), dtype=np.float32),
+                    f'ca_diff_s{scale_label}': _map_or_empty(diff_out.get('ca_diffs', {}), mask_si,
+                                                             D_raw if args.ca_diff_signal == 'ca' else None),
+                    f'ca_diff_norm_s{scale_label}': _map_or_empty(diff_out.get('ca_norms', {}), mask_si),
+                    f'ca_diff_mask_s{scale_label}': _map_or_empty(
+                        diff_out.get('ca_masks', {}), mask_si,
+                        mask_grid.astype(np.float32) if args.ca_diff_signal == 'ca' else None),
+                    f'drop_s{scale_label}': _map_or_empty(diff_out.get('drop_diffs', {}), mask_si),
+                    f'drop_norm_s{scale_label}': _map_or_empty(diff_out.get('drop_norms', {}), mask_si),
+                    f'drop_mask_s{scale_label}': _map_or_empty(diff_out.get('drop_masks', {}), mask_si),
+                    f'conf_s{scale_label}': _map_or_empty(diff_out.get('conf_maps', {}), mask_si),
+                    f'fused_s{scale_label}': _map_or_empty(diff_out.get('fused_diffs', {}), mask_si),
+                    f'fused_norm_s{scale_label}': _map_or_empty(diff_out.get('fused_norms', {}), mask_si),
+                    f'fused_mask_s{scale_label}': _map_or_empty(diff_out.get('fused_masks', {}), mask_si),
+                    f'selected_diff_s{scale_label}': D_raw,
+                    f'selected_diff_norm_s{scale_label}': D_norm,
+                    f'selected_mask_s{scale_label}': mask_grid.astype(np.float32),
+                    'mask_pixel': mask_pix.astype(np.float32),
+                    'mask_input': (mask_np > 0).astype(np.float32),
+                }
+                for _key, _mpix in signal_masks_pix.items():
+                    npz_dict[f'mask_pixel_{_key}'] = _mpix.astype(np.float32)
+                np.savez_compressed(npz_path, **npz_dict)
                 overlay_path = osp.join(rec_dir, 'mask_on_source.png')
                 _write_mask_on_source(
                     overlay_path, src_np, mask_pix, idx, source_prompt, prompt,
@@ -773,13 +865,17 @@ def main():
                     idx, source_prompt, prompt, scale_label, layer_label,
                     float(args.ca_diff_quantile), mask_area,
                     a_src_label=a_s_label, a_tgt_label=a_t_label,
-                    smooth_sigma=float(args.ca_diff_smooth))
+                    smooth_sigma=float(args.ca_diff_smooth), signal_label=signal_label)
+                mask_areas = {str(k): float(np.asarray(v).mean())
+                              for k, v in signal_masks_pix.items()}
                 meta = dict(
                     diff_out['meta'],
                     scale=int(mask_si + 1), grid=[int(mask_grid.shape[0]), int(mask_grid.shape[1])],
                     threshold=float(diff_out['scales'][mask_si]['threshold']),
                     mask_area=float(mask_grid.mean()),
                     mask_pixel_area=mask_area,
+                    mask_pixel_areas=mask_areas,
+                    signal=args.ca_diff_signal, fuse_weight=float(args.ca_diff_fuse_weight),
                     plotted_a_src_tokens=a_s_label, plotted_a_tgt_tokens=a_t_label,
                 )
                 with open(log_path, 'a') as f:
@@ -798,11 +894,14 @@ def main():
                         ca_diff_layer_label=layer_label,
                         ca_diff_quantile=args.ca_diff_quantile,
                         ca_diff_smooth=args.ca_diff_smooth,
+                        ca_diff_signal=args.ca_diff_signal,
+                        ca_diff_fuse_weight=float(args.ca_diff_fuse_weight),
                         ca_diff_token_mode=args.ca_diff_token_mode,
                         ca_diff_mask_combine=args.ca_diff_mask_combine,
                         ca_diff_threshold=float(diff_out['scales'][mask_si]['threshold']),
                         target_mask_area=mask_area,
                         mask_grid_area=float(mask_grid.mean()),
+                        mask_pixel_areas=mask_areas,
                         meta=meta,
                         source=osp.join(rec_dir, 'source.png'),
                         target_mask=osp.join(rec_dir, 'target_mask.png'),
@@ -811,6 +910,13 @@ def main():
                         ca_diff_maps=npz_path,
                         mask_overlay=overlay_path,
                         ca_diff_figure=fig_path,
+                        signal_comparison=comparison_path,
+                        mask_ca=(osp.join(rec_dir, 'mask_ca.png')
+                                 if 'ca' in signal_masks_pix else None),
+                        mask_drop=(osp.join(rec_dir, 'mask_drop.png')
+                                   if 'drop' in signal_masks_pix else None),
+                        mask_fused=(osp.join(rec_dir, 'mask_fused.png')
+                                    if 'fused' in signal_masks_pix else None),
                     )) + '\n')
                 print(f'  saved mask-only figure {fig_path} | scale {scale_label} '
                       f'layers {layer_label} | q={args.ca_diff_quantile} | '

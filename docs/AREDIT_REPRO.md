@@ -257,15 +257,32 @@ the updated labeled source prompts in `docs/source_target_prompts_imba42.csv` (a
    ```
    `CA_DIFF_QUANTILE=0.90` follows Eq. 8: threshold at the 90th percentile, i.e. keep roughly the
    **top 10% highest-difference cells** as edit cells.
-3. **Mask-only output (`PIPELINE=ca_diff_mask`, default for this experiment)**
+3. **Mask signal options (`CA_DIFF_SIGNAL=ca|drop|fused`)**
+   - `ca`: cross-attention difference only (previous behavior).
+   - `drop`: bit-confidence drop from the same two-row pass:
+     ```text
+     drop = mean_b(max(P_source_prompt[source_bit] - P_target_prompt[source_bit], 0))
+     ```
+     (also saves `conf = mean_b(1 - P_target_prompt[source_bit])` as `conf_s13`).
+   - `fused` (default): weighted normalized fusion
+     ```text
+     S = CA_DIFF_FUSE_W * norm(D_ca) + (1 - CA_DIFF_FUSE_W) * norm(D_drop)
+     M = 1[S > Quantile(S, CA_DIFF_QUANTILE)]
+     ```
+     default `CA_DIFF_FUSE_W=0.5`. All three signals are computed in one run and saved
+     (`mask_ca.png`, `mask_drop.png`, `mask_fused.png`, `signal_comparison.png`), so you can compare
+     them without rerunning.
+
+4. **Mask-only output (`PIPELINE=ca_diff_mask`, default for this experiment)**
    - Does **not** run image editing. Outputs:
      - `mask_on_source.png`: source image with red edited-mask fill + yellow contour and labels,
      - `ca_diff_figure.png`: paper-style figure with source image, source+mask overlay, changed-word
        `A_s` / `A_t` maps, `D_k`, and binary `M_k`,
-     - `ca_diff_mask.png`, `ca_diff_mask_grid.png`: pixel-grid and token-grid masks,
-     - `ca_diff_maps.npz`: `A_src_s13`, `A_tgt_s13` (changed-word maps), `raw_attn_src_s13`,
-       `raw_attn_tgt_s13`, `ca_diff_s13`, `ca_diff_norm_s13`, `ca_diff_mask_s13`, `mask_pixel`,
-       `mask_input`,
+     - `signal_comparison.png`: side-by-side source overlays for CA-diff, bit-drop, and fused masks,
+     - `mask_ca.png`, `mask_drop.png`, `mask_fused.png`: pixel masks for all three signals,
+     - `ca_diff_mask.png`, `ca_diff_mask_grid.png`: selected-signal pixel/token-grid masks,
+     - `ca_diff_maps.npz`: `A_src_s13`, `A_tgt_s13`, `raw_attn_*`, `ca_diff_*`, `drop_*`, `conf_s13`,
+       `fused_*`, `selected_*`, `mask_pixel*`, `mask_input`,
      - `<out_dir>/overview_masks.png` and `overview_masks.html`: all cases as a contact sheet/page.
 4. **Optional masked edit (`PIPELINE=ca_diff`)**
    - `CA_DIFF_EDIT_MASK_SCALE` (default `13`) selects the CA-diff mask bilinearly resized to each
@@ -310,7 +327,8 @@ OUT_DIR=outputs/ca_diff_mln_all42 bash scripts/aredit_repro.sh
 
 Useful ca_diff overrides: `CA_DIFF_SCALES` (default `13`), `CA_DIFF_LAYER_START` (default `0`),
 `CA_DIFF_LAYER_END` (default `0` = all layers), `CA_DIFF_QUANTILE` (default `0.90`),
-`CA_DIFF_SMOOTH` (default `1.5`; `0` disables), `CA_DIFF_TOKEN_MODE` (`all|shared|unmatched`),
+`CA_DIFF_SMOOTH` (default `1.5`; `0` disables), `CA_DIFF_SIGNAL` (`ca|drop|fused`, default `fused`),
+`CA_DIFF_FUSE_W` (default `0.5`), `CA_DIFF_TOKEN_MODE` (`all|shared|unmatched`),
 `CA_DIFF_EDIT_MASK_SCALE` (`13` or `0` per-scale),
 `CA_DIFF_MASK_COMBINE` (`none|given|bound`), `CA_DIFF_DROP_GATE`.
 
