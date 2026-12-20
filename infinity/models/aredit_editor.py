@@ -84,6 +84,25 @@ class AREditConfig:
     mask_ca_mode: str = 'token'           # 'token' or 'sum' (same as CPAM refinement CA cue)
 
 
+@dataclass
+class CADiffConfig:
+    """Cross-attention-difference mask experiment (MLN-style mask discovery, adapted to Infinity).
+
+    A single two-row teacher-forced source-prefix pass runs the target prompt and the source prompt
+    through the same Infinity blocks on the same source bits. Cross-attention maps are compared per
+    selected scale / block range / prompt-token pair, averaged, min-max normalized and thresholded
+    at ``quantile`` (0.80 keeps roughly the top 20% highest-difference cells).
+    """
+    scales: Tuple[int, ...] = (4, 5, 6, 13)   # 1-based scales to capture CA-diff maps/masks
+    layer_start: int = 3                      # 0-based inclusive block index (MLN supplementary: 3-27)
+    layer_end: int = 27                       # 0-based exclusive block index
+    quantile: float = 0.80                    # threshold = Quantile(diff_norm, quantile)
+    token_mode: str = 'all'                   # 'all' | 'shared' | 'unmatched' prompt tokens
+    edit_mask_scale: int = 13                 # 1-based scale whose mask is resized to all edit scales; 0=per-scale
+    mask_combine: str = 'none'                # 'none' | 'given' | 'bound': combine CA-diff with input mask
+    drop_gate: bool = False                   # also require AREdit drop > tau_drop inside the CA-diff mask
+
+
 class _SelfCtx:
     """Minimal context expected by cpam_editor.edited_self_attention when no retain/routing is active."""
     def __init__(self, scale_schedule, rope_grid):
@@ -400,6 +419,229 @@ def _select_budget_tokens(score_tok: torch.Tensor, gate_tok: torch.Tensor, budge
     return selected
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# Cross-attention-difference mask (MLN, El-Ghoussani et al. 2026) adapted to Infinity
+# ---------------------------------------------------------------------------------------------------------------------
+def _align_prompt_token_positions(src_ids: Sequence[int], tgt_ids: Sequence[int],
+                                  special_ids: Optional[Sequence[int]] = None):
+    """Align source/target prompt token positions for cross-attention difference.
+
+    Returns (pairs [(tgt_pos, src_pos)], unmatched_tgt [pos], unmatched_src [pos]). Special tokens
+    (EOS/pad/etc.) are ignored; shared tokens are matched with difflib.SequenceMatcher on token ids.
+    """
+    special = set(int(x) for x in (special_ids or ()))
+    src = [(i, int(t)) for i, t in enumerate(src_ids) if int(t) not in special]
+    tgt = [(i, int(t)) for i, t in enumerate(tgt_ids) if int(t) not in special]
+    if not src or not tgt:
+        return [], [j for j, _ in tgt], [i for i, _ in src]
+    sm = difflib.SequenceMatcher(a=[t for _, t in src], b=[t for _, t in tgt], autojunk=False)
+    pairs, matched_s, matched_t = [], set(), set()
+    for block in sm.get_matching_blocks():
+        for k in range(block.size):
+            si = src[block.a + k][0]
+            tj = tgt[block.b + k][0]
+            pairs.append((tj, si))
+            matched_s.add(si)
+            matched_t.add(tj)
+    un_tgt = [j for j, _ in tgt if j not in matched_t]
+    un_src = [i for i, _ in src if i not in matched_s]
+    return pairs, un_tgt, un_src
+
+
+def _normalized_token_attention(attn: torch.Tensor, positions: Sequence[int]) -> Optional[torch.Tensor]:
+    """attn [H, L, N] -> [H, L, P], each (head, token) map min-max normalized over spatial L."""
+    if len(positions) == 0:
+        return None
+    idx = torch.as_tensor(list(positions), device=attn.device, dtype=torch.long)
+    idx = idx[(idx >= 0) & (idx < attn.shape[-1])]
+    if idx.numel() == 0:
+        return None
+    a = attn[:, :, idx].float()
+    lo = a.amin(dim=1, keepdim=True)
+    hi = a.amax(dim=1, keepdim=True)
+    return ((a - lo) / (hi - lo).clamp_min(1e-8)).clamp(0.0, 1.0)
+
+
+def _attention_diff_from_pair(attn_t: torch.Tensor, attn_s: torch.Tensor,
+                              pairs: Sequence[Tuple[int, int]],
+                              unmatched_tgt: Sequence[int], unmatched_src: Sequence[int],
+                              token_mode: str = 'all') -> torch.Tensor:
+    """Per-position L1 cross-attention difference for one block, averaged over heads and terms.
+
+    attn_t/attn_s: [H, L, N_t/N_s] softmax probabilities. Paired prompt tokens contribute
+    |norm(A_t) - norm(A_s)|; tokens present in only one prompt contribute their normalized map.
+    """
+    L = attn_t.shape[1]
+    H = attn_t.shape[0]
+    total = torch.zeros(L, device=attn_t.device, dtype=torch.float32)
+    count = 0
+    if token_mode in ('all', 'shared') and len(pairs):
+        t_idx = [j for j, _ in pairs]
+        s_idx = [i for _, i in pairs]
+        nt = _normalized_token_attention(attn_t, t_idx)
+        ns = _normalized_token_attention(attn_s, s_idx)
+        if nt is not None and ns is not None:
+            p = min(nt.shape[-1], ns.shape[-1])
+            if p > 0:
+                total = total + (nt[..., :p] - ns[..., :p]).abs().sum(dim=(0, 2))
+                count += p * H
+    if token_mode in ('all', 'unmatched'):
+        for attn, pos in ((attn_t, unmatched_tgt), (attn_s, unmatched_src)):
+            u = _normalized_token_attention(attn, pos)
+            if u is not None:
+                total = total + u.sum(dim=(0, 2))
+                count += u.shape[-1] * H
+    if count == 0:
+        return torch.zeros(L, device=attn_t.device, dtype=torch.float32)
+    return total / float(count)
+
+
+def ca_diff_mask_from_map(diff_map: torch.Tensor, quantile: float = 0.80):
+    """Min-max normalize a spatial CA-difference map and threshold at Quantile(diff, quantile).
+
+    Like MLN Eq. 8 / released code: quantile=0.80 keeps the upper ~20% highest-difference cells.
+    Returns (bool mask, normalized map), both on the input's device.
+    """
+    x = torch.as_tensor(diff_map).float()
+    lo, hi = x.min(), x.max()
+    if float((hi - lo).item()) < 1e-8:
+        return torch.zeros_like(x, dtype=torch.bool), torch.zeros_like(x)
+    xn = (x - lo) / (hi - lo)
+    q = float(min(max(quantile, 0.0), 1.0))
+    thr = torch.quantile(xn.flatten(), q)
+    mask = xn > thr
+    if not bool(mask.any()) and float(xn.max().item()) > 0.0:
+        mask = xn >= xn.max()
+    return mask, xn
+
+
+@torch.no_grad()
+def cross_attention_diff_masks(model, vae, scale_schedule, vae_scale_schedule, src_bits,
+                               src_text_cond, tgt_text_cond,
+                               src_token_ids: Optional[Sequence[int]] = None,
+                               tgt_token_ids: Optional[Sequence[int]] = None,
+                               selected_si: Optional[Sequence[int]] = None,
+                               layer_start: int = 3, layer_end: int = 27,
+                               quantile: float = 0.80, token_mode: str = 'all',
+                               special_ids: Optional[Sequence[int]] = None):
+    """Record source-vs-target cross-attention differences on Infinity.
+
+    Both prompts are run in one two-row batch with the SAME teacher-forced source-bit prefix at every
+    scale (row 0 = target prompt, row 1 = source prompt). Only prompt conditioning/hidden states differ,
+    so the cross-attention difference isolates what the target prompt changes relative to the source
+    prompt. Cross-attention probabilities from blocks [layer_start, layer_end) are averaged over heads
+    and prompt-token terms (aligned shared tokens + unmatched tokens), normalized and thresholded.
+    """
+    if src_text_cond is None:
+        raise ValueError('cross_attention_diff_masks requires a source prompt conditioning')
+    if token_mode not in ('all', 'shared', 'unmatched'):
+        raise ValueError("token_mode must be 'all', 'shared' or 'unmatched'")
+    device = src_bits[0].device
+    n = len(scale_schedule)
+    if selected_si is None:
+        selected_si = list(range(n))
+    selected_si = sorted(set(int(s) for s in selected_si if 0 <= int(s) < n))
+    if not selected_si:
+        selected_si = [n - 1]
+
+    cond_tgt, kvp_tgt = _encode_text(model, tgt_text_cond[0])
+    cond_src, kvp_src = _encode_text(model, src_text_cond[0])
+    cond_tgt, cond_src = cond_tgt.float(), cond_src.float()
+    kvp_tgt, kvp_src = kvp_tgt.float(), kvp_src.float()
+    cond = torch.cat([cond_tgt, cond_src], dim=0)                            # [2, D] target, source
+    with torch.autocast('cuda', enabled=False):
+        gss = model.shared_ada_lin(cond.float()).float().contiguous()        # [2,1,6,C]
+    packed_rows = _pack([kvp_tgt, kvp_src])
+
+    Nt, Ns = int(kvp_tgt.shape[0]), int(kvp_src.shape[0])
+    src_ids = list(range(Ns)) if src_token_ids is None else [int(x) for x in src_token_ids]
+    tgt_ids = list(range(Nt)) if tgt_token_ids is None else [int(x) for x in tgt_token_ids]
+    pairs, un_tgt, un_src = _align_prompt_token_positions(src_ids, tgt_ids, special_ids=special_ids)
+    pairs = [(j, i) for j, i in pairs if 0 <= j < Nt and 0 <= i < Ns]
+    un_tgt = [j for j in un_tgt if 0 <= j < Nt]
+    un_src = [i for i in un_src if 0 <= i < Ns]
+    if not (pairs or un_tgt or un_src):
+        if Nt == Ns:
+            pairs = [(i, i) for i in range(Nt)]
+        else:
+            un_tgt, un_src = list(range(Nt)), list(range(Ns))
+
+    chunks = _chunks(model)
+    blocks_flat = [b for ch in chunks for b in ch]
+    depth = len(blocks_flat)
+    l0 = max(0, int(layer_start))
+    l1 = depth if int(layer_end) <= 0 else min(depth, int(layer_end))
+    if l1 <= l0:
+        l0, l1 = 0, depth
+
+    rope_grid = model.rope2d_freqs_grid
+    up_mode = vae.quantizer.z_interplote_up
+    self_ctx = _SelfCtx(scale_schedule, rope_grid)
+    _reset_kv_cache(model, True)
+    stage = cond.unsqueeze(1) + model.pos_start.expand(2, 1, -1)             # [2,1,D]
+    summed_src = None
+    diffs, diff_norm, masks, scale_meta = {}, {}, {}, {}
+    try:
+        for si, pn in enumerate(scale_schedule):
+            pn_h, pn_w = int(pn[1]), int(pn[2])
+            _, vh, vw = vae_scale_schedule[si]
+            self_ctx.si = si
+            stage = stage.float()
+            capture = si in selected_si
+            acc = torch.zeros(pn_h * pn_w, device=device, dtype=torch.float32)
+            layer_cnt = [0]
+            layer_idx = 0
+            for chunk_idx, chunk in enumerate(chunks):
+                if ((model.add_lvl_embeding_only_first_block and chunk_idx == 0)
+                        or not model.add_lvl_embeding_only_first_block):
+                    stage = model.add_lvl_embeding(stage, si, scale_schedule, need_to_pad=0)
+                for blk in chunk:
+                    def ca_fn(b, xn, _capture=capture, _li=layer_idx):
+                        if _capture and l0 <= _li < l1:
+                            attn_t = ca_probs(b, xn[0:1], kvp_tgt)            # [H, L, Nt]
+                            attn_s = ca_probs(b, xn[1:2], kvp_src)            # [H, L, Ns]
+                            d = _attention_diff_from_pair(
+                                attn_t, attn_s, pairs, un_tgt, un_src, token_mode)
+                            acc.add_(d)
+                            layer_cnt[0] += 1
+                        return b.ca(xn, packed_rows).float()
+                    stage = _block_forward(blk, stage, gss, scale_schedule, rope_grid, si,
+                                           self_ctx, layer_idx, ca_fn)
+                    layer_idx += 1
+            if capture:
+                raw = (acc / max(layer_cnt[0], 1)).view(pn_h, pn_w)
+                mask, xn = ca_diff_mask_from_map(raw, quantile)
+                diffs[si] = _to_np(raw)
+                diff_norm[si] = _to_np(xn)
+                masks[si] = mask.detach().cpu().numpy().astype(bool)
+                scale_meta[si] = dict(
+                    scale=int(si + 1), grid=[pn_h, pn_w], n_blocks=int(layer_cnt[0]),
+                    threshold=float(xn.flatten().quantile(float(min(max(quantile, 0.0), 1.0))).item()),
+                    mask_area=float(mask.float().mean().item()),
+                )
+            # teacher-force source bits for the next scale (both rows share the source prefix)
+            bits_src = src_bits[si].to(device).reshape(1, 1, vh, vw, -1)
+            codes_s = vae.quantizer.lfq.indices_to_codes(bits_src, label_type='bit_label')
+            up_s = F.interpolate(codes_s, size=vae_scale_schedule[-1], mode=up_mode) \
+                if si != n - 1 else codes_s
+            summed_src = up_s if summed_src is None else summed_src + up_s
+            if si != n - 1:
+                tok_s = _bits_to_tokens(model, summed_src, vae_scale_schedule[si + 1], up_mode)
+                stage = torch.cat([tok_s, tok_s], dim=0)
+    finally:
+        _reset_kv_cache(model, False)
+
+    return dict(
+        diffs=diffs, diff_norm=diff_norm, masks=masks, scales=scale_meta,
+        meta=dict(
+            method='cross_attention_difference', selected_scales=[int(s + 1) for s in selected_si],
+            layer_start=l0, layer_end=l1, depth=depth, quantile=float(quantile),
+            token_mode=token_mode, pairs=len(pairs), unmatched_tgt=len(un_tgt), unmatched_src=len(un_src),
+            src_tokens=Nt, tgt_tokens=Ns,
+        ),
+    )
+
+
 @torch.no_grad()
 def build_source_cache(model, vae, scale_schedule, vae_scale_schedule, src_bits, src_kv_raw,
                        device, capture_attn: bool = False, attn_max_res: int = 16,
@@ -613,6 +855,228 @@ def aredit_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
     return dict(edited=edited, recon=cache['recon'], mask=_to_np(allowed.float()),
                 mask0=_to_np(mask_hw), scales=log_scales, mask_maps=mask_maps,
                 align_map={int(k): int(v) for k, v in align.items()})
+
+
+@torch.no_grad()
+def ca_diff_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
+                 src_text_cond, tgt_text_cond, mask_hw, cfg: AREditConfig,
+                 dcfg: CADiffConfig,
+                 src_token_ids: Optional[Sequence[int]] = None,
+                 tgt_token_ids: Optional[Sequence[int]] = None,
+                 special_ids: Optional[Sequence[int]] = None):
+    """Cross-attention-difference mask experiment with AREdit-style bit reassembly.
+
+    1. Discover CA-diff masks by running target + source prompts on the same teacher-forced source
+       prefix (``cross_attention_diff_masks``).
+    2. Build the AREdit source cache under the source prompt.
+    3. Edit with the target prompt: scales <= ``cfg.gamma`` keep source bits; at later scales bits
+       inside the CA-diff mask are sampled from the target prompt, bits outside keep source bits.
+       If ``dcfg.drop_gate`` is true, AREdit's probability-drop condition is also required inside
+       the mask. The mask from ``dcfg.edit_mask_scale`` (1-based) is bilinearly resized to each scale.
+    """
+    if src_text_cond is None:
+        raise ValueError('ca_diff_edit requires a source prompt (use --source_prompt_file or --source_prompt)')
+    if dcfg.token_mode not in ('all', 'shared', 'unmatched'):
+        raise ValueError("token_mode must be 'all', 'shared' or 'unmatched'")
+    if dcfg.mask_combine not in ('none', 'given', 'bound'):
+        raise ValueError("mask_combine must be 'none', 'given' or 'bound'")
+    device = src_bits[0].device
+    n = len(scale_schedule)
+    gamma = int(cfg.gamma)
+    selected_labels = [int(s) for s in dcfg.scales]
+    selected_si = sorted(set(s - 1 for s in selected_labels if 1 <= s <= n))
+    mask_scale_1b = int(dcfg.edit_mask_scale)
+    if mask_scale_1b == 0:
+        # per-scale CA masks: compute the edit scales (plus coarse prefix scales if present)
+        if not selected_si:
+            selected_si = list(range(n))
+    else:
+        if mask_scale_1b < 1 or mask_scale_1b > n:
+            mask_scale_1b = n
+        if (mask_scale_1b - 1) not in selected_si:
+            selected_si = sorted(set(selected_si + [mask_scale_1b - 1]))
+    if not selected_si:
+        selected_si = [n - 1]
+
+    diff = cross_attention_diff_masks(
+        model, vae, scale_schedule, vae_scale_schedule, src_bits, src_text_cond, tgt_text_cond,
+        src_token_ids=src_token_ids, tgt_token_ids=tgt_token_ids, selected_si=selected_si,
+        layer_start=dcfg.layer_start, layer_end=dcfg.layer_end, quantile=dcfg.quantile,
+        token_mode=dcfg.token_mode, special_ids=special_ids)
+
+    # source cache under the source prompt (teacher-forced source bits)
+    cache = build_source_cache(model, vae, scale_schedule, vae_scale_schedule, src_bits,
+                               src_text_cond[0], device, capture_attn=False)
+
+    # target prompt + null prompt (Infinity CFG pair)
+    kv_tgt_raw, lens_t = tgt_text_cond[0], tgt_text_cond[1]
+    lt = int(lens_t[0])
+    cond_tgt, kvp_tgt = _encode_text(model, kv_tgt_raw)
+    kv_null_raw = model.cfg_uncond[:lt].to(device=kv_tgt_raw.device, dtype=kv_tgt_raw.dtype)
+    cond_null, kvp_null = _encode_text(model, kv_null_raw)
+    kvp_tgt, kvp_null = kvp_tgt.float(), kvp_null.float()
+    cond = torch.cat([cond_tgt.float(), cond_null.float()], dim=0)
+    with torch.autocast('cuda', enabled=False):
+        gss = model.shared_ada_lin(cond.float()).float().contiguous()
+    packed_rows = _pack([kvp_tgt, kvp_null])
+
+    mask_hw = mask_hw.to(device)
+    H, W = int(mask_hw.shape[0]), int(mask_hw.shape[1])
+    base_mask_pix = None
+    if dcfg.mask_combine == 'given':
+        base_mask_pix = mask_hw > 0.5
+    elif dcfg.mask_combine == 'bound':
+        base_mask_pix = _allowed_mask(mask_hw, cfg).bool()
+
+    # reference mask for the pixel-grid target mask output
+    if mask_scale_1b == 0:
+        ref_si_out = max(diff['masks'].keys())
+    else:
+        ref_si_out = mask_scale_1b - 1 if (mask_scale_1b - 1) in diff['masks'] else max(diff['masks'].keys())
+    ref_mask_out = torch.from_numpy(diff['masks'][ref_si_out].astype(np.float32)).to(device)
+    target_pix = F.interpolate(ref_mask_out[None, None], size=(H, W), mode='bilinear',
+                               align_corners=False)[0, 0] > 0.5
+    if base_mask_pix is not None:
+        target_pix = target_pix & base_mask_pix
+
+    def _scale_ca_mask(si: int, pn_h: int, pn_w: int) -> torch.Tensor:
+        if mask_scale_1b == 0 and si in diff['masks']:
+            m = torch.from_numpy(diff['masks'][si].astype(np.float32)).to(device)
+        else:
+            ref_si = (mask_scale_1b - 1) if (mask_scale_1b > 0 and (mask_scale_1b - 1) in diff['masks']) \
+                else max(diff['masks'].keys())
+            m = torch.from_numpy(diff['masks'][ref_si].astype(np.float32)).to(device)
+            if tuple(m.shape) != (pn_h, pn_w):
+                m = F.interpolate(m[None, None], size=(pn_h, pn_w), mode='bilinear',
+                                  align_corners=False)[0, 0]
+        spatial = m > 0.5
+        if base_mask_pix is not None:
+            spatial = spatial & (_frac_mask(base_mask_pix.float(), pn_h, pn_w) > 0.5)
+        return spatial.bool()
+
+    rope_grid = model.rope2d_freqs_grid
+    up_mode = vae.quantizer.z_interplote_up
+    self_ctx = _SelfCtx(scale_schedule, rope_grid)
+    chunks = _chunks(model)
+    cfg_vals = _per_scale(cfg.cfg, n)
+    tau_vals = _per_scale(cfg.tau_temp, n)
+    rng = None
+    if cfg.seed is not None:
+        model.rng.manual_seed(cfg.seed)
+        rng = model.rng
+
+    _reset_kv_cache(model, True)
+    stage = cond.unsqueeze(1) + model.pos_start.expand(2, 1, -1)
+    summed_e = None
+    log_scales, mask_maps, target_cell_maps = [], [], []
+    try:
+        for si, pn in enumerate(scale_schedule):
+            pn_h, pn_w = int(pn[1]), int(pn[2])
+            _, vh, vw = vae_scale_schedule[si]
+            self_ctx.si = si
+            stage = stage.float()
+            spatial = _scale_ca_mask(si, pn_h, pn_w)
+            layer_idx = 0
+            for chunk_idx, chunk in enumerate(chunks):
+                if ((model.add_lvl_embeding_only_first_block and chunk_idx == 0)
+                        or not model.add_lvl_embeding_only_first_block):
+                    stage = model.add_lvl_embeding(stage, si, scale_schedule, need_to_pad=0)
+                for blk in chunk:
+                    def ca_fn(b, xn):
+                        return b.ca(xn, packed_rows).float()
+                    stage = _block_forward(blk, stage, gss, scale_schedule, rope_grid, si,
+                                           self_ctx, layer_idx, ca_fn)
+                    layer_idx += 1
+
+            logits_rows = model.get_logits(stage, cond).float()
+            raw_e, raw_u = logits_rows[0:1], logits_rows[1:2]
+            bits_src = src_bits[si].to(device).reshape(1, 1, vh, vw, -1)
+            b_tok = cache['src_tok'][si].to(device)
+            L, n_bits = b_tok.shape
+            info = dict(si=si, scale=int(si + 1), grid=[pn_h, pn_w], reused=bool(si < gamma),
+                        phase='frozen' if si < gamma else 'ca_diff_edit',
+                        edit_frac=0.0, drop_mean=0.0,
+                        spatial_frac=float(spatial.float().mean().item()),
+                        edit_map=np.zeros((pn_h, pn_w), np.float32))
+
+            if si < gamma:
+                bits_edit = bits_src
+                edit_map_np = np.zeros((pn_h, pn_w), np.float32)
+            else:
+                logits_e = raw_e.mul(1.0 / max(tau_vals[si], 1e-8))
+                logits_u = raw_u.mul(1.0 / max(tau_vals[si], 1e-8))
+                w_cfg = cfg_vals[si]
+                logits = w_cfg * logits_e + (1.0 - w_cfg) * logits_u if w_cfg != 1.0 else logits_e
+                idx = sample_with_top_k_top_p_also_inplace_modifying_logits_(
+                    logits.reshape(1, -1, 2), rng=rng, top_k=cfg.top_k, top_p=cfg.top_p,
+                    num_samples=1)[:, :, 0]
+                idx = idx.reshape(1, pn_h, pn_w, -1)
+                idx_flat = idx.reshape(L, n_bits)
+                pe = raw_e.reshape(L, n_bits, 2).softmax(-1)
+                p_tgt_src = pe.gather(-1, b_tok.unsqueeze(-1)).squeeze(-1)
+                p_src = cache['p_src'][si].to(device)
+                drop = p_src - p_tgt_src
+                spatial_flat = spatial.reshape(-1)
+                if dcfg.drop_gate:
+                    edit_mask = (drop > float(cfg.tau_drop)) & spatial_flat.unsqueeze(-1)
+                else:
+                    edit_mask = spatial_flat.unsqueeze(-1).expand_as(drop).bool()
+                b_tok_view = b_tok.view(1, pn_h, pn_w, -1).to(idx.dtype)
+                tok = torch.where(edit_mask.view(1, pn_h, pn_w, -1), idx, b_tok_view)
+                flip_final = (tok.reshape(L, n_bits) != b_tok).float().mean(-1).view(pn_h, pn_w)
+                edit_map_np = _to_np(flip_final)
+                info['edit_frac'] = float(flip_final.mean().item())
+                info['drop_mean'] = float(drop.mean().item())
+                info['edit_map'] = edit_map_np
+                tok = tok
+                if model.apply_spatial_patchify:
+                    tok = F.pixel_shuffle(tok.permute(0, 3, 1, 2), 2).permute(0, 2, 3, 1)
+                bits_edit = tok.unsqueeze(1)
+
+            log_scales.append(info)
+            mask_maps.append(edit_map_np)
+            target_cell_maps.append(_to_np(spatial.float()))
+            codes_e = vae.quantizer.lfq.indices_to_codes(bits_edit, label_type='bit_label')
+            up_e = F.interpolate(codes_e, size=vae_scale_schedule[-1], mode=up_mode) \
+                if si != n - 1 else codes_e
+            summed_e = up_e if summed_e is None else summed_e + up_e
+            if si != n - 1:
+                tok_e = _bits_to_tokens(model, summed_e, vae_scale_schedule[si + 1], up_mode)
+                stage = torch.cat([tok_e, tok_e], dim=0)
+    finally:
+        _reset_kv_cache(model, False)
+
+    assert summed_e is not None
+    img = vae.decode(summed_e.squeeze(-3))
+    img = (img + 1) / 2
+    edited = img[0].permute(1, 2, 0).mul(255).clamp(0, 255).to(torch.uint8).cpu().numpy()
+    target_np = _to_np(target_pix.float())
+    meta = dict(
+        pipeline='ca_diff', gamma=gamma,
+        ca_diff=dict(
+            scales=[int(s + 1) for s in selected_si],
+            layer_start=int(diff['meta']['layer_start']),
+            layer_end=int(diff['meta']['layer_end']),
+            quantile=float(dcfg.quantile),
+            token_mode=dcfg.token_mode,
+            edit_mask_scale=int(mask_scale_1b),
+            mask_combine=dcfg.mask_combine,
+            drop_gate=bool(dcfg.drop_gate),
+            pairs=int(diff['meta']['pairs']),
+            unmatched_tgt=int(diff['meta']['unmatched_tgt']),
+            unmatched_src=int(diff['meta']['unmatched_src']),
+            scale_meta={int(k + 1): v for k, v in diff['scales'].items()},
+        ),
+        target_mask_area=float((target_np > 0.5).mean()),
+    )
+    return dict(
+        edited=edited, recon=cache['recon'], mask=target_np, target_mask=target_np,
+        mask0=_to_np(mask_hw.cpu() if torch.is_tensor(mask_hw) else mask_hw), mask_bound=target_np,
+        scales=log_scales, mask_maps=mask_maps, target_cell_maps=target_cell_maps,
+        ca_diff=dict(diffs=diff['diffs'], diff_norm=diff['diff_norm'], masks=diff['masks'],
+                     scales=diff['scales'], meta=diff['meta']),
+        align_map={}, meta=meta,
+    )
 
 
 @torch.no_grad()

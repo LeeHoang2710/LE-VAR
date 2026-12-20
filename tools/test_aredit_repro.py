@@ -22,10 +22,12 @@ except Exception:
 
 import torch
 import torch.nn as nn
-from infinity.models.aredit_editor import (AREditConfig, derive_neutral_source_prompt, align_prompt_tokens,
-                                          _allowed_mask, _per_scale, _controlled_ca_forward,
-                                          mask_schedule_weights, combine_mask_signals,
-                                          update_target_mask_cells, _select_budget_tokens)
+from infinity.models.aredit_editor import (AREditConfig, CADiffConfig, derive_neutral_source_prompt,
+                                          align_prompt_tokens, _allowed_mask, _per_scale,
+                                          _controlled_ca_forward, mask_schedule_weights,
+                                          combine_mask_signals, update_target_mask_cells,
+                                          _select_budget_tokens, _align_prompt_token_positions,
+                                          _attention_diff_from_pair, ca_diff_mask_from_map)
 
 
 def main():
@@ -85,6 +87,27 @@ def main():
     T2, sup, cnt, _ = update_target_mask_cells(T1, B, S_low, 1.0, sup, cnt, 0.55, 0.42, 0.30, 2)
     T3, sup, cnt, info3 = update_target_mask_cells(T2, B, S_low, 1.0, sup, cnt, 0.55, 0.42, 0.30, 2)
     assert T3[4:8, 4:8].any() and not T3[8:12, 8:12].any()
+
+    # cross-attention-difference helpers (MLN-style mask experiment)
+    cd_def = CADiffConfig()
+    assert cd_def.scales == (4, 5, 6, 13) and cd_def.quantile == 0.80
+    assert cd_def.layer_start == 3 and cd_def.layer_end == 27
+    pairs, un_tgt, un_src = _align_prompt_token_positions(
+        [5, 6, 7, 8, 1], [5, 6, 9, 8, 1], special_ids=[1])
+    assert pairs == [(0, 0), (1, 1), (3, 3)]
+    assert un_tgt == [2] and un_src == [2]
+    # H=1, L=4, Nt=3, Ns=2: spatial differences should be >= 0 and unmatched maps included
+    at = torch.softmax(torch.randn(1, 4, 3), -1)
+    as_ = torch.softmax(torch.randn(1, 4, 2), -1)
+    d_all = _attention_diff_from_pair(at, as_, [(0, 0)], [1, 2], [1], 'all')
+    d_shared = _attention_diff_from_pair(at, as_, [(0, 0)], [1, 2], [1], 'shared')
+    assert d_all.shape == (4,) and d_shared.shape == (4,)
+    assert (d_all >= 0).all() and (d_shared >= 0).all()
+    dm = torch.linspace(0, 1, 100).view(10, 10)
+    msk, dmn = ca_diff_mask_from_map(dm, 0.80)
+    assert msk.sum().item() == 20 and dmn.min() >= 0 and dmn.max() <= 1
+    const_msk, const_map = ca_diff_mask_from_map(torch.ones(4, 4), 0.8)
+    assert not const_msk.any() and float(const_map.max()) == 0.0
     print('aredit repro helper tests passed')
 
 

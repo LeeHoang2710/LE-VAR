@@ -48,6 +48,11 @@ export ATTENTION_MAX_RES="${ATTENTION_MAX_RES:-16}"
 export SOURCE_PROMPT="${SOURCE_PROMPT:-}"
 export SOURCE_PROMPT_FILE="${SOURCE_PROMPT_FILE:-}"
 export SOURCE_PROMPT_MODE="${SOURCE_PROMPT_MODE:-null}"
+# CA-diff pipeline defaults to the labeled 42-case source prompts when no prompt is given.
+if [ "${PIPELINE:-standard}" = "ca_diff" ] && [ -z "${SOURCE_PROMPT_FILE}" ] && [ -z "${SOURCE_PROMPT}" ] \
+        && [ "${SOURCE_PROMPT_MODE}" = "null" ] && [ -f "docs/source_prompts_imba42.json" ]; then
+    export SOURCE_PROMPT_FILE="docs/source_prompts_imba42.json"
+fi
 export MASK_DILATE="${MASK_DILATE:-0}"
 export TOP_K="${TOP_K:-900}"
 export TOP_P="${TOP_P:-0.97}"
@@ -76,6 +81,15 @@ export MASK_CA_LAYER_START="${MASK_CA_LAYER_START:-8}"
 export MASK_CA_LAYER_END="${MASK_CA_LAYER_END:-24}"
 export MASK_CA_MODE="${MASK_CA_MODE:-token}"
 export ADAPTIVE_CA_TOKENS="${ADAPTIVE_CA_TOKENS:-action}"
+# Cross-attention-difference mask experiment (MLN-style) on Infinity
+export CA_DIFF_SCALES="${CA_DIFF_SCALES:-4,5,6,13}"
+export CA_DIFF_LAYER_START="${CA_DIFF_LAYER_START:-3}"
+export CA_DIFF_LAYER_END="${CA_DIFF_LAYER_END:-27}"
+export CA_DIFF_QUANTILE="${CA_DIFF_QUANTILE:-0.80}"
+export CA_DIFF_TOKEN_MODE="${CA_DIFF_TOKEN_MODE:-all}"
+export CA_DIFF_EDIT_MASK_SCALE="${CA_DIFF_EDIT_MASK_SCALE:-13}"
+export CA_DIFF_MASK_COMBINE="${CA_DIFF_MASK_COMBINE:-none}"
+export CA_DIFF_DROP_GATE="${CA_DIFF_DROP_GATE:-0}"
 
 python3 "${SCRIPT:-tools/run_aredit.py}" \
     --pn 1M \
@@ -144,4 +158,12 @@ python3 "${SCRIPT:-tools/run_aredit.py}" \
     --mask_ca_layer_end "${MASK_CA_LAYER_END}" \
     --mask_ca_mode "${MASK_CA_MODE}" \
     --adaptive_ca_tokens "${ADAPTIVE_CA_TOKENS}" \
+    --ca_diff_scales "${CA_DIFF_SCALES}" \
+    --ca_diff_layer_start "${CA_DIFF_LAYER_START}" \
+    --ca_diff_layer_end "${CA_DIFF_LAYER_END}" \
+    --ca_diff_quantile "${CA_DIFF_QUANTILE}" \
+    --ca_diff_token_mode "${CA_DIFF_TOKEN_MODE}" \
+    --ca_diff_edit_mask_scale "${CA_DIFF_EDIT_MASK_SCALE}" \
+    --ca_diff_mask_combine "${CA_DIFF_MASK_COMBINE}" \
+    --ca_diff_drop_gate "${CA_DIFF_DROP_GATE}" \
     "$@"

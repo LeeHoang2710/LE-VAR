@@ -27,8 +27,8 @@ from run_infinity import (add_common_arguments, load_tokenizer, load_visual_toke
                           encode_prompt, transform)
 from infinity.utils.dynamic_resolution import dynamic_resolution_h_w, h_div_w_templates
 from infinity.models.cpam_editor import load_cpam_mask, transform_mask, dilate_mask, find_object_token_ids
-from infinity.models.aredit_editor import (AREditConfig, aredit_edit, adaptive_aredit_edit,
-                                           derive_neutral_source_prompt)
+from infinity.models.aredit_editor import (AREditConfig, CADiffConfig, aredit_edit, adaptive_aredit_edit,
+                                           ca_diff_edit, derive_neutral_source_prompt)
 from run_cpam_edit import (select_records, save_png, mask_png, mask_overlay, hstack, heat, save_trajectory)
 
 
@@ -74,8 +74,10 @@ def build_parser():
     parser.add_argument('--trajectory', type=int, default=1, choices=[0, 1])
     parser.add_argument('--overwrite', type=int, default=0, choices=[0, 1])
     # ---- adaptive retain=true pipeline (source image + mask + target prompt)
-    parser.add_argument('--edit_pipeline', type=str, default='standard', choices=['standard', 'adaptive'],
-                        help='standard: original AREdit reproduction; adaptive: retain=true scale3/4 + cell mask pipeline')
+    parser.add_argument('--edit_pipeline', type=str, default='standard',
+                        choices=['standard', 'adaptive', 'ca_diff'],
+                        help='standard: original AREdit reproduction; adaptive: retain=true scale3/4 + cell mask '
+                             'pipeline; ca_diff: cross-attention-difference mask (MLN-style) + AREdit reassembly')
     parser.add_argument('--ref_conditioning', type=str, default='null', choices=['null', 'mask'],
                         help='reference pass conditioning: null prompt or masked source-image tokens')
     parser.add_argument('--ref_mask_scale', type=int, default=6,
@@ -110,6 +112,26 @@ def build_parser():
     parser.add_argument('--adaptive_ca_tokens', type=str, default='action',
                         choices=['action', 'content', 'object', 'all'],
                         help='target prompt tokens used for the CA mask signal')
+    # ---- cross-attention-difference mask experiment (MLN-style, Infinity backbone)
+    parser.add_argument('--ca_diff_scales', type=str, default='4,5,6,13',
+                        help="1-based scales whose source-vs-target CA differences are recorded "
+                             "(comma list, or 'all'; default 4,5,6,13)")
+    parser.add_argument('--ca_diff_layer_start', type=int, default=3,
+                        help='first 0-based Infinity block used for CA difference (MLN default: 3)')
+    parser.add_argument('--ca_diff_layer_end', type=int, default=27,
+                        help='exclusive 0-based Infinity block end for CA difference (MLN default: 27)')
+    parser.add_argument('--ca_diff_quantile', type=float, default=0.80,
+                        help='threshold quantile on normalized CA-diff map (0.80 = top ~20%% edit cells)')
+    parser.add_argument('--ca_diff_token_mode', type=str, default='all',
+                        choices=['all', 'shared', 'unmatched'],
+                        help='prompt tokens included in the CA difference (aligned shared/unmatched/all)')
+    parser.add_argument('--ca_diff_edit_mask_scale', type=int, default=13,
+                        help='1-based scale whose CA-diff mask is resized to all edit scales; 0=per-scale')
+    parser.add_argument('--ca_diff_mask_combine', type=str, default='none',
+                        choices=['none', 'given', 'bound'],
+                        help='combine CA-diff mask with input mask: none (paper-like), given, or dilated bound')
+    parser.add_argument('--ca_diff_drop_gate', type=int, default=0, choices=[0, 1],
+                        help='if 1, also require AREdit probability drop > tau_drop inside CA-diff mask')
     return parser
 
 
@@ -200,6 +222,20 @@ def main():
 
     sched = _parse_floats(args.mask_schedule, [1.0, 0.6, 0.3])
     sig_w = _parse_floats(args.mask_signal_weights, [0.0, 1.0, 0.0])
+    ca_diff_scales_str = str(args.ca_diff_scales).strip()
+    if ca_diff_scales_str.lower() == 'all':
+        ca_diff_scale_labels = list(range(1, 14))
+    else:
+        try:
+            ca_diff_scale_labels = tuple(int(x.strip()) for x in ca_diff_scales_str.split(',') if x.strip())
+        except ValueError:
+            ca_diff_scale_labels = (4, 5, 6, 13)
+    dcfg = CADiffConfig(
+        scales=tuple(ca_diff_scale_labels), layer_start=args.ca_diff_layer_start,
+        layer_end=args.ca_diff_layer_end, quantile=args.ca_diff_quantile,
+        token_mode=args.ca_diff_token_mode, edit_mask_scale=args.ca_diff_edit_mask_scale,
+        mask_combine=args.ca_diff_mask_combine, drop_gate=bool(args.ca_diff_drop_gate),
+    )
     cfg = AREditConfig(
         gamma=args.aredit_gamma, tau_drop=args.aredit_tau_drop, cfg=_parse_cfg(args.cfg),
         tau_temp=args.tau, top_k=args.top_k, top_p=args.top_p, seed=args.seed,
@@ -222,6 +258,14 @@ def main():
         mask_ca_layer_start=args.mask_ca_layer_start, mask_ca_layer_end=args.mask_ca_layer_end,
         mask_ca_mode=args.mask_ca_mode,
     )
+
+    if args.edit_pipeline == 'ca_diff' and not (
+            args.source_prompt or sp_by_idx or sp_by_image
+            or args.source_prompt_mode in ('neutral', 'target')):
+        raise ValueError(
+            'PIPELINE=ca_diff requires source prompts; pass '
+            '--source_prompt_file docs/source_prompts_imba42.json (or --source_prompt / '
+            '--source_prompt_mode neutral)')
 
     log_path = osp.join(args.out_dir, 'results.jsonl')
     for pos, (idx, rec) in enumerate(todo, 1):
@@ -269,6 +313,8 @@ def main():
             if args.mask_dilate > 0 or kind == 'background':
                 mask_t = dilate_mask(mask_t, 0.001 if kind == 'background' else args.mask_dilate)
 
+            if args.edit_pipeline == 'ca_diff' and not source_prompt:
+                raise ValueError(f'ca_diff pipeline needs a source prompt for record {idx}')
             src_ids = _token_ids(text_tokenizer, source_prompt) if source_prompt else None
             tgt_ids = _token_ids(text_tokenizer, prompt)
             cue_ids = None
@@ -280,6 +326,11 @@ def main():
                                                     mode=args.adaptive_ca_tokens)
                 print(f'  adaptive ref={args.ref_conditioning} approach={args.approach} '
                       f'cue_tokens={len(cue_ids) if cue_ids is not None else 0}', flush=True)
+            elif args.edit_pipeline == 'ca_diff':
+                print(f'  ca_diff source_prompt={source_prompt!r} scales={ca_diff_scale_labels} '
+                      f'layers=[{args.ca_diff_layer_start},{args.ca_diff_layer_end}) '
+                      f'q={args.ca_diff_quantile} mask_scale={args.ca_diff_edit_mask_scale} '
+                      f'combine={args.ca_diff_mask_combine}', flush=True)
             else:
                 print(f'  source_prompt={source_prompt if source_prompt else "(null prompt)"!r}', flush=True)
             with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16, cache_enabled=True):
@@ -290,6 +341,14 @@ def main():
                     out = adaptive_aredit_edit(infinity, vae, scale_schedule, vae_scale_schedule,
                                                src_bits, tgt_text_cond, mask_t, cfg,
                                                cue_token_ids=cue_ids, tgt_token_ids=tgt_ids)
+                elif args.edit_pipeline == 'ca_diff':
+                    src_text_cond = encode_prompt(text_tokenizer, text_encoder, source_prompt)
+                    special_ids = sorted(set(int(x) for x in
+                                             getattr(text_tokenizer, 'all_special_ids', [0, 1, 2])))
+                    out = ca_diff_edit(infinity, vae, scale_schedule, vae_scale_schedule, src_bits,
+                                       src_text_cond, tgt_text_cond, mask_t, cfg, dcfg,
+                                       src_token_ids=src_ids, tgt_token_ids=tgt_ids,
+                                       special_ids=special_ids)
                 else:
                     src_text_cond = encode_prompt(text_tokenizer, text_encoder, source_prompt) if source_prompt else None
                     out = aredit_edit(infinity, vae, scale_schedule, vae_scale_schedule, src_bits,
@@ -305,11 +364,18 @@ def main():
             save_png(osp.join(rec_dir, 'edited.png'), out['edited'])
             save_png(osp.join(rec_dir, 'mask_allowed.png'), mask_png(mask_bound))
             save_png(osp.join(rec_dir, 'target_mask.png'), mask_png(target_mask))
-            grid_tiles = [src_np, out['recon'], mask_overlay(src_np, out['mask0']),
-                          mask_overlay(src_np, mask_bound, color=(0, 160, 255))]
-            if args.edit_pipeline == 'adaptive':
-                grid_tiles.append(mask_overlay(src_np, target_mask, color=(0, 200, 0)))
-            grid_tiles.append(out['edited'])
+            if args.edit_pipeline == 'ca_diff':
+                save_png(osp.join(rec_dir, 'ca_diff_mask.png'), mask_png(target_mask))
+            if args.edit_pipeline == 'ca_diff':
+                grid_tiles = [src_np, out['recon'], mask_overlay(src_np, out['mask0']),
+                              mask_overlay(src_np, target_mask, color=(0, 200, 0)),
+                              out['edited']]
+            else:
+                grid_tiles = [src_np, out['recon'], mask_overlay(src_np, out['mask0']),
+                              mask_overlay(src_np, mask_bound, color=(0, 160, 255))]
+                if args.edit_pipeline == 'adaptive':
+                    grid_tiles.append(mask_overlay(src_np, target_mask, color=(0, 200, 0)))
+                grid_tiles.append(out['edited'])
             save_png(osp.join(rec_dir, 'grid.png'), hstack(grid_tiles))
 
             # per-scale AREdit editable-token maps + target mask arrays
@@ -321,6 +387,13 @@ def main():
             if 'target_cell_maps' in out:
                 for si, tm in enumerate(out['target_cell_maps']):
                     arrays[f'target_s{si}'] = np.asarray(tm, dtype=np.float32)
+            if 'ca_diff' in out:
+                for si, dm in out['ca_diff'].get('diffs', {}).items():
+                    arrays[f'ca_diff_s{int(si) + 1}'] = np.asarray(dm, dtype=np.float32)
+                for si, dm in out['ca_diff'].get('diff_norm', {}).items():
+                    arrays[f'ca_diff_norm_s{int(si) + 1}'] = np.asarray(dm, dtype=np.float32)
+                for si, bm in out['ca_diff'].get('masks', {}).items():
+                    arrays[f'ca_diff_mask_s{int(si) + 1}'] = np.asarray(bm, dtype=np.float32)
             np.savez_compressed(osp.join(rec_dir, 'aredit_maps.npz'), **arrays)
             for si, info in enumerate(out['scales']):
                 m = np.asarray(info['edit_map'], dtype=np.float32)
@@ -344,6 +417,18 @@ def main():
                 if rows:
                     from run_cpam_edit import vstack
                     save_png(osp.join(rec_dir, 'target_masks.png'), vstack(rows))
+            if args.edit_pipeline == 'ca_diff' and 'ca_diff' in out:
+                cd_tiles = []
+                for si in sorted(out['ca_diff'].get('diffs', {})):
+                    dm = np.asarray(out['ca_diff']['diffs'][si], dtype=np.float32)
+                    bm = np.asarray(out['ca_diff']['masks'][si], dtype=np.float32)
+                    h, w = dm.shape
+                    cd_tiles.append(heat(dm, 160, f'CA diff s{si + 1} {h}x{w}'))
+                    cd_tiles.append(mask_overlay(src_np, bm, color=(0, 200, 0)))
+                if cd_tiles:
+                    from run_cpam_edit import vstack
+                    rows = [hstack(cd_tiles[i:i + 4]) for i in range(0, len(cd_tiles), 4)]
+                    save_png(osp.join(rec_dir, 'ca_diff_maps.png'), vstack(rows))
 
             if args.trajectory:
                 save_trajectory(osp.join(rec_dir, 'aredit'), osp.join(rec_dir, 'source.png'),
@@ -373,6 +458,14 @@ def main():
                     mask_area_input=float((mask_np > 0).mean()),
                     mask_area_allowed=float((mask_bound > 0.5).mean()),
                     target_mask_area=float((target_mask > 0.5).mean()),
+                    ca_diff_scales=list(ca_diff_scale_labels) if args.edit_pipeline == 'ca_diff' else None,
+                    ca_diff_layer_start=args.ca_diff_layer_start if args.edit_pipeline == 'ca_diff' else None,
+                    ca_diff_layer_end=args.ca_diff_layer_end if args.edit_pipeline == 'ca_diff' else None,
+                    ca_diff_quantile=args.ca_diff_quantile if args.edit_pipeline == 'ca_diff' else None,
+                    ca_diff_token_mode=args.ca_diff_token_mode if args.edit_pipeline == 'ca_diff' else None,
+                    ca_diff_edit_mask_scale=args.ca_diff_edit_mask_scale if args.edit_pipeline == 'ca_diff' else None,
+                    ca_diff_mask_combine=args.ca_diff_mask_combine if args.edit_pipeline == 'ca_diff' else None,
+                    ca_diff_drop_gate=args.ca_diff_drop_gate if args.edit_pipeline == 'ca_diff' else None,
                     scale_edit_frac=[x['edit_frac'] for x in out['scales']],
                     scale_drop_mean=[x['drop_mean'] for x in out['scales']],
                     align_pairs=len(out['align_map']),
@@ -380,6 +473,10 @@ def main():
                     change_in=change_in, change_out=change_out,
                     edited=osp.join(rec_dir, 'edited.png'),
                     target_mask=osp.join(rec_dir, 'target_mask.png'),
+                    ca_diff_mask=(osp.join(rec_dir, 'ca_diff_mask.png')
+                                  if args.edit_pipeline == 'ca_diff' else None),
+                    ca_diff_maps=(osp.join(rec_dir, 'ca_diff_maps.png')
+                                  if args.edit_pipeline == 'ca_diff' else None),
                 )) + '\n')
             print(f'  saved {rec_dir}/edited.png | target mask {float((target_mask > 0.5).mean()):.3f} | '
                   f'change in/out {change_in:.1f}/{change_out:.1f} | edit frac '

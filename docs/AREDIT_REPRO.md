@@ -224,11 +224,81 @@ Useful adaptive overrides: `REF_MASK_ALPHA`, `REF_MASK_SCALE`, `REF_MASK_THRESH`
 `MASK_PERSIST`, `MASK_FREEZE_SCALE`, `MASK_SIGNAL_WEIGHTS`, `ADAPTIVE_CA_TOKENS`,
 `MASK_CA_LAYER_START/END`.
 
+## Cross-attention-difference mask experiment (`PIPELINE=ca_diff`)
+
+This experiments with the MLN mask-discovery idea (*Prompt-Guided Image Editing with Masked Logit
+Nudging in Visual Autoregressive Models*, arXiv:2604.14591) on the Infinity-2B backbone, using
+the labeled source prompts in `docs/source_prompts_imba42.json`. Mask construction follows the
+paper / its reference implementation (`AmirMaEl/MLN`):
+
+1. **Two-prompt diagnostic pass on the same source prefix**
+   - One two-row teacher-forced pass runs the source image bits under the **target prompt** (row 0)
+     and the **source prompt** (row 1) through the same Infinity blocks and scales. Only prompt
+     conditioning differs, so the cross-attention difference isolates prompt-induced spatial change.
+   - For every selected scale (`CA_DIFF_SCALES`, default `4,5,6,13`, 1-based), cross-attention
+     probabilities over blocks `[CA_DIFF_LAYER_START, CA_DIFF_LAYER_END)` (default 0-based `[3,27)`,
+     matching MLN's blocks 3-27 default) are compared.
+   - Per-head/per-token attention maps are min-max normalized spatially to `[0,1]`. Prompt tokens
+     are aligned between source and target prompts with `difflib.SequenceMatcher` (special tokens
+     excluded). Aligned tokens contribute `|A_tgt - A_src|`; unmatched tokens (e.g. `standing`
+     vs `sitting`) contribute their own attention map. The difference is averaged over heads, tokens
+     and selected blocks, then min-max normalized over the spatial grid.
+2. **Quantile mask**
+   ```text
+   D_k = mean_{blocks, heads, tokens} |A_tgt - A_src|     (normalized)
+   M_k = 1[ D_k > Quantile(D_k, CA_DIFF_QUANTILE) ]
+   ```
+   `CA_DIFF_QUANTILE=0.80` follows MLN's released code and Eq. 8: threshold at the 80th percentile,
+   i.e. keep roughly the **top 20% highest-difference cells** as edit cells. Use e.g. `0.20` if you
+   want the top 80%.
+3. **Masked Infinity edit**
+   - `CA_DIFF_EDIT_MASK_SCALE` (default `13`, the final 64x64 token grid) selects the CA-diff mask
+     that is bilinearly resized to every scale; `0` uses each scale's own thresholded mask.
+   - `CA_DIFF_MASK_COMBINE=none` (default, paper-like mask-free) uses only the CA-diff mask;
+     `given` intersects it with the input mask; `bound` intersects it with the dilated bound.
+   - `GAMMA` scales (default 3) keep source bits. At later scales, bits inside the CA-diff mask are
+     sampled from the target prompt and bits outside keep source bits (AREdit `gamma` + reassembly).
+     With `CA_DIFF_DROP_GATE=1`, AREdit's probability-drop condition `P_src - P_tgt > AREDIT_TAU`
+     is additionally required inside the mask.
+
+Per-record outputs add:
+- `ca_diff_masks.png`: per-selected-scale CA-difference heatmaps + thresholded mask overlays,
+- `ca_diff_mask.png`: final edit mask (also `target_mask.png`, `mask_allowed.png`),
+- `aredit_maps.npz`: `ca_diff_s{scale}`, `ca_diff_norm_s{scale}`, `ca_diff_mask_s{scale}`,
+  `target_mask`, per-scale edit maps and gate masks,
+- `results.jsonl`: `ca_diff_scales`, `ca_diff_quantile`, `ca_diff_edit_mask_scale`,
+  `ca_diff_mask_combine`, `ca_diff_drop_gate`, `meta.ca_diff` (scale thresholds/mask areas).
+
+Run on the GPU server:
+
+```bash
+# Quick 5-case check (source prompts loaded automatically for ca_diff if SOURCE_PROMPT_FILE is empty)
+PIPELINE=ca_diff SOURCE_PROMPT_FILE=docs/source_prompts_imba42.json \
+LIMIT=5 SAMPLE_MIX=dog:2,cat:2,other:1 \
+OUT_DIR=outputs/ca_diff_mln_5 bash scripts/aredit_repro.sh
+
+# All 42 retain_object=true foreground cases
+PIPELINE=ca_diff SOURCE_PROMPT_FILE=docs/source_prompts_imba42.json \
+LIMIT=-1 SAMPLE_MIX= \
+OUT_DIR=outputs/ca_diff_mln_all42 bash scripts/aredit_repro.sh
+
+# Optional variants
+CA_DIFF_QUANTILE=0.70 PIPELINE=ca_diff OUT_DIR=outputs/ca_diff_q70_all42 bash scripts/aredit_repro.sh
+CA_DIFF_MASK_COMBINE=bound PIPELINE=ca_diff OUT_DIR=outputs/ca_diff_bound_all42 bash scripts/aredit_repro.sh
+GAMMA=2 CA_DIFF_DROP_GATE=1 PIPELINE=ca_diff OUT_DIR=outputs/ca_diff_dropgate_all42 bash scripts/aredit_repro.sh
+```
+
+Useful ca_diff overrides: `CA_DIFF_SCALES`, `CA_DIFF_LAYER_START`, `CA_DIFF_LAYER_END`,
+`CA_DIFF_QUANTILE`, `CA_DIFF_TOKEN_MODE` (`all|shared|unmatched`),
+`CA_DIFF_EDIT_MASK_SCALE` (`13` or `0` for per-scale), `CA_DIFF_MASK_COMBINE`
+(`none|given|bound`), `CA_DIFF_DROP_GATE`.
+
 ## Code
 
 - `infinity/models/aredit_editor.py` — AREdit cache pass, edit pass, drop mask, re-assembly,
   attention control, adaptive retain=true pipeline (`adaptive_aredit_edit`), mask conditioning,
-  target cell mask update.
+  target cell mask update, cross-attention-difference mask discovery (`cross_attention_diff_masks`)
+  and CA-diff edit pipeline (`ca_diff_edit`).
 - `tools/run_aredit.py` — CPAM dataset runner (same data/mask/image loading and trajectory helper as
   `tools/run_cpam_edit.py`), outputs per-record folders with `source.png`, `recon.png`,
   `edited.png`, `mask_allowed.png`, `target_mask.png`, `aredit_maps.png/.npz`,
