@@ -14,11 +14,34 @@ import numpy as np
 from timm.models.layers import DropPath, drop_path
 from torch.utils.checkpoint import checkpoint
 
-# Import flash_attn's attention
-from flash_attn import flash_attn_func                  # q, k, or v: BLHc, ret: BLHc
-from flash_attn import flash_attn_varlen_kvpacked_func  # qkv: N3Hc, ret: NHc
-
 from torch.nn.functional import scaled_dot_product_attention as slow_attn    # q, k, v: BHLc
+
+# Import flash_attn's attention; fall back to PyTorch SDPA (same maths, slower) when flash_attn is not installed
+try:
+    from flash_attn import flash_attn_func                  # q, k, or v: BLHc, ret: BLHc
+    from flash_attn import flash_attn_varlen_kvpacked_func  # qkv: N3Hc, ret: NHc
+    flash_attn_installed = True
+except ImportError:
+    flash_attn_installed = False
+    print('[basic] flash_attn not installed: using the PyTorch SDPA fallback for flash_attn_func / varlen_kvpacked')
+
+    def flash_attn_func(q, k, v, dropout_p=0.0, softmax_scale=None, causal=False, **kwargs):
+        """q, k, v: [B, L, H, c] -> [B, L, H, c]"""
+        o = slow_attn(q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2),
+                      dropout_p=dropout_p, scale=softmax_scale, is_causal=causal)
+        return o.transpose(1, 2)
+
+    def flash_attn_varlen_kvpacked_func(q, kv, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k,
+                                        dropout_p=0.0, softmax_scale=None, **kwargs):
+        """q: [Nq, H, c], kv: [Nk, 2, H, c], one (query, key) segment per sequence -> [Nq, H, c]"""
+        cq, ck = cu_seqlens_q.tolist(), cu_seqlens_k.tolist()
+        outs = []
+        for i in range(len(cq) - 1):
+            qi = q[cq[i]:cq[i + 1]].transpose(0, 1)               # [H, Lq, c]
+            ki = kv[ck[i]:ck[i + 1], 0].transpose(0, 1)           # [H, Lk, c]
+            vi = kv[ck[i]:ck[i + 1], 1].transpose(0, 1)
+            outs.append(slow_attn(qi, ki, vi, dropout_p=dropout_p, scale=softmax_scale).transpose(0, 1))
+        return torch.cat(outs, dim=0)
 
 # Import flash_attn's fused ops
 try:
