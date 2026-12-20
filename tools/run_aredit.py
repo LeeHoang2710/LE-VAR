@@ -150,7 +150,12 @@ def build_parser():
                         choices=['none', 'given', 'bound'],
                         help='combine CA-diff mask with input mask: none (paper-like), given, or dilated bound')
     parser.add_argument('--ca_diff_drop_gate', type=int, default=1, choices=[0, 1],
-                        help='if 1 (default), flip bits only when AREdit drop > tau_drop inside CA-diff mask')
+                        help='if 1 (default), flip bits only when AREdit drop passes the drop gate inside CA-diff mask')
+    parser.add_argument('--ca_diff_drop_mode', type=str, default='auto',
+                        choices=['auto', 'abs', 'relative'],
+                        help='auto: min(AREDIT_TAU, drop quantile inside mask); abs: AREdit tau; relative: drop quantile')
+    parser.add_argument('--ca_diff_drop_quantile', type=float, default=0.8,
+                        help='top-(1-q) highest-drop bits inside mask kept for auto/relative drop mode (default 0.8)')
     return parser
 
 
@@ -583,6 +588,7 @@ def main():
         coarse_weight=args.ca_diff_coarse_weight,
         token_mode=args.ca_diff_token_mode, edit_mask_scale=args.ca_diff_edit_mask_scale,
         mask_combine=args.ca_diff_mask_combine, drop_gate=bool(args.ca_diff_drop_gate),
+        drop_mode=args.ca_diff_drop_mode, drop_quantile=args.ca_diff_drop_quantile,
     )
     cfg = AREditConfig(
         gamma=args.aredit_gamma, tau_drop=args.aredit_tau_drop, cfg=_parse_cfg(args.cfg),
@@ -1112,8 +1118,11 @@ def main():
                     ca_diff_coarse_scales=list(ca_diff_coarse_labels) if args.edit_pipeline == 'ca_diff' else None,
                     ca_diff_coarse_weight=args.ca_diff_coarse_weight if args.edit_pipeline == 'ca_diff' else None,
                     ca_diff_drop_gate=args.ca_diff_drop_gate if args.edit_pipeline == 'ca_diff' else None,
+                    ca_diff_drop_mode=args.ca_diff_drop_mode if args.edit_pipeline == 'ca_diff' else None,
+                    ca_diff_drop_quantile=args.ca_diff_drop_quantile if args.edit_pipeline == 'ca_diff' else None,
                     scale_edit_frac=[x['edit_frac'] for x in out['scales']],
                     scale_drop_mean=[x['drop_mean'] for x in out['scales']],
+                    scale_drop_threshold=[x.get('drop_threshold', 0.0) for x in out['scales']],
                     align_pairs=len(out['align_map']),
                     meta=meta,
                     change_in=change_in, change_out=change_out,

@@ -303,7 +303,14 @@ the updated labeled source prompts in `docs/source_target_prompts_imba42.csv` (a
      R_k^tgt  = bit_flip ? R'_k (target sample) : R_k (source bit)
      ```
      `CA_DIFF_DROP_GATE=1` is the default; set `0` to flip every bit inside the mask without the
-     AREdit drop test. `CA_DIFF_EDIT_MASK_SCALE=13` resizes the mask to all edit scales;
+     AREdit drop test. `CA_DIFF_DROP_MODE` selects the drop threshold:
+     - `auto` (default): `min(AREDIT_TAU, Quantile(drop_inside_mask, CA_DIFF_DROP_QUANTILE))`
+       so it never becomes stricter than AREdit's tau, but falls back to the top drop bits when
+       probabilities are nearly equal (e.g. generic source prompt vs target prompt);
+     - `abs`: literal AREdit `drop > AREDIT_TAU`;
+     - `relative`: `drop > Quantile(drop_inside_mask, CA_DIFF_DROP_QUANTILE)`.
+     `CA_DIFF_DROP_QUANTILE=0.8` keeps the top ~20% drop bits inside the mask.
+     `CA_DIFF_EDIT_MASK_SCALE=13` resizes the mask to all edit scales;
      `CA_DIFF_MASK_COMBINE=none|given|bound`; `GAMMA` source-prefix scales.
 
 Run the mask-only experiment on the GPU server:
@@ -367,7 +374,8 @@ Useful ca_diff overrides: `CA_DIFF_SCALES` (default `13`), `CA_DIFF_LAYER_START`
 `CA_DIFF_COARSE_SCALES` (default `4,5,6`), `CA_DIFF_COARSE_W` (default `0.6`),
 `CA_DIFF_TOKEN_MODE` (`all|shared|unmatched`),
 `CA_DIFF_EDIT_MASK_SCALE` (`13` or `0` per-scale),
-`CA_DIFF_MASK_COMBINE` (`none|given|bound`), `CA_DIFF_DROP_GATE` (default `1` = combined AREdit bit flip).
+`CA_DIFF_MASK_COMBINE` (`none|given|bound`), `CA_DIFF_DROP_GATE` (default `1` = combined AREdit bit flip),
+`CA_DIFF_DROP_MODE` (`auto|abs|relative`, default `auto`), `CA_DIFF_DROP_QUANTILE` (default `0.8`).
 
 ## Code
 

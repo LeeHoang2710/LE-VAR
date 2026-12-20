@@ -98,6 +98,8 @@ export CA_DIFF_TOKEN_MODE="${CA_DIFF_TOKEN_MODE:-all}"
 export CA_DIFF_EDIT_MASK_SCALE="${CA_DIFF_EDIT_MASK_SCALE:-13}"
 export CA_DIFF_MASK_COMBINE="${CA_DIFF_MASK_COMBINE:-none}"
 export CA_DIFF_DROP_GATE="${CA_DIFF_DROP_GATE:-1}"
+export CA_DIFF_DROP_MODE="${CA_DIFF_DROP_MODE:-auto}"
+export CA_DIFF_DROP_QUANTILE="${CA_DIFF_DROP_QUANTILE:-0.8}"
 
 python3 "${SCRIPT:-tools/run_aredit.py}" \
     --pn 1M \
@@ -180,4 +182,6 @@ python3 "${SCRIPT:-tools/run_aredit.py}" \
     --ca_diff_edit_mask_scale "${CA_DIFF_EDIT_MASK_SCALE}" \
     --ca_diff_mask_combine "${CA_DIFF_MASK_COMBINE}" \
     --ca_diff_drop_gate "${CA_DIFF_DROP_GATE}" \
+    --ca_diff_drop_mode "${CA_DIFF_DROP_MODE}" \
+    --ca_diff_drop_quantile "${CA_DIFF_DROP_QUANTILE}" \
     "$@"

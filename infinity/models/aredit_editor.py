@@ -106,7 +106,9 @@ class CADiffConfig:
     coarse_weight: float = 0.6                # weight of upsampled coarse map in multi-scale fusion
     edit_mask_scale: int = 13                 # 1-based scale whose mask is resized to all edit scales; 0=per-scale
     mask_combine: str = 'none'                # 'none' | 'given' | 'bound': combine CA-diff with input mask
-    drop_gate: bool = True                    # combine: flip only bits with AREdit drop > tau_drop inside the mask
+    drop_gate: bool = True                    # combine with AREdit bit-flip drop gate inside the mask
+    drop_mode: str = 'auto'                   # 'auto' | 'abs' | 'relative': AREdit drop threshold mode
+    drop_quantile: float = 0.8                # for auto/relative: keep bits above this drop quantile inside mask
 
 
 class _SelfCtx:
@@ -1124,6 +1126,8 @@ def ca_diff_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
         raise ValueError("token_mode must be 'all', 'shared' or 'unmatched'")
     if dcfg.mask_combine not in ('none', 'given', 'bound'):
         raise ValueError("mask_combine must be 'none', 'given' or 'bound'")
+    if dcfg.drop_mode not in ('auto', 'abs', 'relative'):
+        raise ValueError("drop_mode must be 'auto', 'abs' or 'relative'")
     device = src_bits[0].device
     n = len(scale_schedule)
     gamma = int(cfg.gamma)
@@ -1280,9 +1284,27 @@ def ca_diff_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                 drop = p_src - p_tgt_src
                 spatial_flat = spatial.reshape(-1)
                 if dcfg.drop_gate:
-                    edit_mask = (drop > float(cfg.tau_drop)) & spatial_flat.unsqueeze(-1)
+                    spatial_bits = spatial_flat.unsqueeze(-1).expand_as(drop)
+                    drop_pos = drop.clamp_min(0.0)
+                    vals = drop_pos[spatial_bits & (drop_pos > 0)]
+                    tau_abs = float(cfg.tau_drop)
+                    if vals.numel() == 0:
+                        drop_thr = tau_abs
+                    else:
+                        qthr = float(torch.quantile(vals.float(), float(min(max(dcfg.drop_quantile, 0.0), 1.0))).item())
+                        if dcfg.drop_mode == 'abs':
+                            drop_thr = tau_abs
+                        elif dcfg.drop_mode == 'relative':
+                            drop_thr = qthr
+                        else:  # auto: never stricter than the absolute AREdit tau
+                            drop_thr = min(tau_abs, qthr)
+                    edit_mask = spatial_bits & (drop > float(drop_thr))
+                    info['drop_threshold'] = float(drop_thr)
+                    info['drop_inside_max'] = float(vals.max().item()) if vals.numel() else 0.0
+                    info['drop_candidates'] = int(vals.numel())
                 else:
                     edit_mask = spatial_flat.unsqueeze(-1).expand_as(drop).bool()
+                    info['drop_threshold'] = 0.0
                 b_tok_view = b_tok.view(1, pn_h, pn_w, -1).to(idx.dtype)
                 tok = torch.where(edit_mask.view(1, pn_h, pn_w, -1), idx, b_tok_view)
                 flip_final = (tok.reshape(L, n_bits) != b_tok).float().mean(-1).view(pn_h, pn_w)
@@ -1329,6 +1351,8 @@ def ca_diff_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
             edit_mask_scale=int(mask_scale_1b),
             mask_combine=dcfg.mask_combine,
             drop_gate=bool(dcfg.drop_gate),
+            drop_mode=dcfg.drop_mode,
+            drop_quantile=float(dcfg.drop_quantile),
             tau_drop=float(cfg.tau_drop),
             pairs=int(diff['meta']['pairs']),
             unmatched_tgt=int(diff['meta']['unmatched_tgt']),
