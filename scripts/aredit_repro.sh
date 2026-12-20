@@ -83,10 +83,10 @@ export MASK_CA_LAYER_END="${MASK_CA_LAYER_END:-24}"
 export MASK_CA_MODE="${MASK_CA_MODE:-token}"
 export ADAPTIVE_CA_TOKENS="${ADAPTIVE_CA_TOKENS:-action}"
 # Cross-attention-difference mask experiment (MLN-style) on Infinity
-# Last scale 13, layers 3..15 inclusive (end exclusive = 16), threshold quantile q=0.90.
+# Last scale 13, all layers by default (layer_start=0, layer_end=0 = all), threshold quantile q=0.90.
 export CA_DIFF_SCALES="${CA_DIFF_SCALES:-13}"
-export CA_DIFF_LAYER_START="${CA_DIFF_LAYER_START:-3}"
-export CA_DIFF_LAYER_END="${CA_DIFF_LAYER_END:-16}"
+export CA_DIFF_LAYER_START="${CA_DIFF_LAYER_START:-0}"
+export CA_DIFF_LAYER_END="${CA_DIFF_LAYER_END:-0}"
 export CA_DIFF_QUANTILE="${CA_DIFF_QUANTILE:-0.90}"
 export CA_DIFF_SMOOTH="${CA_DIFF_SMOOTH:-1.5}"
 export CA_DIFF_TOKEN_MODE="${CA_DIFF_TOKEN_MODE:-all}"

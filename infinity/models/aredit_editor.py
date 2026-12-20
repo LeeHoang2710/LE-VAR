@@ -94,8 +94,8 @@ class CADiffConfig:
     at ``quantile`` (0.90 keeps roughly the top 10% highest-difference cells).
     """
     scales: Tuple[int, ...] = (13,)           # 1-based scales to capture CA-diff maps/masks
-    layer_start: int = 3                      # 0-based inclusive block index
-    layer_end: int = 16                       # 0-based exclusive block index -> blocks 3..15 inclusive
+    layer_start: int = 0                      # 0-based inclusive block index (default: all layers)
+    layer_end: int = 0                        # 0-based exclusive; 0 = all layers (0..depth-1)
     quantile: float = 0.90                    # threshold = Quantile(diff_norm, quantile); 0.90 -> top ~10%
     smooth_sigma: float = 1.5                 # Gaussian blur (token cells) on D before thresholding; 0=off
     token_mode: str = 'all'                   # 'all' | 'shared' | 'unmatched' prompt tokens
@@ -609,7 +609,7 @@ def cross_attention_diff_masks(model, vae, scale_schedule, vae_scale_schedule, s
                                src_token_ids: Optional[Sequence[int]] = None,
                                tgt_token_ids: Optional[Sequence[int]] = None,
                                selected_si: Optional[Sequence[int]] = None,
-                               layer_start: int = 3, layer_end: int = 27,
+                               layer_start: int = 0, layer_end: int = 0,
                                quantile: float = 0.90, token_mode: str = 'all',
                                special_ids: Optional[Sequence[int]] = None,
                                src_token_texts: Optional[Sequence[str]] = None,

@@ -121,10 +121,10 @@ def build_parser():
     parser.add_argument('--ca_diff_scales', type=str, default='13',
                         help="1-based scales whose source-vs-target CA differences are recorded "
                              "(comma list, or 'all'; default 13 = last scale)")
-    parser.add_argument('--ca_diff_layer_start', type=int, default=3,
-                        help='first 0-based Infinity block used for CA difference (default 3)')
-    parser.add_argument('--ca_diff_layer_end', type=int, default=16,
-                        help='exclusive 0-based Infinity block end (default 16 = blocks 3..15 inclusive)')
+    parser.add_argument('--ca_diff_layer_start', type=int, default=0,
+                        help='first 0-based Infinity block used for CA difference (default 0)')
+    parser.add_argument('--ca_diff_layer_end', type=int, default=0,
+                        help='exclusive 0-based Infinity block end (default 0 = all 32 layers)')
     parser.add_argument('--ca_diff_quantile', type=float, default=0.90,
                         help='threshold quantile on normalized CA-diff map (default 0.90 -> top ~10%%)')
     parser.add_argument('--ca_diff_smooth', type=float, default=1.5,
@@ -450,7 +450,7 @@ def _write_mask_overviews(out_dir):
     canvas.save(osp.join(out_dir, 'overview_masks.png'))
 
     q0 = float(rows[0].get('ca_diff_quantile', 0.90))
-    layer0 = str(rows[0].get('ca_diff_layer_label', '3-15'))
+    layer0 = str(rows[0].get('ca_diff_layer_label', '0-31'))
     lines = ['<!doctype html><html><head><meta charset="utf-8">',
              '<title>Cross-Attention-Driven Masking — 42 IMBA cases</title>',
              '<style>body{font-family:system-ui,Arial,sans-serif;margin:24px;background:#fafafa}'
@@ -615,8 +615,10 @@ def main():
                 print(f'  adaptive ref={args.ref_conditioning} approach={args.approach} '
                       f'cue_tokens={len(cue_ids) if cue_ids is not None else 0}', flush=True)
             elif args.edit_pipeline in ('ca_diff', 'ca_diff_mask'):
+                layer_desc = (f'[{args.ca_diff_layer_start},{args.ca_diff_layer_end})'
+                              if args.ca_diff_layer_end > 0 else 'all')
                 print(f'  {args.edit_pipeline} source_prompt={source_prompt!r} scales={ca_diff_scale_labels} '
-                      f'layers=[{args.ca_diff_layer_start},{args.ca_diff_layer_end}) '
+                      f'layers={layer_desc} '
                       f'q={args.ca_diff_quantile} mask_scale={args.ca_diff_edit_mask_scale} '
                       f'combine={args.ca_diff_mask_combine}', flush=True)
             else:
@@ -681,8 +683,10 @@ def main():
                 mask_pix = mask_pix_t.detach().cpu().numpy().astype(bool)
                 mask_area = float(mask_pix.mean())
                 scale_label = str(mask_si + 1)
-                layer_label = f'{args.ca_diff_layer_start}-{args.ca_diff_layer_end - 1}'
                 meta_diff = diff_out.get('meta', {})
+                l0_meta = int(meta_diff.get('layer_start', args.ca_diff_layer_start))
+                l1_meta = int(meta_diff.get('layer_end', args.ca_diff_layer_end))
+                layer_label = f'{l0_meta}-{max(l0_meta, l1_meta - 1)}'
                 un_src_pos = [int(i) for i in meta_diff.get('unmatched_src_positions', [])]
                 un_tgt_pos = [int(j) for j in meta_diff.get('unmatched_tgt_positions', [])]
                 content_src_pos = [int(i) for i in meta_diff.get('content_src_positions', [])]

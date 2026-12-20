@@ -236,10 +236,10 @@ the updated labeled source prompts in `docs/source_target_prompts_imba42.csv` (a
    - One two-row teacher-forced pass runs the source image bits under the **target prompt** (row 0)
      and the **source prompt** (row 1) through the same Infinity blocks and scales. Only prompt
      conditioning differs, so the cross-attention difference isolates prompt-induced spatial change.
-   - Default experiment: last scale 13 (`CA_DIFF_SCALES=13`, 1-based), layers 3–15 inclusive
-     (`CA_DIFF_LAYER_START=3`, `CA_DIFF_LAYER_END=16`, end-exclusive 0-based indices).
-     Earlier Infinity layer analysis found layers ~3–13 clean and 14–22 noisy; if maps still look
-     noisy, try `CA_DIFF_LAYER_END=14` (layers 3–13).
+   - Default experiment: last scale 13 (`CA_DIFF_SCALES=13`, 1-based), all layers
+     (`CA_DIFF_LAYER_START=0`, `CA_DIFF_LAYER_END=0`; `layer_end=0` means all 32 blocks).
+     Earlier Infinity layer analysis found layers ~3–13 clean and 14–22 noisy; to restrict to the
+     clean band, set `CA_DIFF_LAYER_START=3 CA_DIFF_LAYER_END=14`.
    - Cross-attention probabilities are **per-token spatially normalized to `[0,1]`** (as in
      `token_maps` / paper Eq. 7) before comparison, then compared layer-by-layer and averaged over
      heads/content-token terms. Prompt tokens are aligned between source and target prompts with
@@ -308,8 +308,8 @@ LIMIT=-1 SAMPLE_MIX= \
 OUT_DIR=outputs/ca_diff_mln_all42 bash scripts/aredit_repro.sh
 ```
 
-Useful ca_diff overrides: `CA_DIFF_SCALES` (default `13`), `CA_DIFF_LAYER_START` (default `3`),
-`CA_DIFF_LAYER_END` (default `16` = layers 3–15 inclusive), `CA_DIFF_QUANTILE` (default `0.90`),
+Useful ca_diff overrides: `CA_DIFF_SCALES` (default `13`), `CA_DIFF_LAYER_START` (default `0`),
+`CA_DIFF_LAYER_END` (default `0` = all layers), `CA_DIFF_QUANTILE` (default `0.90`),
 `CA_DIFF_SMOOTH` (default `1.5`; `0` disables), `CA_DIFF_TOKEN_MODE` (`all|shared|unmatched`),
 `CA_DIFF_EDIT_MASK_SCALE` (`13` or `0` per-scale),
 `CA_DIFF_MASK_COMBINE` (`none|given|bound`), `CA_DIFF_DROP_GATE`.
