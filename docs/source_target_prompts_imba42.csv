@@ -1,0 +1,43 @@
+idx,img_name,source_prompt,target_prompt,object_prompt
+0,dog2_standing.png,A photo of a standing dog.,A photo of a sitting dog.,a sitting dog
+1,dog2_standing.png,A photo of a standing dog.,A photo of a jumping dog.,a jumping dog
+2,dog2_standing.png,A photo of a standing dog.,A photo of a breakdancing dog.,a breakdancing dog
+3,dog2_standing.png,A photo of a standing dog.,A photo of a dog laying down.,a dog
+4,dog2_standing.png,A photo of a standing dog.,A photo of a yawning dog.,a yawning dog
+8,bird.png,A photo of a bird perched on a branch.,A bird looking backwards.,A bird
+9,bird.jpeg,A photo of a bird perched on a branch.,A photo of a bird spreading wings.,a bird
+10,bird.jpeg,A photo of a bird perched on a branch.,A photo of a bird leaning down.,a bird
+11,bird.jpeg,A photo of a bird perched on a branch.,A photo of a bird cleaning itself.,a bird
+12,box.jpeg,A photo of a closed box.,A photo of an open box.,an open box
+17,cat_3.jpeg,A photo of a sitting cat.,A photo of a cat yawning.,a cat
+19,dog_01.jpeg,A photo of a standing dog.,A photo of a sitting dog.,a sitting dog
+20,dog_01.jpeg,A photo of a standing dog.,A photo of a jumping dog.,a jumping dog
+29,black_shirt.jpeg,A person standing with arms down.,A person with crossed arms.,A person
+30,black_shirt.jpeg,A person standing with arms down.,A person clapping their hands.,A person
+31,black_shirt.jpeg,A person standing with arms down.,A person giving a thumbs up.,A person
+35,giraffe.jpeg,A photo of a standing giraffe.,A giraffe with a short neck.,A giraffe
+36,giraffe.jpeg,A photo of a standing giraffe.,A photo of a giraffe eating the grass below.,a giraffe
+37,giraffe.jpeg,A photo of a standing giraffe.,A photo of a sitting giraffe.,a sitting giraffe
+40,new_cat_3.jpeg,A photo of a sitting cat.,A photo of a sleeping cat.,a sleeping cat
+41,new_cat_3.jpeg,A photo of a sitting cat.,A photo of a standing cat.,a standing cat
+42,new_cat_3.jpeg,A photo of a sitting cat.,A photo of a jumping cat.,a jumping cat
+43,new_cat_3.jpeg,A photo of a sitting cat.,A photo of a cat facing the camera.,a cat facing the camera
+44,new_cat_3.jpeg,A photo of a sitting cat.,A photo of a cat from behind.,a cat from behind
+47,flamingo.jpeg,A photo of a standing flamingo.,A sitting flamingo.,A sitting flamingo
+56,teddy_1.jpeg,A photo of a sitting teddy bear.,A photo of a teddy bear doing pushups.,a teddy bear
+57,teddy_1.jpeg,A photo of a sitting teddy bear.,A photo of a standing teddy bear.,a standing teddy bear
+58,teddy_1.jpeg,A photo of a sitting teddy bear.,A photo of a dancing teddy bear.,a dancing teddy bear
+59,teddy_1.jpeg,A photo of a sitting teddy bear.,A torn up teddy bear.,teddy bear
+61,white_horse2.png,A photo of a walking horse.,A jumping horse.,A jumping horse
+77,pizza1.png,A photo of a whole pizza.,A half eaten pizza.,A half eaten pizza
+78,black_shirt.jpeg,A person standing with arms down.,A person in a greetting pose to Namaste hands.,A person
+79,goat_and_cat.jpg,A photo of a goat standing next to a cat.,A goat to the right of a cat.,A goat to the right of a cat
+80,goat_and_cat.jpg,A photo of a goat standing next to a cat.,A goat jumping over a cat.,A goat jumping over a cat
+81,goat_and_cat.jpg,A photo of a goat standing next to a cat.,A goat hits a cat.,A goat hits a cat
+82,goat_and_cat.jpg,A photo of a goat standing next to a cat.,A goat and a cat hugging.,A goat and a cat
+84,bear3.jpeg,A photo of a bear walking on all fours.,A standing bear.,A standing bear
+87,elephant.jpeg,A photo of an elephant standing on all fours.,A standing elephant.,A standing elephant
+91,teddy_1.jpeg,A photo of a sitting teddy bear.,A teddy bear holding a cup.,A teddy bear
+93,drinking_horse.png,A photo of a horse drinking water.,A horse raising its head.,A horse
+94,white_horse2.png,A photo of a walking horse.,A standing horse.,A standing horse
+99,two_birds.jpg,A photo of two parrots perched on a rope.,Two kissing parrots.,Two kissing parrots.
