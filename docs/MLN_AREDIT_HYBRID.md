@@ -103,10 +103,51 @@ For scale `k` (1-based), spatial token `x`, bit `b` (32 bits/token):
 4. Check per case: target pose/action alignment, identity preservation, background
    consistency outside ROI, and old-pose ghosting.
 
+## Given-mask-only variant (no source prompt)
+
+A source prompt is **not required** for the editing mechanism; it was only used for:
+
+1. discovering the spatial CA-diff mask (unnecessary when the given mask is supplied),
+2. the AREdit source cache `P_src(r_src)` used to compute `drop = p_src - p_tgt`,
+3. optional source-prompt-as-CFG-negative and TV weighting.
+
+When only the given mask is available:
+
+- Use the given mask (originating shape; dilate/bound it generously for pose changes)
+  as the fixed spatial ROI `M_sp`. Pure MLN is then simply
+  `E = M_sp` with target prompt + null CFG; no source prompt is needed.
+- Replace the AREdit drop with a **target-confidence editability** that needs no
+  source prompt. At each editable scale, from the target-prompt logits `z_tgt` on the
+  current prefix compute the probability of the source bit:
+
+  ```text
+  p_tgt(r_src) = softmax(z_tgt)[r_src]
+  u = 1 - p_tgt(r_src)          # high -> target prompt disfavours source bit
+  g = percentile_norm_inside_ROI(u)
+  E = M_sp * g
+  ```
+
+  This is the same target-confidence signal used by the earlier adaptive mask
+  (`mask_signal_mode='target_conf'`). Rank/percentile-normalize; do not use an
+  absolute threshold. `E = M_sp` is the simpler pure-MLN baseline to compare against.
+- Because the source mask describes the **source pose**, target pose may extend beyond
+  it. Dilate the given mask (`mask_bound`), and/or allow a larger ROI at the coarse
+  layout scales while tightening it at fine scales. The per-bit target-confidence
+  gate keeps confidently unchanged background bits anchored even inside a generous
+  dilated ROI.
+- Drop source-prompt-as-CFG-negative and TV weighting from the first tests; use
+  Infinity's normal null CFG. Source prompt remains optional if it is available later.
+
+So the recommended primary pipeline when only a given mask exists is:
+**fixed dilated given mask + MLN source-anchor nudging + optional target-confidence
+per-bit editability**, with no source prompt and no CA-diff pass.
+
 ## Implementation note
 
 Add a new `PIPELINE=mln` path (existing AREdit/CA-diff pipelines untouched).
-Reuse the source-prompt cache and CA-diff two-row pass for spatial masks/drop maps;
-insert the bit-logit nudge before sampling at each editable scale; save per-scale
-`drop`, `g`, `E`, and nudge-coefficient diagnostics. Validate with a CPU mock test
-and push to `aredit-repro`.
+When a source prompt is supplied, reuse the source-prompt cache and CA-diff two-row
+pass for spatial masks/drop maps. When only the given mask is supplied, skip CA-diff
+and the source cache and use target-confidence gating. Insert the bit-logit nudge
+before sampling at each editable scale; save per-scale `u`, `g`, `E`, and
+nudge-coefficient diagnostics. Validate with a CPU mock test and push to
+`aredit-repro`.
