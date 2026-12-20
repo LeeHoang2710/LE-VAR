@@ -295,10 +295,16 @@ the updated labeled source prompts in `docs/source_target_prompts_imba42.csv` (a
      - `ca_diff_maps.npz`: `A_src_s13`, `A_tgt_s13`, `raw_attn_*`, `ca_diff_*`, `drop_*`, `conf_s13`,
        `fused_*`, `selected_*`, `multiscale_{ca,drop,fused}_*`, `mask_pixel*`, `mask_input`,
      - `<out_dir>/overview_masks.png` and `overview_masks.html`: all cases as a contact sheet/page.
-4. **Optional masked edit (`PIPELINE=ca_diff`)**
-   - `CA_DIFF_EDIT_MASK_SCALE` (default `13`) selects the CA-diff mask bilinearly resized to each
-     edit scale; `CA_DIFF_MASK_COMBINE=none|given|bound`; `GAMMA` source-prefix scales;
-     `CA_DIFF_DROP_GATE=1` additionally requires AREdit probability drop inside the mask.
+4. **Combined edit with AREdit bit flips (`PIPELINE=ca_diff`)**
+   - Uses the same improved multi-scale CA-diff/fused mask as the spatial gate, and combines it with
+     AREdit's per-bit probability drop. At every editable scale (`si >= GAMMA`):
+     ```text
+     bit_flip = (P_src[R_k] - P_tgt[R_k] > AREDIT_TAU) AND spatial_CA_mask
+     R_k^tgt  = bit_flip ? R'_k (target sample) : R_k (source bit)
+     ```
+     `CA_DIFF_DROP_GATE=1` is the default; set `0` to flip every bit inside the mask without the
+     AREdit drop test. `CA_DIFF_EDIT_MASK_SCALE=13` resizes the mask to all edit scales;
+     `CA_DIFF_MASK_COMBINE=none|given|bound`; `GAMMA` source-prefix scales.
 
 Run the mask-only experiment on the GPU server:
 
@@ -336,6 +342,24 @@ LIMIT=-1 SAMPLE_MIX= \
 OUT_DIR=outputs/ca_diff_mln_all42 bash scripts/aredit_repro.sh
 ```
 
+Combined CA-diff mask + AREdit bit-flip edit:
+
+```bash
+PIPELINE=ca_diff SOURCE_PROMPT_FILE=docs/source_target_prompts_imba42.csv \
+CA_DIFF_LAYER_START=3 CA_DIFF_LAYER_END=14 \
+CA_DIFF_QUANTILE=0.90 CA_DIFF_SMOOTH=1.0 \
+CA_DIFF_SIGNAL=fused CA_DIFF_FUSE_W=0.5 \
+CA_DIFF_MULTISCALE=1 CA_DIFF_COARSE_SCALES=4,5,6 CA_DIFF_COARSE_W=0.6 \
+CA_DIFF_DROP_GATE=1 AREDIT_TAU=0.2 GAMMA=3 \
+CA_DIFF_MASK_COMBINE=bound \
+LIMIT=5 SAMPLE_MIX=dog:2,cat:2,other:1 \
+OUT_DIR=outputs/ca_diff_aredit_5 bash scripts/aredit_repro.sh
+```
+
+`CA_DIFF_DROP_GATE=1` (default) means: inside the multi-scale CA-diff mask, flip a bit only when
+`P_src[R_k] - P_tgt[R_k] > AREDIT_TAU`; outside the mask keep source bits. `GAMMA=3` freezes
+scales 1-3 exactly from source.
+
 Useful ca_diff overrides: `CA_DIFF_SCALES` (default `13`), `CA_DIFF_LAYER_START` (default `0`),
 `CA_DIFF_LAYER_END` (default `0` = all layers), `CA_DIFF_QUANTILE` (default `0.90`),
 `CA_DIFF_SMOOTH` (default `1.5`; `0` disables), `CA_DIFF_SIGNAL` (`ca|drop|fused`, default `fused`),
@@ -343,7 +367,7 @@ Useful ca_diff overrides: `CA_DIFF_SCALES` (default `13`), `CA_DIFF_LAYER_START`
 `CA_DIFF_COARSE_SCALES` (default `4,5,6`), `CA_DIFF_COARSE_W` (default `0.6`),
 `CA_DIFF_TOKEN_MODE` (`all|shared|unmatched`),
 `CA_DIFF_EDIT_MASK_SCALE` (`13` or `0` per-scale),
-`CA_DIFF_MASK_COMBINE` (`none|given|bound`), `CA_DIFF_DROP_GATE`.
+`CA_DIFF_MASK_COMBINE` (`none|given|bound`), `CA_DIFF_DROP_GATE` (default `1` = combined AREdit bit flip).
 
 ## Code
 

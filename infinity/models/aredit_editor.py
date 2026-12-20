@@ -106,7 +106,7 @@ class CADiffConfig:
     coarse_weight: float = 0.6                # weight of upsampled coarse map in multi-scale fusion
     edit_mask_scale: int = 13                 # 1-based scale whose mask is resized to all edit scales; 0=per-scale
     mask_combine: str = 'none'                # 'none' | 'given' | 'bound': combine CA-diff with input mask
-    drop_gate: bool = False                   # also require AREdit drop > tau_drop inside the CA-diff mask
+    drop_gate: bool = True                    # combine: flip only bits with AREdit drop > tau_drop inside the mask
 
 
 class _SelfCtx:
@@ -1113,8 +1113,10 @@ def ca_diff_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
     2. Build the AREdit source cache under the source prompt.
     3. Edit with the target prompt: scales <= ``cfg.gamma`` keep source bits; at later scales bits
        inside the CA-diff mask are sampled from the target prompt, bits outside keep source bits.
-       If ``dcfg.drop_gate`` is true, AREdit's probability-drop condition is also required inside
-       the mask. The mask from ``dcfg.edit_mask_scale`` (1-based) is bilinearly resized to each scale.
+       By default (``dcfg.drop_gate=True``) this combines with AREdit bit flips: inside the spatial
+       CA-diff/fused mask a bit is flipped only when the AREdit probability drop
+       ``P_src[R_k] - P_tgt[R_k] > cfg.tau_drop`` holds; outside the mask source bits are kept.
+       The mask from ``dcfg.edit_mask_scale`` (1-based) is bilinearly resized to each scale.
     """
     if src_text_cond is None:
         raise ValueError('ca_diff_edit requires a source prompt (use --source_prompt_file or --source_prompt)')
@@ -1254,7 +1256,7 @@ def ca_diff_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
             b_tok = cache['src_tok'][si].to(device)
             L, n_bits = b_tok.shape
             info = dict(si=si, scale=int(si + 1), grid=[pn_h, pn_w], reused=bool(si < gamma),
-                        phase='frozen' if si < gamma else 'ca_diff_edit',
+                        phase='frozen' if si < gamma else 'ca_diff_aredit_flip',
                         edit_frac=0.0, drop_mean=0.0,
                         spatial_frac=float(spatial.float().mean().item()),
                         edit_map=np.zeros((pn_h, pn_w), np.float32))
@@ -1318,10 +1320,16 @@ def ca_diff_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
             layer_start=int(diff['meta']['layer_start']),
             layer_end=int(diff['meta']['layer_end']),
             quantile=float(dcfg.quantile),
+            smooth_sigma=float(dcfg.smooth_sigma),
+            signal=dcfg.signal, fuse_weight=float(dcfg.fuse_weight),
+            multiscale=bool(dcfg.multiscale),
+            coarse_scales=[int(s) for s in dcfg.coarse_scales],
+            coarse_weight=float(dcfg.coarse_weight),
             token_mode=dcfg.token_mode,
             edit_mask_scale=int(mask_scale_1b),
             mask_combine=dcfg.mask_combine,
             drop_gate=bool(dcfg.drop_gate),
+            tau_drop=float(cfg.tau_drop),
             pairs=int(diff['meta']['pairs']),
             unmatched_tgt=int(diff['meta']['unmatched_tgt']),
             unmatched_src=int(diff['meta']['unmatched_src']),

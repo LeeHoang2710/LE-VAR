@@ -149,8 +149,8 @@ def build_parser():
     parser.add_argument('--ca_diff_mask_combine', type=str, default='none',
                         choices=['none', 'given', 'bound'],
                         help='combine CA-diff mask with input mask: none (paper-like), given, or dilated bound')
-    parser.add_argument('--ca_diff_drop_gate', type=int, default=0, choices=[0, 1],
-                        help='if 1, also require AREdit probability drop > tau_drop inside CA-diff mask')
+    parser.add_argument('--ca_diff_drop_gate', type=int, default=1, choices=[0, 1],
+                        help='if 1 (default), flip bits only when AREdit drop > tau_drop inside CA-diff mask')
     return parser
 
 
@@ -1106,6 +1106,11 @@ def main():
                     ca_diff_token_mode=args.ca_diff_token_mode if args.edit_pipeline == 'ca_diff' else None,
                     ca_diff_edit_mask_scale=args.ca_diff_edit_mask_scale if args.edit_pipeline == 'ca_diff' else None,
                     ca_diff_mask_combine=args.ca_diff_mask_combine if args.edit_pipeline == 'ca_diff' else None,
+                    ca_diff_signal=args.ca_diff_signal if args.edit_pipeline == 'ca_diff' else None,
+                    ca_diff_fuse_weight=args.ca_diff_fuse_weight if args.edit_pipeline == 'ca_diff' else None,
+                    ca_diff_multiscale=args.ca_diff_multiscale if args.edit_pipeline == 'ca_diff' else None,
+                    ca_diff_coarse_scales=list(ca_diff_coarse_labels) if args.edit_pipeline == 'ca_diff' else None,
+                    ca_diff_coarse_weight=args.ca_diff_coarse_weight if args.edit_pipeline == 'ca_diff' else None,
                     ca_diff_drop_gate=args.ca_diff_drop_gate if args.edit_pipeline == 'ca_diff' else None,
                     scale_edit_frac=[x['edit_frac'] for x in out['scales']],
                     scale_drop_mean=[x['drop_mean'] for x in out['scales']],

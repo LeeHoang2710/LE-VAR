@@ -97,7 +97,7 @@ export CA_DIFF_COARSE_W="${CA_DIFF_COARSE_W:-0.6}"
 export CA_DIFF_TOKEN_MODE="${CA_DIFF_TOKEN_MODE:-all}"
 export CA_DIFF_EDIT_MASK_SCALE="${CA_DIFF_EDIT_MASK_SCALE:-13}"
 export CA_DIFF_MASK_COMBINE="${CA_DIFF_MASK_COMBINE:-none}"
-export CA_DIFF_DROP_GATE="${CA_DIFF_DROP_GATE:-0}"
+export CA_DIFF_DROP_GATE="${CA_DIFF_DROP_GATE:-1}"
 
 python3 "${SCRIPT:-tools/run_aredit.py}" \
     --pn 1M \

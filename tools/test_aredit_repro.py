@@ -96,6 +96,7 @@ def main():
     assert cd_def.layer_start == 0 and cd_def.layer_end == 0
     assert cd_def.signal == 'fused' and cd_def.fuse_weight == 0.5
     assert cd_def.multiscale is True and cd_def.coarse_scales == (4, 5, 6) and cd_def.coarse_weight == 0.6
+    assert cd_def.drop_gate is True
     pairs, un_tgt, un_src = _align_prompt_token_positions(
         [5, 6, 7, 8, 1], [5, 6, 9, 8, 1], special_ids=[1])
     assert pairs == [(0, 0), (1, 1), (3, 3)]
