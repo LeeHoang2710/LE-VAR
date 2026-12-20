@@ -671,7 +671,7 @@ def main():
                 if mask_si not in diff_out['masks']:
                     mask_si = max(diff_out['masks'].keys())
                 mask_grid = np.asarray(diff_out['masks'][mask_si], dtype=bool)
-                mg_t = torch.from_numpy(mask_grid.astype(np.float32))
+                mg_t = torch.from_numpy(mask_grid.astype(np.float32)).to(mask_t.device)
                 mask_pix_t = F.interpolate(mg_t[None, None], size=(tgt_h, tgt_w), mode='bilinear',
                                            align_corners=False)[0, 0] > 0.5
                 if args.ca_diff_mask_combine == 'given':
