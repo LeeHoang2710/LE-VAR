@@ -101,6 +101,9 @@ class CADiffConfig:
     token_mode: str = 'all'                   # 'all' | 'shared' | 'unmatched' prompt tokens
     signal: str = 'fused'                     # 'ca' | 'drop' | 'fused': mask signal (fused = w*CA + (1-w)*drop)
     fuse_weight: float = 0.5                  # weight of normalized CA-diff in fused signal
+    multiscale: bool = True                   # fuse continuous maps from coarse scales into the fine mask
+    coarse_scales: Tuple[int, ...] = (4, 5, 6)  # 1-based coarse scales used for multi-scale fusion
+    coarse_weight: float = 0.6                # weight of upsampled coarse map in multi-scale fusion
     edit_mask_scale: int = 13                 # 1-based scale whose mask is resized to all edit scales; 0=per-scale
     mask_combine: str = 'none'                # 'none' | 'given' | 'bound': combine CA-diff with input mask
     drop_gate: bool = False                   # also require AREdit drop > tau_drop inside the CA-diff mask
@@ -569,6 +572,55 @@ def _raw_token_diff_map(raw_tgt: torch.Tensor, raw_src: torch.Tensor,
     d = t.mean(dim=1)
     d = d / d.max().clamp_min(1e-8)
     return d
+
+
+def multiscale_fuse_maps(diff, target_si: int, coarse_si: Sequence[int],
+                         signal: str = 'fused', coarse_weight: float = 0.6,
+                         quantile: float = 0.90):
+    """Fuse continuous per-scale normalized maps into the target-scale mask.
+
+    Each coarse map is bilinearly upsampled to the target token grid, then:
+      S = coarse_weight * mean(upsampled coarse maps) + (1-coarse_weight) * fine map
+    The binary mask is thresholded at the target grid (never at the coarse grid), so boundaries
+    remain at target-scale precision while coarse scales provide the body/pose-level region.
+    """
+    if signal not in ('ca', 'drop', 'fused'):
+        raise ValueError("signal must be 'ca', 'drop' or 'fused'")
+    keymap = {'ca': 'ca_norms', 'drop': 'drop_norms', 'fused': 'fused_norms'}
+    container = diff.get(keymap[signal], {})
+    fine_np = container.get(target_si, diff.get('diff_norm', {}).get(target_si))
+    if fine_np is None:
+        raise KeyError(f'missing fine map for signal={signal} scale_si={target_si}')
+    fine_t = torch.as_tensor(np.asarray(fine_np), dtype=torch.float32)
+    h, w = int(fine_t.shape[0]), int(fine_t.shape[1])
+    coarse_list, used_si = [], []
+    for si in coarse_si:
+        si = int(si)
+        if si == int(target_si):
+            continue
+        arr = container.get(si)
+        if arr is None:
+            continue
+        t = torch.as_tensor(np.asarray(arr), dtype=torch.float32)[None, None]
+        if tuple(t.shape[-2:]) != (h, w):
+            t = F.interpolate(t, size=(h, w), mode='bilinear', align_corners=False)
+        coarse_list.append(t[0, 0])
+        used_si.append(si)
+    if coarse_list:
+        coarse = torch.stack(coarse_list, dim=0).mean(dim=0)
+        cw = float(min(max(float(coarse_weight), 0.0), 1.0))
+        fused = cw * coarse + (1.0 - cw) * fine_t
+    else:
+        coarse = None
+        fused = fine_t
+    mask, norm = ca_diff_mask_from_map(fused, quantile)
+    return dict(
+        raw=_to_np(fused), norm=_to_np(norm),
+        mask=mask.detach().cpu().numpy().reshape(h, w).astype(bool),
+        fine=_to_np(fine_t), coarse=_to_np(coarse) if coarse is not None else None,
+        coarse_si=[int(s) for s in used_si], coarse_weight=float(coarse_weight),
+        signal=signal,
+    )
 
 
 def _smooth_map_2d(x: torch.Tensor, sigma: float) -> torch.Tensor:
@@ -1087,6 +1139,9 @@ def ca_diff_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
             selected_si = sorted(set(selected_si + [mask_scale_1b - 1]))
     if not selected_si:
         selected_si = [n - 1]
+    if dcfg.multiscale:
+        coarse_si_sel = [int(s) - 1 for s in dcfg.coarse_scales if 1 <= int(s) <= n]
+        selected_si = sorted(set(list(selected_si) + coarse_si_sel))
 
     diff = cross_attention_diff_masks(
         model, vae, scale_schedule, vae_scale_schedule, src_bits, src_text_cond, tgt_text_cond,
@@ -1095,6 +1150,19 @@ def ca_diff_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
         token_mode=dcfg.token_mode, special_ids=special_ids,
         src_token_texts=src_token_texts, tgt_token_texts=tgt_token_texts,
         smooth_sigma=dcfg.smooth_sigma, signal=dcfg.signal, fuse_weight=dcfg.fuse_weight)
+    if dcfg.multiscale and diff.get('masks'):
+        ms_si = (mask_scale_1b - 1 if mask_scale_1b > 0 and (mask_scale_1b - 1) in diff['masks']
+                 else max(diff['masks'].keys()))
+        ms_coarse = [int(s) - 1 for s in dcfg.coarse_scales
+                     if 1 <= int(s) <= n and (int(s) - 1) in diff['masks'] and (int(s) - 1) != ms_si]
+        if ms_coarse:
+            ms = multiscale_fuse_maps(
+                diff, ms_si, ms_coarse, signal=dcfg.signal,
+                coarse_weight=dcfg.coarse_weight, quantile=dcfg.quantile)
+            diff['multiscale'] = ms
+            diff['masks'][ms_si] = ms['mask']
+            diff['diff_norm'][ms_si] = ms['norm']
+            diff['diffs'][ms_si] = ms['raw']
 
     # source cache under the source prompt (teacher-forced source bits)
     cache = build_source_cache(model, vae, scale_schedule, vae_scale_schedule, src_bits,

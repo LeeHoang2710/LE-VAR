@@ -29,7 +29,7 @@ from infinity.models.aredit_editor import (AREditConfig, CADiffConfig, derive_ne
                                           _select_budget_tokens, _align_prompt_token_positions,
                                           _attention_diff_from_pair, ca_diff_mask_from_map,
                                           _content_token_positions, _raw_token_diff_map,
-                                          _smooth_map_2d)
+                                          _smooth_map_2d, multiscale_fuse_maps)
 
 
 def main():
@@ -95,6 +95,7 @@ def main():
     assert cd_def.scales == (13,) and cd_def.quantile == 0.90
     assert cd_def.layer_start == 0 and cd_def.layer_end == 0
     assert cd_def.signal == 'fused' and cd_def.fuse_weight == 0.5
+    assert cd_def.multiscale is True and cd_def.coarse_scales == (4, 5, 6) and cd_def.coarse_weight == 0.6
     pairs, un_tgt, un_src = _align_prompt_token_positions(
         [5, 6, 7, 8, 1], [5, 6, 9, 8, 1], special_ids=[1])
     assert pairs == [(0, 0), (1, 1), (3, 3)]
@@ -126,6 +127,20 @@ def main():
     sm0 = _smooth_map_2d(sm, 0.0)
     assert sm1.shape == (8, 8) and torch.allclose(sm0, sm)
     assert float(sm1.sum()) > 0.9 and float(sm1[4, 4]) < 1.0
+    # continuous multi-scale fusion: coarse map upsamples to target grid, mask is thresholded there
+    fine = torch.zeros(8, 8); fine[6, 6] = 1.0
+    coarse = torch.zeros(4, 4); coarse[0, 0] = 1.0
+    fake_diff = {
+        'ca_norms': {2: coarse.numpy(), 12: fine.numpy()},
+        'diff_norm': {12: fine.numpy()},
+        'drop_norms': {2: coarse.numpy(), 12: fine.numpy()},
+        'fused_norms': {2: coarse.numpy(), 12: fine.numpy()},
+    }
+    ms = multiscale_fuse_maps(fake_diff, 12, [2], signal='fused', coarse_weight=0.6, quantile=0.8)
+    assert tuple(ms['mask'].shape) == (8, 8)
+    assert ms['coarse'] is not None and tuple(ms['coarse'].shape) == (8, 8)
+    assert float(ms['coarse'].sum()) > 0.0 and bool(ms['mask'].any())
+    assert ms['coarse_si'] == [2]
     print('aredit repro helper tests passed')
 
 

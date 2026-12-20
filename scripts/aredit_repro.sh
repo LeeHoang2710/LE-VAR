@@ -91,6 +91,9 @@ export CA_DIFF_QUANTILE="${CA_DIFF_QUANTILE:-0.90}"
 export CA_DIFF_SMOOTH="${CA_DIFF_SMOOTH:-1.5}"
 export CA_DIFF_SIGNAL="${CA_DIFF_SIGNAL:-fused}"
 export CA_DIFF_FUSE_W="${CA_DIFF_FUSE_W:-0.5}"
+export CA_DIFF_MULTISCALE="${CA_DIFF_MULTISCALE:-1}"
+export CA_DIFF_COARSE_SCALES="${CA_DIFF_COARSE_SCALES:-4,5,6}"
+export CA_DIFF_COARSE_W="${CA_DIFF_COARSE_W:-0.6}"
 export CA_DIFF_TOKEN_MODE="${CA_DIFF_TOKEN_MODE:-all}"
 export CA_DIFF_EDIT_MASK_SCALE="${CA_DIFF_EDIT_MASK_SCALE:-13}"
 export CA_DIFF_MASK_COMBINE="${CA_DIFF_MASK_COMBINE:-none}"
@@ -170,6 +173,9 @@ python3 "${SCRIPT:-tools/run_aredit.py}" \
     --ca_diff_smooth "${CA_DIFF_SMOOTH}" \
     --ca_diff_signal "${CA_DIFF_SIGNAL}" \
     --ca_diff_fuse_weight "${CA_DIFF_FUSE_W}" \
+    --ca_diff_multiscale "${CA_DIFF_MULTISCALE}" \
+    --ca_diff_coarse_scales "${CA_DIFF_COARSE_SCALES}" \
+    --ca_diff_coarse_weight "${CA_DIFF_COARSE_W}" \
     --ca_diff_token_mode "${CA_DIFF_TOKEN_MODE}" \
     --ca_diff_edit_mask_scale "${CA_DIFF_EDIT_MASK_SCALE}" \
     --ca_diff_mask_combine "${CA_DIFF_MASK_COMBINE}" \

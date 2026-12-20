@@ -32,7 +32,7 @@ from infinity.utils.dynamic_resolution import dynamic_resolution_h_w, h_div_w_te
 from infinity.models.cpam_editor import load_cpam_mask, transform_mask, dilate_mask, find_object_token_ids
 from infinity.models.aredit_editor import (AREditConfig, CADiffConfig, aredit_edit, adaptive_aredit_edit,
                                            ca_diff_edit, cross_attention_diff_masks,
-                                           derive_neutral_source_prompt)
+                                           multiscale_fuse_maps, derive_neutral_source_prompt)
 from run_cpam_edit import (select_records, save_png, mask_png, mask_overlay, hstack, heat, save_trajectory)
 
 
@@ -135,6 +135,12 @@ def build_parser():
                              'fused=w*CA+(1-w)*drop (default fused)')
     parser.add_argument('--ca_diff_fuse_weight', type=float, default=0.5,
                         help='weight of normalized CA-diff in fused signal (default 0.5)')
+    parser.add_argument('--ca_diff_multiscale', type=int, default=1, choices=[0, 1],
+                        help='if 1 (default), fuse continuous coarse-scale maps into the scale-13 mask')
+    parser.add_argument('--ca_diff_coarse_scales', type=str, default='4,5,6',
+                        help='1-based coarse scales for continuous multi-scale fusion (default 4,5,6)')
+    parser.add_argument('--ca_diff_coarse_weight', type=float, default=0.6,
+                        help='weight of upsampled coarse map in multi-scale fusion (default 0.6)')
     parser.add_argument('--ca_diff_token_mode', type=str, default='all',
                         choices=['all', 'shared', 'unmatched'],
                         help='prompt tokens included in the CA difference (aligned shared/unmatched/all)')
@@ -559,11 +565,22 @@ def main():
             ca_diff_scale_labels = tuple(int(x.strip()) for x in ca_diff_scales_str.split(',') if x.strip())
         except ValueError:
             ca_diff_scale_labels = (4, 5, 6, 13)
+    def _parse_int_list(spec, default):
+        try:
+            vals = tuple(int(x.strip()) for x in str(spec).split(',') if x.strip())
+            return vals or tuple(default)
+        except Exception:
+            return tuple(default)
+
+    ca_diff_coarse_labels = _parse_int_list(args.ca_diff_coarse_scales, (4, 5, 6))
     dcfg = CADiffConfig(
         scales=tuple(ca_diff_scale_labels), layer_start=args.ca_diff_layer_start,
         layer_end=args.ca_diff_layer_end, quantile=args.ca_diff_quantile,
         smooth_sigma=args.ca_diff_smooth, signal=args.ca_diff_signal,
         fuse_weight=args.ca_diff_fuse_weight,
+        multiscale=bool(args.ca_diff_multiscale),
+        coarse_scales=tuple(ca_diff_coarse_labels),
+        coarse_weight=args.ca_diff_coarse_weight,
         token_mode=args.ca_diff_token_mode, edit_mask_scale=args.ca_diff_edit_mask_scale,
         mask_combine=args.ca_diff_mask_combine, drop_gate=bool(args.ca_diff_drop_gate),
     )
@@ -666,7 +683,10 @@ def main():
                 print(f'  {args.edit_pipeline} source_prompt={source_prompt!r} scales={ca_diff_scale_labels} '
                       f'layers={layer_desc} '
                       f'q={args.ca_diff_quantile} signal={args.ca_diff_signal} '
-                      f'fuse_w={args.ca_diff_fuse_weight} mask_scale={args.ca_diff_edit_mask_scale} '
+                      f'fuse_w={args.ca_diff_fuse_weight} '
+                      f'multiscale={args.ca_diff_multiscale} coarse={ca_diff_coarse_labels} '
+                      f'coarse_w={args.ca_diff_coarse_weight} '
+                      f'mask_scale={args.ca_diff_edit_mask_scale} '
                       f'combine={args.ca_diff_mask_combine}', flush=True)
             else:
                 print(f'  source_prompt={source_prompt if source_prompt else "(null prompt)"!r}', flush=True)
@@ -694,6 +714,10 @@ def main():
                                              getattr(text_tokenizer, 'all_special_ids', [0, 1, 2])))
                     selected_si = sorted({int(s) - 1 for s in ca_diff_scale_labels
                                           if 1 <= int(s) <= len(scale_schedule)})
+                    if args.ca_diff_multiscale:
+                        selected_si = sorted(set(selected_si) | {
+                            int(s) - 1 for s in ca_diff_coarse_labels
+                            if 1 <= int(s) <= len(scale_schedule)})
                     if not selected_si:
                         selected_si = [len(scale_schedule) - 1]
                     diff_out = cross_attention_diff_masks(
@@ -730,11 +754,31 @@ def main():
                         mp = mp & (dilate_mask(mask_t, cfg.mask_bound).clamp(0, 1) > 0.5)
                     return mp.detach().cpu().numpy().astype(bool)
 
-                signal_mask_grids = {
-                    'ca': diff_out.get('ca_masks', {}).get(mask_si),
-                    'drop': diff_out.get('drop_masks', {}).get(mask_si),
-                    'fused': diff_out.get('fused_masks', {}).get(mask_si),
-                }
+                ms_by_signal = {}
+                ms_coarse_used = []
+                if args.ca_diff_multiscale:
+                    ms_coarse = [int(s) - 1 for s in ca_diff_coarse_labels
+                                 if 1 <= int(s) <= len(scale_schedule)
+                                 and (int(s) - 1) in diff_out.get('masks', {})
+                                 and (int(s) - 1) != mask_si]
+                    if ms_coarse:
+                        for _sig in ('ca', 'drop', 'fused'):
+                            try:
+                                ms_by_signal[_sig] = multiscale_fuse_maps(
+                                    diff_out, mask_si, ms_coarse, signal=_sig,
+                                    coarse_weight=args.ca_diff_coarse_weight,
+                                    quantile=args.ca_diff_quantile)
+                            except Exception:
+                                ms_by_signal[_sig] = None
+                        ms_coarse_used = ms_coarse
+
+                def _selected_grid(_sig):
+                    _ms = ms_by_signal.get(_sig)
+                    if _ms is not None and _ms.get('mask') is not None:
+                        return _ms['mask']
+                    return diff_out.get(f'{_sig}_masks', {}).get(mask_si)
+
+                signal_mask_grids = {_sig: _selected_grid(_sig) for _sig in ('ca', 'drop', 'fused')}
                 signal_masks_pix = {}
                 for _key, _mg in signal_mask_grids.items():
                     if _mg is not None:
@@ -742,12 +786,17 @@ def main():
                 if args.ca_diff_signal not in signal_masks_pix:
                     signal_masks_pix[args.ca_diff_signal] = _mask_grid_to_pix(
                         diff_out['masks'][mask_si])
-                mask_grid = np.asarray(diff_out['masks'][mask_si], dtype=bool)
+                _sel_grid = signal_mask_grids.get(args.ca_diff_signal)
+                mask_grid = (np.asarray(_sel_grid if _sel_grid is not None
+                                        else diff_out['masks'][mask_si], dtype=bool))
                 mask_pix = signal_masks_pix[args.ca_diff_signal]
                 mask_area = float(mask_pix.mean())
                 scale_label = str(mask_si + 1)
                 signal_label = (f"fused w={args.ca_diff_fuse_weight:.2f}"
                                 if args.ca_diff_signal == 'fused' else str(args.ca_diff_signal))
+                if ms_by_signal:
+                    signal_label += (f" multiscale coarse={','.join(str(s + 1) for s in ms_coarse_used)}"
+                                     f" cw={args.ca_diff_coarse_weight:.2f}")
                 meta_diff = diff_out.get('meta', {})
                 l0_meta = int(meta_diff.get('layer_start', args.ca_diff_layer_start))
                 l1_meta = int(meta_diff.get('layer_end', args.ca_diff_layer_end))
@@ -801,8 +850,13 @@ def main():
                     A_s = np.asarray(diff_out['attn_src'][mask_si], dtype=np.float32)
                     A_t = np.asarray(diff_out['attn_tgt'][mask_si], dtype=np.float32)
                     a_s_label, a_t_label = 'source prompt attention', 'target prompt attention'
-                D_raw = np.asarray(diff_out['diffs'][mask_si], dtype=np.float32)
-                D_norm = np.asarray(diff_out['diff_norm'][mask_si], dtype=np.float32)
+                _ms_sel = ms_by_signal.get(args.ca_diff_signal)
+                if _ms_sel is not None:
+                    D_raw = np.asarray(_ms_sel['raw'], dtype=np.float32)
+                    D_norm = np.asarray(_ms_sel['norm'], dtype=np.float32)
+                else:
+                    D_raw = np.asarray(diff_out['diffs'][mask_si], dtype=np.float32)
+                    D_norm = np.asarray(diff_out['diff_norm'][mask_si], dtype=np.float32)
                 save_png(osp.join(rec_dir, 'source.png'), src_np)
                 save_png(osp.join(rec_dir, 'mask_input.png'), mask_png(mask_t.float().cpu().numpy()))
                 save_png(osp.join(rec_dir, 'target_mask.png'), mask_png(mask_pix))
@@ -854,6 +908,18 @@ def main():
                 }
                 for _key, _mpix in signal_masks_pix.items():
                     npz_dict[f'mask_pixel_{_key}'] = _mpix.astype(np.float32)
+                for _sig, _ms in ms_by_signal.items():
+                    if _ms is None:
+                        continue
+                    npz_dict[f'multiscale_{_sig}_s{scale_label}'] = np.asarray(
+                        _ms['raw'], dtype=np.float32)
+                    npz_dict[f'multiscale_{_sig}_norm_s{scale_label}'] = np.asarray(
+                        _ms['norm'], dtype=np.float32)
+                    npz_dict[f'multiscale_{_sig}_mask_s{scale_label}'] = np.asarray(
+                        _ms['mask'], dtype=np.float32)
+                    if _ms.get('coarse') is not None:
+                        npz_dict[f'multiscale_{_sig}_coarse_s{scale_label}'] = np.asarray(
+                            _ms['coarse'], dtype=np.float32)
                 np.savez_compressed(npz_path, **npz_dict)
                 overlay_path = osp.join(rec_dir, 'mask_on_source.png')
                 _write_mask_on_source(
@@ -876,6 +942,9 @@ def main():
                     mask_pixel_area=mask_area,
                     mask_pixel_areas=mask_areas,
                     signal=args.ca_diff_signal, fuse_weight=float(args.ca_diff_fuse_weight),
+                    multiscale=bool(args.ca_diff_multiscale),
+                    coarse_scales=[int(s + 1) for s in ms_coarse_used],
+                    coarse_weight=float(args.ca_diff_coarse_weight),
                     plotted_a_src_tokens=a_s_label, plotted_a_tgt_tokens=a_t_label,
                 )
                 with open(log_path, 'a') as f:
@@ -896,6 +965,9 @@ def main():
                         ca_diff_smooth=args.ca_diff_smooth,
                         ca_diff_signal=args.ca_diff_signal,
                         ca_diff_fuse_weight=float(args.ca_diff_fuse_weight),
+                        ca_diff_multiscale=int(args.ca_diff_multiscale),
+                        ca_diff_coarse_scales=[int(s + 1) for s in ms_coarse_used],
+                        ca_diff_coarse_weight=float(args.ca_diff_coarse_weight),
                         ca_diff_token_mode=args.ca_diff_token_mode,
                         ca_diff_mask_combine=args.ca_diff_mask_combine,
                         ca_diff_threshold=float(diff_out['scales'][mask_si]['threshold']),
