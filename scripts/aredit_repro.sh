@@ -88,6 +88,7 @@ export CA_DIFF_SCALES="${CA_DIFF_SCALES:-13}"
 export CA_DIFF_LAYER_START="${CA_DIFF_LAYER_START:-3}"
 export CA_DIFF_LAYER_END="${CA_DIFF_LAYER_END:-16}"
 export CA_DIFF_QUANTILE="${CA_DIFF_QUANTILE:-0.80}"
+export CA_DIFF_SMOOTH="${CA_DIFF_SMOOTH:-1.5}"
 export CA_DIFF_TOKEN_MODE="${CA_DIFF_TOKEN_MODE:-all}"
 export CA_DIFF_EDIT_MASK_SCALE="${CA_DIFF_EDIT_MASK_SCALE:-13}"
 export CA_DIFF_MASK_COMBINE="${CA_DIFF_MASK_COMBINE:-none}"
@@ -164,6 +165,7 @@ python3 "${SCRIPT:-tools/run_aredit.py}" \
     --ca_diff_layer_start "${CA_DIFF_LAYER_START}" \
     --ca_diff_layer_end "${CA_DIFF_LAYER_END}" \
     --ca_diff_quantile "${CA_DIFF_QUANTILE}" \
+    --ca_diff_smooth "${CA_DIFF_SMOOTH}" \
     --ca_diff_token_mode "${CA_DIFF_TOKEN_MODE}" \
     --ca_diff_edit_mask_scale "${CA_DIFF_EDIT_MASK_SCALE}" \
     --ca_diff_mask_combine "${CA_DIFF_MASK_COMBINE}" \

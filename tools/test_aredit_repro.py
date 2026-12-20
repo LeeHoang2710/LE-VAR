@@ -28,7 +28,8 @@ from infinity.models.aredit_editor import (AREditConfig, CADiffConfig, derive_ne
                                           combine_mask_signals, update_target_mask_cells,
                                           _select_budget_tokens, _align_prompt_token_positions,
                                           _attention_diff_from_pair, ca_diff_mask_from_map,
-                                          _content_token_positions, _raw_token_diff_map)
+                                          _content_token_positions, _raw_token_diff_map,
+                                          _smooth_map_2d)
 
 
 def main():
@@ -119,6 +120,11 @@ def main():
     raw_d = _raw_token_diff_map(rt, rs, [(0, 0)], [1], [1], 'all')
     assert raw_d.shape == (4,) and float(raw_d.max()) <= 1.0 + 1e-6
     assert raw_d.argmax().item() in (0, 1, 2, 3)
+    sm = torch.zeros(8, 8); sm[4, 4] = 1.0
+    sm1 = _smooth_map_2d(sm, 1.5)
+    sm0 = _smooth_map_2d(sm, 0.0)
+    assert sm1.shape == (8, 8) and torch.allclose(sm0, sm)
+    assert float(sm1.sum()) > 0.9 and float(sm1[4, 4]) < 1.0
     print('aredit repro helper tests passed')
 
 

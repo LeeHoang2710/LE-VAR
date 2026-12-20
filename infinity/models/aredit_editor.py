@@ -97,6 +97,7 @@ class CADiffConfig:
     layer_start: int = 3                      # 0-based inclusive block index
     layer_end: int = 16                       # 0-based exclusive block index -> blocks 3..15 inclusive
     quantile: float = 0.80                    # threshold = Quantile(diff_norm, quantile); 0.80 -> top ~20%
+    smooth_sigma: float = 1.5                 # Gaussian blur (token cells) on D before thresholding; 0=off
     token_mode: str = 'all'                   # 'all' | 'shared' | 'unmatched' prompt tokens
     edit_mask_scale: int = 13                 # 1-based scale whose mask is resized to all edit scales; 0=per-scale
     mask_combine: str = 'none'                # 'none' | 'given' | 'bound': combine CA-diff with input mask
@@ -568,6 +569,21 @@ def _raw_token_diff_map(raw_tgt: torch.Tensor, raw_src: torch.Tensor,
     return d
 
 
+def _smooth_map_2d(x: torch.Tensor, sigma: float) -> torch.Tensor:
+    """Separable Gaussian smoothing of a [h, w] map (PyTorch only; sigma in cells)."""
+    x = x.float()
+    if float(sigma) <= 0.0:
+        return x
+    r = max(1, int(round(3.0 * float(sigma))))
+    coords = torch.arange(-r, r + 1, device=x.device, dtype=torch.float32)
+    g = torch.exp(-0.5 * (coords / float(sigma)) ** 2)
+    g = g / g.sum().clamp_min(1e-8)
+    v = x[None, None]
+    v = F.conv2d(v, g.view(1, 1, -1, 1), padding=(r, 0))
+    v = F.conv2d(v, g.view(1, 1, 1, -1), padding=(0, r))
+    return v[0, 0]
+
+
 def ca_diff_mask_from_map(diff_map: torch.Tensor, quantile: float = 0.80):
     """Min-max normalize a spatial CA-difference map and threshold at Quantile(diff, quantile).
 
@@ -597,7 +613,8 @@ def cross_attention_diff_masks(model, vae, scale_schedule, vae_scale_schedule, s
                                quantile: float = 0.80, token_mode: str = 'all',
                                special_ids: Optional[Sequence[int]] = None,
                                src_token_texts: Optional[Sequence[str]] = None,
-                               tgt_token_texts: Optional[Sequence[str]] = None):
+                               tgt_token_texts: Optional[Sequence[str]] = None,
+                               smooth_sigma: float = 0.0):
     """Record source-vs-target cross-attention differences on Infinity.
 
     Both prompts are run in one two-row batch with the SAME teacher-forced source-bit prefix at every
@@ -665,6 +682,7 @@ def cross_attention_diff_masks(model, vae, scale_schedule, vae_scale_schedule, s
     summed_src = None
     diffs, diff_norm, masks, scale_meta = {}, {}, {}, {}
     attn_src, attn_tgt, raw_attn_src, raw_attn_tgt = {}, {}, {}, {}
+    token_attn_src, token_attn_tgt = {}, {}
     try:
         for si, pn in enumerate(scale_schedule):
             pn_h, pn_w = int(pn[1]), int(pn[2])
@@ -675,6 +693,9 @@ def cross_attention_diff_masks(model, vae, scale_schedule, vae_scale_schedule, s
             L_scale = pn_h * pn_w
             acc_src_tok = torch.zeros(L_scale, Ns, device=device, dtype=torch.float32)
             acc_tgt_tok = torch.zeros(L_scale, Nt, device=device, dtype=torch.float32)
+            acc_raw_src = torch.zeros(L_scale, Ns, device=device, dtype=torch.float32)
+            acc_raw_tgt = torch.zeros(L_scale, Nt, device=device, dtype=torch.float32)
+            acc_diff = torch.zeros(L_scale, device=device, dtype=torch.float32)
             layer_cnt = [0]
             layer_idx = 0
             for chunk_idx, chunk in enumerate(chunks):
@@ -686,9 +707,18 @@ def cross_attention_diff_masks(model, vae, scale_schedule, vae_scale_schedule, s
                         if _capture and l0 <= _li < l1:
                             attn_t = ca_probs(b, xn[0:1], kvp_tgt)            # [H, L, Nt]
                             attn_s = ca_probs(b, xn[1:2], kvp_src)            # [H, L, Ns]
-                            # raw attention probabilities averaged over heads and blocks
-                            acc_tgt_tok.add_(attn_t.mean(0))
-                            acc_src_tok.add_(attn_s.mean(0))
+                            # Infinity raw token maps are low-contrast/noisy; normalize each
+                            # (head, token) map spatially to [0,1] as in token_maps / paper Eq. 7.
+                            nt = _normalized_token_attention(attn_t, list(range(Nt)))
+                            ns = _normalized_token_attention(attn_s, list(range(Ns)))
+                            if nt is not None:
+                                acc_tgt_tok.add_(nt.mean(0))
+                            if ns is not None:
+                                acc_src_tok.add_(ns.mean(0))
+                            acc_raw_tgt.add_(attn_t.mean(0))
+                            acc_raw_src.add_(attn_s.mean(0))
+                            acc_diff.add_(_attention_diff_from_pair(
+                                attn_t, attn_s, pairs, un_tgt, un_src, token_mode))
                             layer_cnt[0] += 1
                         return b.ca(xn, packed_rows).float()
                     stage = _block_forward(blk, stage, gss, scale_schedule, rope_grid, si,
@@ -696,22 +726,26 @@ def cross_attention_diff_masks(model, vae, scale_schedule, vae_scale_schedule, s
                     layer_idx += 1
             if capture:
                 denom = max(layer_cnt[0], 1)
-                raw_tgt_tok = acc_tgt_tok / float(denom)                     # [L, Nt]
-                raw_src_tok = acc_src_tok / float(denom)                     # [L, Ns]
-                raw = _raw_token_diff_map(
-                    raw_tgt_tok, raw_src_tok, pairs, un_tgt, un_src, token_mode)
-                mask, xn = ca_diff_mask_from_map(raw, quantile)
-                diffs[si] = _to_np(raw.view(pn_h, pn_w))
-                diff_norm[si] = _to_np(xn.view(pn_h, pn_w))
+                norm_tgt_tok = acc_tgt_tok / float(denom)                    # [L, Nt]
+                norm_src_tok = acc_src_tok / float(denom)                    # [L, Ns]
+                raw_tgt_tok = acc_raw_tgt / float(denom)
+                raw_src_tok = acc_raw_src / float(denom)
+                raw = (acc_diff / float(denom)).view(pn_h, pn_w)
+                smooth = _smooth_map_2d(raw, float(smooth_sigma))
+                mask, xn = ca_diff_mask_from_map(smooth, quantile)
+                diffs[si] = _to_np(smooth)
+                diff_norm[si] = _to_np(xn)
                 masks[si] = mask.detach().cpu().numpy().reshape(pn_h, pn_w).astype(bool)
-                attn_src[si] = _to_np(raw_src_tok.mean(dim=1).view(pn_h, pn_w))
-                attn_tgt[si] = _to_np(raw_tgt_tok.mean(dim=1).view(pn_h, pn_w))
+                attn_src[si] = _to_np(norm_src_tok.mean(dim=1).view(pn_h, pn_w))
+                attn_tgt[si] = _to_np(norm_tgt_tok.mean(dim=1).view(pn_h, pn_w))
+                token_attn_src[si] = _to_np(norm_src_tok.transpose(0, 1).reshape(Ns, pn_h, pn_w))
+                token_attn_tgt[si] = _to_np(norm_tgt_tok.transpose(0, 1).reshape(Nt, pn_h, pn_w))
                 raw_attn_src[si] = _to_np(raw_src_tok.transpose(0, 1).reshape(Ns, pn_h, pn_w))
                 raw_attn_tgt[si] = _to_np(raw_tgt_tok.transpose(0, 1).reshape(Nt, pn_h, pn_w))
                 scale_meta[si] = dict(
                     scale=int(si + 1), grid=[pn_h, pn_w], n_blocks=int(layer_cnt[0]),
                     threshold=float(xn.flatten().quantile(float(min(max(quantile, 0.0), 1.0))).item()),
-                    mask_area=float(mask.float().mean().item()),
+                    mask_area=float(mask.float().mean().item()), smooth_sigma=float(smooth_sigma),
                 )
             # teacher-force source bits for the next scale (both rows share the source prefix)
             bits_src = src_bits[si].to(device).reshape(1, 1, vh, vw, -1)
@@ -727,10 +761,12 @@ def cross_attention_diff_masks(model, vae, scale_schedule, vae_scale_schedule, s
 
     return dict(
         diffs=diffs, diff_norm=diff_norm, masks=masks, attn_src=attn_src, attn_tgt=attn_tgt,
+        token_attn_src=token_attn_src, token_attn_tgt=token_attn_tgt,
         raw_attn_src=raw_attn_src, raw_attn_tgt=raw_attn_tgt, scales=scale_meta,
         meta=dict(
             method='cross_attention_difference', selected_scales=[int(s + 1) for s in selected_si],
             layer_start=l0, layer_end=l1, depth=depth, quantile=float(quantile),
+            smooth_sigma=float(smooth_sigma),
             token_mode=token_mode, pairs=len(pairs), unmatched_tgt=len(un_tgt), unmatched_src=len(un_src),
             src_tokens=Nt, tgt_tokens=Ns,
             pairs_positions=[[int(j), int(i)] for j, i in pairs],
@@ -1005,7 +1041,8 @@ def ca_diff_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
         src_token_ids=src_token_ids, tgt_token_ids=tgt_token_ids, selected_si=selected_si,
         layer_start=dcfg.layer_start, layer_end=dcfg.layer_end, quantile=dcfg.quantile,
         token_mode=dcfg.token_mode, special_ids=special_ids,
-        src_token_texts=src_token_texts, tgt_token_texts=tgt_token_texts)
+        src_token_texts=src_token_texts, tgt_token_texts=tgt_token_texts,
+        smooth_sigma=dcfg.smooth_sigma)
 
     # source cache under the source prompt (teacher-forced source bits)
     cache = build_source_cache(model, vae, scale_schedule, vae_scale_schedule, src_bits,

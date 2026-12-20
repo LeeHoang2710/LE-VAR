@@ -238,15 +238,21 @@ the updated labeled source prompts in `docs/source_target_prompts_imba42.csv` (a
      conditioning differs, so the cross-attention difference isolates prompt-induced spatial change.
    - Default experiment: last scale 13 (`CA_DIFF_SCALES=13`, 1-based), layers 3–15 inclusive
      (`CA_DIFF_LAYER_START=3`, `CA_DIFF_LAYER_END=16`, end-exclusive 0-based indices).
-   - Raw cross-attention probabilities are averaged over selected blocks and heads **per prompt
-     token** (no per-token spatial normalization). Prompt tokens are aligned between source and
-     target prompts with `difflib.SequenceMatcher`; special tokens and common stop words
-     (`a, photo, of, with, ...`) are excluded. Matched tokens contribute `|A_tgt - A_src|`;
-     unmatched tokens (e.g. `standing` vs `sitting`) contribute their raw attention map, compared
-     against zero (MLN-style padding).
+     Earlier Infinity layer analysis found layers ~3–13 clean and 14–22 noisy; if maps still look
+     noisy, try `CA_DIFF_LAYER_END=14` (layers 3–13).
+   - Cross-attention probabilities are **per-token spatially normalized to `[0,1]`** (as in
+     `token_maps` / paper Eq. 7) before comparison, then compared layer-by-layer and averaged over
+     heads/content-token terms. Prompt tokens are aligned between source and target prompts with
+     `difflib.SequenceMatcher`; special tokens and common stop words (`a, photo, of, with, ...`)
+     are excluded. Matched tokens contribute `|A_tgt - A_src|`; unmatched tokens (e.g. `standing`
+     vs `sitting`) contribute their normalized map against zero.
+   - Infinity raw token attention is low-contrast/noisy; the spatial normalization gives coherent
+     object-shaped maps (prior probe: AUROC ~0.90–0.93), and `CA_DIFF_SMOOTH` (default 1.5 token
+     cells Gaussian blur) suppresses remaining speckle before thresholding. `CA_DIFF_SMOOTH=0`
+     disables smoothing.
 2. **Quantile mask**
    ```text
-   D_k = mean_content_tokens(|A_tgt - A_src|)     (raw maps, normalized per MLN order)
+   D_k = mean_content_tokens(|A_tgt - A_src|)     (per-token normalized maps, smoothed)
    M_k = 1[ D_k > Quantile(D_k, CA_DIFF_QUANTILE) ]
    ```
    `CA_DIFF_QUANTILE=0.80` follows Eq. 8: threshold at the 80th percentile, i.e. keep roughly the
@@ -304,7 +310,8 @@ OUT_DIR=outputs/ca_diff_mln_all42 bash scripts/aredit_repro.sh
 
 Useful ca_diff overrides: `CA_DIFF_SCALES` (default `13`), `CA_DIFF_LAYER_START` (default `3`),
 `CA_DIFF_LAYER_END` (default `16` = layers 3–15 inclusive), `CA_DIFF_QUANTILE` (default `0.80`),
-`CA_DIFF_TOKEN_MODE` (`all|shared|unmatched`), `CA_DIFF_EDIT_MASK_SCALE` (`13` or `0` per-scale),
+`CA_DIFF_SMOOTH` (default `1.5`; `0` disables), `CA_DIFF_TOKEN_MODE` (`all|shared|unmatched`),
+`CA_DIFF_EDIT_MASK_SCALE` (`13` or `0` per-scale),
 `CA_DIFF_MASK_COMBINE` (`none|given|bound`), `CA_DIFF_DROP_GATE`.
 
 ## Code
