@@ -49,9 +49,10 @@ export SOURCE_PROMPT="${SOURCE_PROMPT:-}"
 export SOURCE_PROMPT_FILE="${SOURCE_PROMPT_FILE:-}"
 export SOURCE_PROMPT_MODE="${SOURCE_PROMPT_MODE:-null}"
 # CA-diff pipeline defaults to the labeled 42-case source prompts when no prompt is given.
-if [ "${PIPELINE:-standard}" = "ca_diff" ] && [ -z "${SOURCE_PROMPT_FILE}" ] && [ -z "${SOURCE_PROMPT}" ] \
-        && [ "${SOURCE_PROMPT_MODE}" = "null" ] && [ -f "docs/source_prompts_imba42.json" ]; then
-    export SOURCE_PROMPT_FILE="docs/source_prompts_imba42.json"
+if { [ "${PIPELINE:-standard}" = "ca_diff" ] || [ "${PIPELINE:-standard}" = "ca_diff_mask" ]; } \
+        && [ -z "${SOURCE_PROMPT_FILE}" ] && [ -z "${SOURCE_PROMPT}" ] \
+        && [ "${SOURCE_PROMPT_MODE}" = "null" ] && [ -f "docs/source_target_prompts_imba42.csv" ]; then
+    export SOURCE_PROMPT_FILE="docs/source_target_prompts_imba42.csv"
 fi
 export MASK_DILATE="${MASK_DILATE:-0}"
 export TOP_K="${TOP_K:-900}"
@@ -82,10 +83,11 @@ export MASK_CA_LAYER_END="${MASK_CA_LAYER_END:-24}"
 export MASK_CA_MODE="${MASK_CA_MODE:-token}"
 export ADAPTIVE_CA_TOKENS="${ADAPTIVE_CA_TOKENS:-action}"
 # Cross-attention-difference mask experiment (MLN-style) on Infinity
-export CA_DIFF_SCALES="${CA_DIFF_SCALES:-4,5,6,13}"
+# Last scale 13, layers 3..15 inclusive (end exclusive = 16), threshold quantile q=0.65.
+export CA_DIFF_SCALES="${CA_DIFF_SCALES:-13}"
 export CA_DIFF_LAYER_START="${CA_DIFF_LAYER_START:-3}"
-export CA_DIFF_LAYER_END="${CA_DIFF_LAYER_END:-27}"
-export CA_DIFF_QUANTILE="${CA_DIFF_QUANTILE:-0.80}"
+export CA_DIFF_LAYER_END="${CA_DIFF_LAYER_END:-16}"
+export CA_DIFF_QUANTILE="${CA_DIFF_QUANTILE:-0.65}"
 export CA_DIFF_TOKEN_MODE="${CA_DIFF_TOKEN_MODE:-all}"
 export CA_DIFF_EDIT_MASK_SCALE="${CA_DIFF_EDIT_MASK_SCALE:-13}"
 export CA_DIFF_MASK_COMBINE="${CA_DIFF_MASK_COMBINE:-none}"

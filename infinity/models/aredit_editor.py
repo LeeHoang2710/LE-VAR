@@ -93,10 +93,10 @@ class CADiffConfig:
     selected scale / block range / prompt-token pair, averaged, min-max normalized and thresholded
     at ``quantile`` (0.80 keeps roughly the top 20% highest-difference cells).
     """
-    scales: Tuple[int, ...] = (4, 5, 6, 13)   # 1-based scales to capture CA-diff maps/masks
-    layer_start: int = 3                      # 0-based inclusive block index (MLN supplementary: 3-27)
-    layer_end: int = 27                       # 0-based exclusive block index
-    quantile: float = 0.80                    # threshold = Quantile(diff_norm, quantile)
+    scales: Tuple[int, ...] = (13,)           # 1-based scales to capture CA-diff maps/masks
+    layer_start: int = 3                      # 0-based inclusive block index
+    layer_end: int = 16                       # 0-based exclusive block index -> blocks 3..15 inclusive
+    quantile: float = 0.65                    # threshold = Quantile(diff_norm, quantile); 0.65 -> top ~35%
     token_mode: str = 'all'                   # 'all' | 'shared' | 'unmatched' prompt tokens
     edit_mask_scale: int = 13                 # 1-based scale whose mask is resized to all edit scales; 0=per-scale
     mask_combine: str = 'none'                # 'none' | 'given' | 'bound': combine CA-diff with input mask
@@ -462,6 +462,15 @@ def _normalized_token_attention(attn: torch.Tensor, positions: Sequence[int]) ->
     return ((a - lo) / (hi - lo).clamp_min(1e-8)).clamp(0.0, 1.0)
 
 
+def _mean_attention_map(attn: torch.Tensor, positions: Sequence[int]) -> torch.Tensor:
+    """Mean of spatially normalized attention maps over heads and given prompt tokens -> [L]."""
+    L = attn.shape[1]
+    u = _normalized_token_attention(attn, positions)
+    if u is None:
+        return torch.zeros(L, device=attn.device, dtype=torch.float32)
+    return u.mean(dim=(0, 2))
+
+
 def _attention_diff_from_pair(attn_t: torch.Tensor, attn_s: torch.Tensor,
                               pairs: Sequence[Tuple[int, int]],
                               unmatched_tgt: Sequence[int], unmatched_src: Sequence[int],
@@ -574,13 +583,16 @@ def cross_attention_diff_masks(model, vae, scale_schedule, vae_scale_schedule, s
     if l1 <= l0:
         l0, l1 = 0, depth
 
+    src_vis_pos = sorted(set([i for _, i in pairs] + list(un_src)))
+    tgt_vis_pos = sorted(set([j for j, _ in pairs] + list(un_tgt)))
+
     rope_grid = model.rope2d_freqs_grid
     up_mode = vae.quantizer.z_interplote_up
     self_ctx = _SelfCtx(scale_schedule, rope_grid)
     _reset_kv_cache(model, True)
     stage = cond.unsqueeze(1) + model.pos_start.expand(2, 1, -1)             # [2,1,D]
     summed_src = None
-    diffs, diff_norm, masks, scale_meta = {}, {}, {}, {}
+    diffs, diff_norm, masks, attn_src, attn_tgt, scale_meta = {}, {}, {}, {}, {}, {}
     try:
         for si, pn in enumerate(scale_schedule):
             pn_h, pn_w = int(pn[1]), int(pn[2])
@@ -589,6 +601,8 @@ def cross_attention_diff_masks(model, vae, scale_schedule, vae_scale_schedule, s
             stage = stage.float()
             capture = si in selected_si
             acc = torch.zeros(pn_h * pn_w, device=device, dtype=torch.float32)
+            acc_src = torch.zeros(pn_h * pn_w, device=device, dtype=torch.float32)
+            acc_tgt = torch.zeros(pn_h * pn_w, device=device, dtype=torch.float32)
             layer_cnt = [0]
             layer_idx = 0
             for chunk_idx, chunk in enumerate(chunks):
@@ -603,17 +617,22 @@ def cross_attention_diff_masks(model, vae, scale_schedule, vae_scale_schedule, s
                             d = _attention_diff_from_pair(
                                 attn_t, attn_s, pairs, un_tgt, un_src, token_mode)
                             acc.add_(d)
+                            acc_src.add_(_mean_attention_map(attn_s, src_vis_pos))
+                            acc_tgt.add_(_mean_attention_map(attn_t, tgt_vis_pos))
                             layer_cnt[0] += 1
                         return b.ca(xn, packed_rows).float()
                     stage = _block_forward(blk, stage, gss, scale_schedule, rope_grid, si,
                                            self_ctx, layer_idx, ca_fn)
                     layer_idx += 1
             if capture:
-                raw = (acc / max(layer_cnt[0], 1)).view(pn_h, pn_w)
+                denom = max(layer_cnt[0], 1)
+                raw = (acc / denom).view(pn_h, pn_w)
                 mask, xn = ca_diff_mask_from_map(raw, quantile)
                 diffs[si] = _to_np(raw)
                 diff_norm[si] = _to_np(xn)
                 masks[si] = mask.detach().cpu().numpy().astype(bool)
+                attn_src[si] = _to_np((acc_src / denom).view(pn_h, pn_w))
+                attn_tgt[si] = _to_np((acc_tgt / denom).view(pn_h, pn_w))
                 scale_meta[si] = dict(
                     scale=int(si + 1), grid=[pn_h, pn_w], n_blocks=int(layer_cnt[0]),
                     threshold=float(xn.flatten().quantile(float(min(max(quantile, 0.0), 1.0))).item()),
@@ -632,7 +651,8 @@ def cross_attention_diff_masks(model, vae, scale_schedule, vae_scale_schedule, s
         _reset_kv_cache(model, False)
 
     return dict(
-        diffs=diffs, diff_norm=diff_norm, masks=masks, scales=scale_meta,
+        diffs=diffs, diff_norm=diff_norm, masks=masks, attn_src=attn_src, attn_tgt=attn_tgt,
+        scales=scale_meta,
         meta=dict(
             method='cross_attention_difference', selected_scales=[int(s + 1) for s in selected_si],
             layer_start=l0, layer_end=l1, depth=depth, quantile=float(quantile),

@@ -9,6 +9,8 @@ Usage:
     VARIANTS=... is not needed; see scripts/aredit_repro.sh
 """
 import argparse
+import csv
+import html
 import json
 import os
 import os.path as osp
@@ -21,14 +23,16 @@ sys.path.insert(0, osp.join(ROOT, 'tools'))
 
 import numpy as np
 import torch
-from PIL import Image
+import torch.nn.functional as F
+from PIL import Image, ImageDraw, ImageFont
 
 from run_infinity import (add_common_arguments, load_tokenizer, load_visual_tokenizer, load_transformer,
                           encode_prompt, transform)
 from infinity.utils.dynamic_resolution import dynamic_resolution_h_w, h_div_w_templates
 from infinity.models.cpam_editor import load_cpam_mask, transform_mask, dilate_mask, find_object_token_ids
 from infinity.models.aredit_editor import (AREditConfig, CADiffConfig, aredit_edit, adaptive_aredit_edit,
-                                           ca_diff_edit, derive_neutral_source_prompt)
+                                           ca_diff_edit, cross_attention_diff_masks,
+                                           derive_neutral_source_prompt)
 from run_cpam_edit import (select_records, save_png, mask_png, mask_overlay, hstack, heat, save_trajectory)
 
 
@@ -75,9 +79,10 @@ def build_parser():
     parser.add_argument('--overwrite', type=int, default=0, choices=[0, 1])
     # ---- adaptive retain=true pipeline (source image + mask + target prompt)
     parser.add_argument('--edit_pipeline', type=str, default='standard',
-                        choices=['standard', 'adaptive', 'ca_diff'],
+                        choices=['standard', 'adaptive', 'ca_diff', 'ca_diff_mask'],
                         help='standard: original AREdit reproduction; adaptive: retain=true scale3/4 + cell mask '
-                             'pipeline; ca_diff: cross-attention-difference mask (MLN-style) + AREdit reassembly')
+                             'pipeline; ca_diff: cross-attention-difference mask (MLN-style) + AREdit reassembly; '
+                             'ca_diff_mask: mask-only cross-attention-difference visualization (no image edit)')
     parser.add_argument('--ref_conditioning', type=str, default='null', choices=['null', 'mask'],
                         help='reference pass conditioning: null prompt or masked source-image tokens')
     parser.add_argument('--ref_mask_scale', type=int, default=6,
@@ -113,15 +118,15 @@ def build_parser():
                         choices=['action', 'content', 'object', 'all'],
                         help='target prompt tokens used for the CA mask signal')
     # ---- cross-attention-difference mask experiment (MLN-style, Infinity backbone)
-    parser.add_argument('--ca_diff_scales', type=str, default='4,5,6,13',
+    parser.add_argument('--ca_diff_scales', type=str, default='13',
                         help="1-based scales whose source-vs-target CA differences are recorded "
-                             "(comma list, or 'all'; default 4,5,6,13)")
+                             "(comma list, or 'all'; default 13 = last scale)")
     parser.add_argument('--ca_diff_layer_start', type=int, default=3,
-                        help='first 0-based Infinity block used for CA difference (MLN default: 3)')
-    parser.add_argument('--ca_diff_layer_end', type=int, default=27,
-                        help='exclusive 0-based Infinity block end for CA difference (MLN default: 27)')
-    parser.add_argument('--ca_diff_quantile', type=float, default=0.80,
-                        help='threshold quantile on normalized CA-diff map (0.80 = top ~20%% edit cells)')
+                        help='first 0-based Infinity block used for CA difference (default 3)')
+    parser.add_argument('--ca_diff_layer_end', type=int, default=16,
+                        help='exclusive 0-based Infinity block end (default 16 = blocks 3..15 inclusive)')
+    parser.add_argument('--ca_diff_quantile', type=float, default=0.65,
+                        help='threshold quantile on normalized CA-diff map (default 0.65 -> top ~35%%)')
     parser.add_argument('--ca_diff_token_mode', type=str, default='all',
                         choices=['all', 'shared', 'unmatched'],
                         help='prompt tokens included in the CA difference (aligned shared/unmatched/all)')
@@ -161,10 +166,27 @@ def _parse_floats(spec, default):
 
 
 def _load_source_prompt_file(path):
-    """Load source prompts from JSON: {'by_image': {...}, 'records': [{idx,img_name,source_prompt}]},
-    or a plain dict mapping img_name / str(idx) -> prompt."""
+    """Load source prompts from JSON or CSV.
+
+    JSON: {'by_image': {...}, 'records': [{idx,img_name,source_prompt}]}, or plain dict
+    img_name/str(idx) -> prompt. CSV: columns idx,img_name,source_prompt,target_prompt,...
+    """
     if not path:
         return {}, {}
+    if str(path).lower().endswith('.csv'):
+        by_image, by_idx = {}, {}
+        with open(path, newline='') as f:
+            for row in csv.DictReader(f):
+                p = (row.get('source_prompt') or row.get('src_prompt') or '').strip()
+                if not p:
+                    continue
+                img = (row.get('img_name') or row.get('image') or '').strip()
+                if img:
+                    by_image[img] = p
+                idx = (row.get('idx') or row.get('index') or '').strip()
+                if idx:
+                    by_idx[str(int(idx)) if idx.lstrip('-').isdigit() else idx] = p
+        return by_image, by_idx
     with open(path) as f:
         obj = json.load(f)
     by_image, by_idx = {}, {}
@@ -195,6 +217,257 @@ def _load_source_prompt_file(path):
             else:
                 by_image[str(k)] = v
     return by_image, by_idx
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# CA-diff mask plotting helpers
+# ---------------------------------------------------------------------------------------------------------------------
+def _render_font(size, bold=False):
+    name = 'DejaVuSans-Bold.ttf' if bold else 'DejaVuSans.ttf'
+    for base in ('/usr/share/fonts/truetype/dejavu', '/usr/share/fonts/truetype'):
+        path = osp.join(base, name)
+        if osp.exists(path):
+            try:
+                return ImageFont.truetype(path, size)
+            except OSError:
+                pass
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def _fit_text(draw, text, font, max_width):
+    text = str(text)
+    if draw.textlength(text, font=font) <= max_width:
+        return text
+    text = text.rstrip()
+    while len(text) > 4 and draw.textlength(text + '...', font=font) > max_width:
+        text = text[:-1]
+    return text.rstrip() + '...'
+
+
+def _gray_tile(a, size, label):
+    a = np.asarray(a, dtype=np.float32)
+    lo, hi = (float(a.min()), float(a.max())) if a.size else (0.0, 0.0)
+    norm = (a - lo) / (hi - lo) if hi - lo > 1e-8 else np.zeros_like(a)
+    g = (np.clip(norm, 0, 1) * 255).astype(np.uint8)
+    rgb = np.stack([g, g, g], -1)
+    im = Image.fromarray(rgb).resize((size, size), Image.NEAREST)
+    draw = ImageDraw.Draw(im)
+    f = _render_font(12, bold=True)
+    draw.rectangle([0, 0, size, 18], fill=(0, 0, 0))
+    draw.text((4, 2), _fit_text(draw, label, f, size - 8), font=f, fill=(255, 255, 255))
+    return np.array(im)
+
+
+def _binary_mask_tile(mask, size, label):
+    m = (np.asarray(mask) > 0.5).astype(np.uint8) * 255
+    rgb = np.stack([m, m, m], -1)
+    im = Image.fromarray(rgb).resize((size, size), Image.NEAREST)
+    draw = ImageDraw.Draw(im)
+    f = _render_font(12, bold=True)
+    draw.rectangle([0, 0, size, 18], fill=(0, 0, 0))
+    draw.text((4, 2), _fit_text(draw, label, f, size - 8), font=f, fill=(255, 255, 255))
+    return np.array(im)
+
+
+def _dilate_bool(mask, radius=1):
+    m = np.asarray(mask, dtype=bool)
+    for _ in range(max(0, int(radius))):
+        p = np.pad(m, 1, mode='edge')
+        m = (p[1:-1, 1:-1] | p[:-2, 1:-1] | p[2:, 1:-1] | p[1:-1, :-2] | p[1:-1, 2:])
+    return m
+
+
+def _mask_boundary(mask):
+    m = np.asarray(mask, dtype=bool)
+    if not m.any():
+        return np.zeros_like(m)
+    p = np.pad(m, 1, mode='edge')
+    interior = p[1:-1, 1:-1] & p[:-2, 1:-1] & p[2:, 1:-1] & p[1:-1, :-2] & p[1:-1, 2:]
+    return m & (~interior)
+
+
+def _overlay_mask_np(src, mask_pix, color=(255, 55, 55), alpha=0.42, outline=(255, 235, 0)):
+    m = np.asarray(mask_pix) > 0.5
+    out = src.astype(np.float32).copy()
+    if m.any():
+        out[m] = out[m] * (1.0 - alpha) + np.array(color, dtype=np.float32) * alpha
+        edge = _dilate_bool(_mask_boundary(m), 1)
+        out[edge] = np.array(outline, dtype=np.float32)
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
+def _fit_square(img, size):
+    im = Image.fromarray(img) if isinstance(img, np.ndarray) else img
+    w, h = im.size
+    scale = min(float(size) / max(w, 1), float(size) / max(h, 1))
+    nw, nh = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
+    im = im.resize((nw, nh), Image.LANCZOS)
+    canvas = Image.new('RGB', (size, size), (255, 255, 255))
+    canvas.paste(im, ((size - nw) // 2, (size - nh) // 2))
+    return np.array(canvas)
+
+
+def _write_mask_on_source(path, src_np, mask_pix, idx, source_prompt, target_prompt,
+                          scale_label, layer_label, q, mask_area):
+    """Labeled source image with the CA-diff edited mask overlayed (red fill / yellow contour)."""
+    size = 640
+    overlay = _fit_square(_overlay_mask_np(src_np, mask_pix), size)
+    width, header_h, footer_h = size + 40, 108, 34
+    canvas = Image.new('RGB', (width, header_h + size + footer_h), 'white')
+    draw = ImageDraw.Draw(canvas)
+    f_title = _render_font(18, bold=True)
+    f_body = _render_font(14)
+    f_meta = _render_font(13)
+    draw.text((20, 6), _fit_text(
+        draw, f'IMBA{idx:03d} | Cross-Attention-Driven Masking | source image + edited mask M_k',
+        f_title, width - 40), font=f_title, fill=(15, 15, 15))
+    draw.text((20, 32), _fit_text(draw, f'Source prompt: {source_prompt}', f_body, width - 40),
+              font=f_body, fill=(20, 80, 120))
+    draw.text((20, 54), _fit_text(draw, f'Target prompt: {target_prompt}', f_body, width - 40),
+              font=f_body, fill=(160, 55, 20))
+    draw.text((20, 78), _fit_text(
+        draw, f'scale {scale_label} | layers {layer_label} | threshold q={q:.2f} '
+              f'| edited mask area={mask_area:.1%}', f_meta, width - 40),
+        font=f_meta, fill=(55, 55, 55))
+    canvas.paste(Image.fromarray(overlay), (20, header_h))
+    # legend box inside the image
+    lx, ly = 30, header_h + size - 30
+    draw.rectangle([lx, ly, lx + 330, ly + 22], fill=(20, 20, 20))
+    draw.text((lx + 5, ly + 3), 'red fill + yellow contour = edited mask M_k',
+              font=_render_font(12), fill=(255, 255, 255))
+    draw.text((20, header_h + size + 9),
+              'Threshold follows paper Eq. 8: M = 1[D > Quantile(D, q)] (q=0.65 -> top ~35% cells).',
+              font=_render_font(12), fill=(70, 70, 70))
+    canvas.save(path)
+
+
+def _write_ca_diff_figure(path, src_np, mask_pix, attn_src, attn_tgt, diff_norm, mask_grid,
+                          idx, source_prompt, target_prompt, scale_label, layer_label, q, mask_area):
+    """Paper-style figure: source + mask overlay, A_s, A_t, D_k, M_k."""
+    W, H = 1380, 820
+    canvas = Image.new('RGB', (W, H), 'white')
+    draw = ImageDraw.Draw(canvas)
+    f_title = _render_font(17, bold=True)
+    f_body = _render_font(14)
+    f_meta = _render_font(13)
+    draw.text((20, 6), _fit_text(
+        draw, f'IMBA{idx:03d} | Cross-Attention-Driven Masking on Infinity-2B', f_title, W - 40),
+        font=f_title, fill=(15, 15, 15))
+    draw.text((20, 32), _fit_text(draw, f'Source prompt t_s: {source_prompt}', f_body, W - 40),
+              font=f_body, fill=(20, 80, 120))
+    draw.text((20, 54), _fit_text(draw, f'Target prompt t_t: {target_prompt}', f_body, W - 40),
+              font=f_body, fill=(160, 55, 20))
+    draw.text((20, 78), _fit_text(
+        draw, f'scale {scale_label} (last) | layers {layer_label} | threshold q={q:.2f} '
+              f'| M = 1[D > Quantile(D, q)] | edited area={mask_area:.1%}', f_meta, W - 40),
+        font=f_meta, fill=(55, 55, 55))
+
+    img_size = 360
+    y_img = 150
+    draw.text((20, y_img - 24), 'Source image', font=f_meta, fill=(25, 25, 25))
+    draw.text((410, y_img - 24), 'Source + edited mask M_k (red fill / yellow contour)',
+              font=f_meta, fill=(25, 25, 25))
+    canvas.paste(Image.fromarray(_fit_square(src_np, img_size)), (20, y_img))
+    canvas.paste(Image.fromarray(_fit_square(_overlay_mask_np(src_np, mask_pix), img_size)),
+                 (410, y_img))
+    legend_y = y_img + img_size + 18
+    draw.text((20, legend_y), 'A^s_k: source-prompt cross-attention (mean over selected layers/tokens)',
+              font=_render_font(12), fill=(55, 55, 55))
+    draw.text((20, legend_y + 18), 'A^t_k: target-prompt cross-attention; D_k: normalized |A^s - A^t|',
+              font=_render_font(12), fill=(55, 55, 55))
+    draw.text((20, legend_y + 36), 'M_k: binary mask (white = edit region); cells are on the scale token grid',
+              font=_render_font(12), fill=(55, 55, 55))
+
+    tile = 250
+    x1, x2 = 820, 1090
+    y1, y2 = 150, 450
+    canvas.paste(Image.fromarray(_gray_tile(attn_src, tile, 'A^s_k  source prompt attention')),
+                 (x1, y1))
+    canvas.paste(Image.fromarray(_gray_tile(attn_tgt, tile, 'A^t_k  target prompt attention')),
+                 (x2, y1))
+    canvas.paste(Image.fromarray(_gray_tile(diff_norm, tile, 'D_k = |A^s_k - A^t_k| (normalized)')),
+                 (x1, y2))
+    canvas.paste(Image.fromarray(_binary_mask_tile(mask_grid, tile, f'M_k  q={int(round(q * 100))}%')),
+                 (x2, y2))
+    canvas.save(path)
+
+
+def _write_mask_overviews(out_dir):
+    """Build overview_masks.png and overview_masks.html from ca_diff_mask rows in results.jsonl."""
+    rp = osp.join(out_dir, 'results.jsonl')
+    if not osp.exists(rp):
+        return
+    by_key = {}
+    with open(rp) as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except Exception:
+                continue
+            if row.get('edit_pipeline') != 'ca_diff_mask':
+                continue
+            overlay = row.get('mask_overlay')
+            if not overlay or not osp.exists(overlay):
+                continue
+            by_key[(int(row.get('idx', 0)), str(row.get('img_name', '')))] = row
+    rows = [by_key[k] for k in sorted(by_key.keys())]
+    if not rows:
+        return
+    # contact sheet: 7 columns, each tile 256 wide
+    cols, tw = 7, 256
+    tiles = []
+    for row in rows:
+        im = Image.open(row['mask_overlay']).convert('RGB')
+        th = max(1, int(round(im.height * tw / im.width)))
+        tiles.append(np.array(im.resize((tw, th), Image.LANCZOS)))
+    nrows = int(np.ceil(len(tiles) / cols))
+    row_h = [max(tiles[r * cols + c].shape[0] for c in range(cols) if r * cols + c < len(tiles))
+             for r in range(nrows)]
+    canvas = Image.new('RGB', (cols * tw + (cols + 1) * 8, sum(row_h) + (nrows + 1) * 8), 'white')
+    y = 8
+    for r in range(nrows):
+        for c in range(cols):
+            k = r * cols + c
+            if k >= len(tiles):
+                break
+            canvas.paste(Image.fromarray(tiles[k]), (8 + c * (tw + 8), y))
+        y += row_h[r] + 8
+    canvas.save(osp.join(out_dir, 'overview_masks.png'))
+
+    lines = ['<!doctype html><html><head><meta charset="utf-8">',
+             '<title>Cross-Attention-Driven Masking — 42 IMBA cases</title>',
+             '<style>body{font-family:system-ui,Arial,sans-serif;margin:24px;background:#fafafa}'
+             'h1{font-size:22px}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));'
+             'gap:18px}.card{background:#fff;border:1px solid #ddd;border-radius:8px;padding:12px}'
+             '.card img{width:100%;height:auto;border:1px solid #eee}'
+             '.meta{font-size:12px;color:#444;margin:6px 0}.src{color:#155e85}.tgt{color:#a33b16}'
+             'a{font-size:12px}</style></head><body>',
+             '<h1>Cross-Attention-Driven Masking — Infinity-2B, 42 IMBA cases</h1>',
+             '<p class="meta">Scale 13 | layers 3–15 | CA difference D_k normalized, threshold q=0.65 '
+             '(top ~35% cells) | source image with red mask overlay + yellow contour.</p>',
+             '<div class="grid">']
+    for row in rows:
+        def rel(p):
+            return html.escape(osp.relpath(p, out_dir).replace(os.sep, '/'))
+        lines.append('<div class="card">')
+        lines.append(f'<div class="meta"><b>IMBA{int(row.get("idx", 0)):03d}</b> — '
+                     f'{html.escape(str(row.get("img_name", "")))} | mask area '
+                     f'{float(row.get("target_mask_area", 0.0)):.1%}</div>')
+        lines.append(f'<img src="{rel(row["mask_overlay"])}" alt="mask overlay">')
+        lines.append(f'<div class="meta src">SRC: {html.escape(str(row.get("source_prompt", "")))}</div>')
+        lines.append(f'<div class="meta tgt">TGT: {html.escape(str(row.get("target_text", "")))}</div>')
+        if row.get('ca_diff_figure') and osp.exists(row['ca_diff_figure']):
+            lines.append(f'<a href="{rel(row["ca_diff_figure"])}">open A_s / A_t / D_k / M_k figure</a>')
+        lines.append('</div>')
+    lines += ['</div></body></html>']
+    with open(osp.join(out_dir, 'overview_masks.html'), 'w') as f:
+        f.write('\n'.join(lines))
 
 
 def main():
@@ -259,13 +532,13 @@ def main():
         mask_ca_mode=args.mask_ca_mode,
     )
 
-    if args.edit_pipeline == 'ca_diff' and not (
+    if args.edit_pipeline in ('ca_diff', 'ca_diff_mask') and not (
             args.source_prompt or sp_by_idx or sp_by_image
             or args.source_prompt_mode in ('neutral', 'target')):
         raise ValueError(
-            'PIPELINE=ca_diff requires source prompts; pass '
-            '--source_prompt_file docs/source_prompts_imba42.json (or --source_prompt / '
-            '--source_prompt_mode neutral)')
+            'PIPELINE=ca_diff/ca_diff_mask requires source prompts; pass '
+            '--source_prompt_file docs/source_target_prompts_imba42.csv '
+            '(or docs/source_prompts_imba42.json / --source_prompt / --source_prompt_mode neutral)')
 
     log_path = osp.join(args.out_dir, 'results.jsonl')
     for pos, (idx, rec) in enumerate(todo, 1):
@@ -276,8 +549,9 @@ def main():
         obj_prompt = rec.get('object_prompt')
         rec_dir = osp.join(args.out_dir, f'{idx:03d}_{stem}')
         os.makedirs(rec_dir, exist_ok=True)
-        if osp.exists(osp.join(rec_dir, 'edited.png')) and not args.overwrite:
-            print(f'  skip {rec_dir}/edited.png')
+        done_file = 'ca_diff_mask.png' if args.edit_pipeline == 'ca_diff_mask' else 'edited.png'
+        if osp.exists(osp.join(rec_dir, done_file)) and not args.overwrite:
+            print(f'  skip {rec_dir}/{done_file}')
             continue
         print(f'[{pos}/{len(todo)}] index={idx} {rec["img_name"]} | {kind} | {prompt}', flush=True)
         try:
@@ -313,8 +587,8 @@ def main():
             if args.mask_dilate > 0 or kind == 'background':
                 mask_t = dilate_mask(mask_t, 0.001 if kind == 'background' else args.mask_dilate)
 
-            if args.edit_pipeline == 'ca_diff' and not source_prompt:
-                raise ValueError(f'ca_diff pipeline needs a source prompt for record {idx}')
+            if args.edit_pipeline in ('ca_diff', 'ca_diff_mask') and not source_prompt:
+                raise ValueError(f'{args.edit_pipeline} pipeline needs a source prompt for record {idx}')
             src_ids = _token_ids(text_tokenizer, source_prompt) if source_prompt else None
             tgt_ids = _token_ids(text_tokenizer, prompt)
             cue_ids = None
@@ -326,13 +600,14 @@ def main():
                                                     mode=args.adaptive_ca_tokens)
                 print(f'  adaptive ref={args.ref_conditioning} approach={args.approach} '
                       f'cue_tokens={len(cue_ids) if cue_ids is not None else 0}', flush=True)
-            elif args.edit_pipeline == 'ca_diff':
-                print(f'  ca_diff source_prompt={source_prompt!r} scales={ca_diff_scale_labels} '
+            elif args.edit_pipeline in ('ca_diff', 'ca_diff_mask'):
+                print(f'  {args.edit_pipeline} source_prompt={source_prompt!r} scales={ca_diff_scale_labels} '
                       f'layers=[{args.ca_diff_layer_start},{args.ca_diff_layer_end}) '
                       f'q={args.ca_diff_quantile} mask_scale={args.ca_diff_edit_mask_scale} '
                       f'combine={args.ca_diff_mask_combine}', flush=True)
             else:
                 print(f'  source_prompt={source_prompt if source_prompt else "(null prompt)"!r}', flush=True)
+            diff_out = None
             with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16, cache_enabled=True):
                 inp = transform(pil_img, tgt_h, tgt_w).unsqueeze(0).to(device)
                 src_bits = vae.encode(inp, scale_schedule=vae_scale_schedule)[3]
@@ -349,6 +624,20 @@ def main():
                                        src_text_cond, tgt_text_cond, mask_t, cfg, dcfg,
                                        src_token_ids=src_ids, tgt_token_ids=tgt_ids,
                                        special_ids=special_ids)
+                elif args.edit_pipeline == 'ca_diff_mask':
+                    src_text_cond = encode_prompt(text_tokenizer, text_encoder, source_prompt)
+                    special_ids = sorted(set(int(x) for x in
+                                             getattr(text_tokenizer, 'all_special_ids', [0, 1, 2])))
+                    selected_si = sorted({int(s) - 1 for s in ca_diff_scale_labels
+                                          if 1 <= int(s) <= len(scale_schedule)})
+                    if not selected_si:
+                        selected_si = [len(scale_schedule) - 1]
+                    diff_out = cross_attention_diff_masks(
+                        infinity, vae, scale_schedule, vae_scale_schedule, src_bits,
+                        src_text_cond, tgt_text_cond, src_token_ids=src_ids, tgt_token_ids=tgt_ids,
+                        selected_si=selected_si, layer_start=args.ca_diff_layer_start,
+                        layer_end=args.ca_diff_layer_end, quantile=args.ca_diff_quantile,
+                        token_mode=args.ca_diff_token_mode, special_ids=special_ids)
                 else:
                     src_text_cond = encode_prompt(text_tokenizer, text_encoder, source_prompt) if source_prompt else None
                     out = aredit_edit(infinity, vae, scale_schedule, vae_scale_schedule, src_bits,
@@ -356,6 +645,98 @@ def main():
                                       src_token_ids=src_ids, tgt_token_ids=tgt_ids)
 
             src_np = ((inp[0] + 1) / 2).permute(1, 2, 0).mul(255).clamp(0, 255).to(torch.uint8).cpu().numpy()
+
+            if args.edit_pipeline == 'ca_diff_mask':
+                if not diff_out or not diff_out.get('masks'):
+                    raise RuntimeError('cross-attention difference produced no masks')
+                mask_si = (args.ca_diff_edit_mask_scale - 1 if args.ca_diff_edit_mask_scale > 0
+                           else max(diff_out['masks'].keys()))
+                if mask_si not in diff_out['masks']:
+                    mask_si = max(diff_out['masks'].keys())
+                mask_grid = np.asarray(diff_out['masks'][mask_si], dtype=bool)
+                mg_t = torch.from_numpy(mask_grid.astype(np.float32))
+                mask_pix_t = F.interpolate(mg_t[None, None], size=(tgt_h, tgt_w), mode='bilinear',
+                                           align_corners=False)[0, 0] > 0.5
+                if args.ca_diff_mask_combine == 'given':
+                    mask_pix_t = mask_pix_t & (mask_t > 0.5)
+                elif args.ca_diff_mask_combine == 'bound':
+                    mask_pix_t = mask_pix_t & (dilate_mask(mask_t, cfg.mask_bound).clamp(0, 1) > 0.5)
+                mask_pix = mask_pix_t.detach().cpu().numpy().astype(bool)
+                mask_area = float(mask_pix.mean())
+                scale_label = str(mask_si + 1)
+                layer_label = f'{args.ca_diff_layer_start}-{args.ca_diff_layer_end - 1}'
+                A_s = np.asarray(diff_out['attn_src'][mask_si], dtype=np.float32)
+                A_t = np.asarray(diff_out['attn_tgt'][mask_si], dtype=np.float32)
+                D_raw = np.asarray(diff_out['diffs'][mask_si], dtype=np.float32)
+                D_norm = np.asarray(diff_out['diff_norm'][mask_si], dtype=np.float32)
+                save_png(osp.join(rec_dir, 'source.png'), src_np)
+                save_png(osp.join(rec_dir, 'mask_input.png'), mask_png(mask_t.float().cpu().numpy()))
+                save_png(osp.join(rec_dir, 'target_mask.png'), mask_png(mask_pix))
+                save_png(osp.join(rec_dir, 'ca_diff_mask.png'), mask_png(mask_pix))
+                save_png(osp.join(rec_dir, 'ca_diff_mask_grid.png'), mask_png(mask_grid))
+                npz_path = osp.join(rec_dir, 'ca_diff_maps.npz')
+                np.savez_compressed(
+                    npz_path,
+                    **{
+                        f'A_src_s{scale_label}': A_s,
+                        f'A_tgt_s{scale_label}': A_t,
+                        f'ca_diff_s{scale_label}': D_raw,
+                        f'ca_diff_norm_s{scale_label}': D_norm,
+                        f'ca_diff_mask_s{scale_label}': mask_grid.astype(np.float32),
+                        'mask_pixel': mask_pix.astype(np.float32),
+                        'mask_input': (mask_np > 0).astype(np.float32),
+                    })
+                overlay_path = osp.join(rec_dir, 'mask_on_source.png')
+                _write_mask_on_source(
+                    overlay_path, src_np, mask_pix, idx, source_prompt, prompt,
+                    scale_label, layer_label, float(args.ca_diff_quantile), mask_area)
+                fig_path = osp.join(rec_dir, 'ca_diff_figure.png')
+                _write_ca_diff_figure(
+                    fig_path, src_np, mask_pix, A_s, A_t, D_norm, mask_grid,
+                    idx, source_prompt, prompt, scale_label, layer_label,
+                    float(args.ca_diff_quantile), mask_area)
+                meta = dict(
+                    diff_out['meta'],
+                    scale=int(mask_si + 1), grid=[int(mask_grid.shape[0]), int(mask_grid.shape[1])],
+                    threshold=float(diff_out['scales'][mask_si]['threshold']),
+                    mask_area=float(mask_grid.mean()),
+                    mask_pixel_area=mask_area,
+                )
+                with open(log_path, 'a') as f:
+                    f.write(json.dumps(dict(
+                        idx=idx, img_name=rec['img_name'], mask=mask_stem, kind=kind,
+                        target_text=prompt, object_prompt=obj_prompt,
+                        edit_pipeline='ca_diff_mask',
+                        source_prompt=source_prompt,
+                        source_prompt_source=source_prompt_source,
+                        source_prompt_mode=args.source_prompt_mode,
+                        ca_diff_scales=list(ca_diff_scale_labels),
+                        ca_diff_scale=int(mask_si + 1),
+                        ca_diff_grid=[int(mask_grid.shape[0]), int(mask_grid.shape[1])],
+                        ca_diff_layer_start=args.ca_diff_layer_start,
+                        ca_diff_layer_end=args.ca_diff_layer_end,
+                        ca_diff_layer_label=layer_label,
+                        ca_diff_quantile=args.ca_diff_quantile,
+                        ca_diff_token_mode=args.ca_diff_token_mode,
+                        ca_diff_mask_combine=args.ca_diff_mask_combine,
+                        ca_diff_threshold=float(diff_out['scales'][mask_si]['threshold']),
+                        target_mask_area=mask_area,
+                        mask_grid_area=float(mask_grid.mean()),
+                        meta=meta,
+                        source=osp.join(rec_dir, 'source.png'),
+                        target_mask=osp.join(rec_dir, 'target_mask.png'),
+                        ca_diff_mask=osp.join(rec_dir, 'ca_diff_mask.png'),
+                        ca_diff_mask_grid=osp.join(rec_dir, 'ca_diff_mask_grid.png'),
+                        ca_diff_maps=npz_path,
+                        mask_overlay=overlay_path,
+                        ca_diff_figure=fig_path,
+                    )) + '\n')
+                print(f'  saved mask-only figure {fig_path} | scale {scale_label} '
+                      f'layers {layer_label} | q={args.ca_diff_quantile} | '
+                      f'mask area {mask_area:.3f} (grid {float(mask_grid.mean()):.3f})', flush=True)
+                torch.cuda.empty_cache()
+                continue
+
             mask_bound = out.get('mask_bound', out['mask'])
             target_mask = out.get('target_mask', out['mask'])
             save_png(osp.join(rec_dir, 'source.png'), src_np)
@@ -485,6 +866,14 @@ def main():
             traceback.print_exc()
             print(f'  FAILED record {idx} ({rec["img_name"]})', flush=True)
         torch.cuda.empty_cache()
+
+    if args.edit_pipeline == 'ca_diff_mask':
+        try:
+            _write_mask_overviews(args.out_dir)
+            print(f'[ca_diff_mask] wrote overview_masks.png / overview_masks.html in {args.out_dir}',
+                  flush=True)
+        except Exception:
+            traceback.print_exc()
 
 
 if __name__ == '__main__':

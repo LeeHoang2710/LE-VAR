@@ -4,10 +4,10 @@ idx,img_name,source_prompt,target_prompt,object_prompt
 2,dog2_standing.png,A photo of a standing dog.,A photo of a breakdancing dog.,a breakdancing dog
 3,dog2_standing.png,A photo of a standing dog.,A photo of a dog laying down.,a dog
 4,dog2_standing.png,A photo of a standing dog.,A photo of a yawning dog.,a yawning dog
-8,bird.png,A photo of a bird perched on a branch.,A bird looking backwards.,A bird
-9,bird.jpeg,A photo of a bird perched on a branch.,A photo of a bird spreading wings.,a bird
-10,bird.jpeg,A photo of a bird perched on a branch.,A photo of a bird leaning down.,a bird
-11,bird.jpeg,A photo of a bird perched on a branch.,A photo of a bird cleaning itself.,a bird
+8,bird.png,A photo of a bird.,A bird looking backwards.,A bird
+9,bird.jpeg,A photo of a bird.,A photo of a bird spreading wings.,a bird
+10,bird.jpeg,A photo of a bird.,A photo of a bird leaning down.,a bird
+11,bird.jpeg,A photo of a bird.,A photo of a bird cleaning itself.,a bird
 12,box.jpeg,A photo of a closed box.,A photo of an open box.,an open box
 17,cat_3.jpeg,A photo of a sitting cat.,A photo of a cat yawning.,a cat
 19,dog_01.jpeg,A photo of a standing dog.,A photo of a sitting dog.,a sitting dog
@@ -40,4 +40,4 @@ idx,img_name,source_prompt,target_prompt,object_prompt
 91,teddy_1.jpeg,A photo of a sitting teddy bear.,A teddy bear holding a cup.,A teddy bear
 93,drinking_horse.png,A photo of a horse drinking water.,A horse raising its head.,A horse
 94,white_horse2.png,A photo of a walking horse.,A standing horse.,A standing horse
-99,two_birds.jpg,A photo of two parrots perched on a rope.,Two kissing parrots.,Two kissing parrots.
+99,two_birds.jpg,A photo of two parrots.,Two kissing parrots.,Two kissing parrots.

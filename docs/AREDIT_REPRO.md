@@ -224,20 +224,20 @@ Useful adaptive overrides: `REF_MASK_ALPHA`, `REF_MASK_SCALE`, `REF_MASK_THRESH`
 `MASK_PERSIST`, `MASK_FREEZE_SCALE`, `MASK_SIGNAL_WEIGHTS`, `ADAPTIVE_CA_TOKENS`,
 `MASK_CA_LAYER_START/END`.
 
-## Cross-attention-difference mask experiment (`PIPELINE=ca_diff`)
+## Cross-attention-difference mask experiment (`PIPELINE=ca_diff_mask` / `ca_diff`)
 
 This experiments with the MLN mask-discovery idea (*Prompt-Guided Image Editing with Masked Logit
 Nudging in Visual Autoregressive Models*, arXiv:2604.14591) on the Infinity-2B backbone, using
-the labeled source prompts in `docs/source_prompts_imba42.json`. Mask construction follows the
-paper / its reference implementation (`AmirMaEl/MLN`):
+the updated labeled source prompts in `docs/source_target_prompts_imba42.csv` (also loadable via
+`docs/source_prompts_imba42.json`). Mask construction follows the paper / its reference implementation
+(`AmirMaEl/MLN`):
 
 1. **Two-prompt diagnostic pass on the same source prefix**
    - One two-row teacher-forced pass runs the source image bits under the **target prompt** (row 0)
      and the **source prompt** (row 1) through the same Infinity blocks and scales. Only prompt
      conditioning differs, so the cross-attention difference isolates prompt-induced spatial change.
-   - For every selected scale (`CA_DIFF_SCALES`, default `4,5,6,13`, 1-based), cross-attention
-     probabilities over blocks `[CA_DIFF_LAYER_START, CA_DIFF_LAYER_END)` (default 0-based `[3,27)`,
-     matching MLN's blocks 3-27 default) are compared.
+   - Default experiment: last scale 13 (`CA_DIFF_SCALES=13`, 1-based), layers 3–15 inclusive
+     (`CA_DIFF_LAYER_START=3`, `CA_DIFF_LAYER_END=16`, end-exclusive 0-based indices).
    - Per-head/per-token attention maps are min-max normalized spatially to `[0,1]`. Prompt tokens
      are aligned between source and target prompts with `difflib.SequenceMatcher` (special tokens
      excluded). Aligned tokens contribute `|A_tgt - A_src|`; unmatched tokens (e.g. `standing`
@@ -248,50 +248,45 @@ paper / its reference implementation (`AmirMaEl/MLN`):
    D_k = mean_{blocks, heads, tokens} |A_tgt - A_src|     (normalized)
    M_k = 1[ D_k > Quantile(D_k, CA_DIFF_QUANTILE) ]
    ```
-   `CA_DIFF_QUANTILE=0.80` follows MLN's released code and Eq. 8: threshold at the 80th percentile,
-   i.e. keep roughly the **top 20% highest-difference cells** as edit cells. Use e.g. `0.20` if you
-   want the top 80%.
-3. **Masked Infinity edit**
-   - `CA_DIFF_EDIT_MASK_SCALE` (default `13`, the final 64x64 token grid) selects the CA-diff mask
-     that is bilinearly resized to every scale; `0` uses each scale's own thresholded mask.
-   - `CA_DIFF_MASK_COMBINE=none` (default, paper-like mask-free) uses only the CA-diff mask;
-     `given` intersects it with the input mask; `bound` intersects it with the dilated bound.
-   - `GAMMA` scales (default 3) keep source bits. At later scales, bits inside the CA-diff mask are
-     sampled from the target prompt and bits outside keep source bits (AREdit `gamma` + reassembly).
-     With `CA_DIFF_DROP_GATE=1`, AREdit's probability-drop condition `P_src - P_tgt > AREDIT_TAU`
-     is additionally required inside the mask.
+   `CA_DIFF_QUANTILE=0.65` follows Eq. 8: threshold at the 65th percentile, i.e. keep roughly the
+   **top 35% highest-difference cells** as edit cells. Set e.g. `0.35` if you want the top 65%.
+3. **Mask-only output (`PIPELINE=ca_diff_mask`, default for this experiment)**
+   - Does **not** run image editing. Outputs:
+     - `mask_on_source.png`: source image with red edited-mask fill + yellow contour and labels,
+     - `ca_diff_figure.png`: paper-style figure with source image, source+mask overlay, `A_s`,
+       `A_t`, `D_k`, and binary `M_k`,
+     - `ca_diff_mask.png`, `ca_diff_mask_grid.png`: pixel-grid and token-grid masks,
+     - `ca_diff_maps.npz`: `A_src_s13`, `A_tgt_s13`, `ca_diff_s13`, `ca_diff_norm_s13`,
+       `ca_diff_mask_s13`, `mask_pixel`, `mask_input`,
+     - `<out_dir>/overview_masks.png` and `overview_masks.html`: all cases as a contact sheet/page.
+4. **Optional masked edit (`PIPELINE=ca_diff`)**
+   - `CA_DIFF_EDIT_MASK_SCALE` (default `13`) selects the CA-diff mask bilinearly resized to each
+     edit scale; `CA_DIFF_MASK_COMBINE=none|given|bound`; `GAMMA` source-prefix scales;
+     `CA_DIFF_DROP_GATE=1` additionally requires AREdit probability drop inside the mask.
 
-Per-record outputs add:
-- `ca_diff_masks.png`: per-selected-scale CA-difference heatmaps + thresholded mask overlays,
-- `ca_diff_mask.png`: final edit mask (also `target_mask.png`, `mask_allowed.png`),
-- `aredit_maps.npz`: `ca_diff_s{scale}`, `ca_diff_norm_s{scale}`, `ca_diff_mask_s{scale}`,
-  `target_mask`, per-scale edit maps and gate masks,
-- `results.jsonl`: `ca_diff_scales`, `ca_diff_quantile`, `ca_diff_edit_mask_scale`,
-  `ca_diff_mask_combine`, `ca_diff_drop_gate`, `meta.ca_diff` (scale thresholds/mask areas).
-
-Run on the GPU server:
+Run the mask-only experiment on the GPU server:
 
 ```bash
-# Quick 5-case check (source prompts loaded automatically for ca_diff if SOURCE_PROMPT_FILE is empty)
-PIPELINE=ca_diff SOURCE_PROMPT_FILE=docs/source_prompts_imba42.json \
+# Quick 5-case check (CSV source prompts loaded automatically when SOURCE_PROMPT_FILE is empty)
+PIPELINE=ca_diff_mask \
 LIMIT=5 SAMPLE_MIX=dog:2,cat:2,other:1 \
-OUT_DIR=outputs/ca_diff_mln_5 bash scripts/aredit_repro.sh
+OUT_DIR=outputs/ca_diff_mask_5 bash scripts/aredit_repro.sh
 
 # All 42 retain_object=true foreground cases
-PIPELINE=ca_diff SOURCE_PROMPT_FILE=docs/source_prompts_imba42.json \
+PIPELINE=ca_diff_mask SOURCE_PROMPT_FILE=docs/source_target_prompts_imba42.csv \
+LIMIT=-1 SAMPLE_MIX= \
+OUT_DIR=outputs/ca_diff_mask_all42 bash scripts/aredit_repro.sh
+
+# Optional if you want to also run the masked edit after masks
+PIPELINE=ca_diff SOURCE_PROMPT_FILE=docs/source_target_prompts_imba42.csv \
 LIMIT=-1 SAMPLE_MIX= \
 OUT_DIR=outputs/ca_diff_mln_all42 bash scripts/aredit_repro.sh
-
-# Optional variants
-CA_DIFF_QUANTILE=0.70 PIPELINE=ca_diff OUT_DIR=outputs/ca_diff_q70_all42 bash scripts/aredit_repro.sh
-CA_DIFF_MASK_COMBINE=bound PIPELINE=ca_diff OUT_DIR=outputs/ca_diff_bound_all42 bash scripts/aredit_repro.sh
-GAMMA=2 CA_DIFF_DROP_GATE=1 PIPELINE=ca_diff OUT_DIR=outputs/ca_diff_dropgate_all42 bash scripts/aredit_repro.sh
 ```
 
-Useful ca_diff overrides: `CA_DIFF_SCALES`, `CA_DIFF_LAYER_START`, `CA_DIFF_LAYER_END`,
-`CA_DIFF_QUANTILE`, `CA_DIFF_TOKEN_MODE` (`all|shared|unmatched`),
-`CA_DIFF_EDIT_MASK_SCALE` (`13` or `0` for per-scale), `CA_DIFF_MASK_COMBINE`
-(`none|given|bound`), `CA_DIFF_DROP_GATE`.
+Useful ca_diff overrides: `CA_DIFF_SCALES` (default `13`), `CA_DIFF_LAYER_START` (default `3`),
+`CA_DIFF_LAYER_END` (default `16` = layers 3–15 inclusive), `CA_DIFF_QUANTILE` (default `0.65`),
+`CA_DIFF_TOKEN_MODE` (`all|shared|unmatched`), `CA_DIFF_EDIT_MASK_SCALE` (`13` or `0` per-scale),
+`CA_DIFF_MASK_COMBINE` (`none|given|bound`), `CA_DIFF_DROP_GATE`.
 
 ## Code
 
