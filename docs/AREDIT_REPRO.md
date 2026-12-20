@@ -309,7 +309,9 @@ the updated labeled source prompts in `docs/source_target_prompts_imba42.csv` (a
        probabilities are nearly equal (e.g. generic source prompt vs target prompt);
      - `abs`: literal AREdit `drop > AREDIT_TAU`;
      - `relative`: `drop > Quantile(drop_inside_mask, CA_DIFF_DROP_QUANTILE)`.
-     `CA_DIFF_DROP_QUANTILE=0.8` keeps the top ~20% drop bits inside the mask.
+     `CA_DIFF_DROP_QUANTILE=0.8` ranks **all bits spatially inside the mask** by AREdit drop
+     and keeps the top ~20% (`(1 - q)` fraction); `auto` uses the absolute `tau` selection when
+     it selects at least that many bits, otherwise falls back to the ranked top fraction.
      `CA_DIFF_EDIT_MASK_SCALE=13` resizes the mask to all edit scales;
      `CA_DIFF_MASK_COMBINE=none|given|bound`; `GAMMA` source-prefix scales.
 

@@ -1123,6 +1123,8 @@ def main():
                     scale_edit_frac=[x['edit_frac'] for x in out['scales']],
                     scale_drop_mean=[x['drop_mean'] for x in out['scales']],
                     scale_drop_threshold=[x.get('drop_threshold', 0.0) for x in out['scales']],
+                    scale_drop_selected_frac=[x.get('drop_selected_frac', 0.0) for x in out['scales']],
+                    scale_target_flip_frac=[x.get('target_flip_frac', 0.0) for x in out['scales']],
                     align_pairs=len(out['align_map']),
                     meta=meta,
                     change_in=change_in, change_out=change_out,

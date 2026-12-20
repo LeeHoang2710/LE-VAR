@@ -1283,28 +1283,42 @@ def ca_diff_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                 p_src = cache['p_src'][si].to(device)
                 drop = p_src - p_tgt_src
                 spatial_flat = spatial.reshape(-1)
-                if dcfg.drop_gate:
-                    spatial_bits = spatial_flat.unsqueeze(-1).expand_as(drop)
-                    drop_pos = drop.clamp_min(0.0)
-                    vals = drop_pos[spatial_bits & (drop_pos > 0)]
-                    tau_abs = float(cfg.tau_drop)
-                    if vals.numel() == 0:
-                        drop_thr = tau_abs
-                    else:
-                        qthr = float(torch.quantile(vals.float(), float(min(max(dcfg.drop_quantile, 0.0), 1.0))).item())
-                        if dcfg.drop_mode == 'abs':
-                            drop_thr = tau_abs
-                        elif dcfg.drop_mode == 'relative':
-                            drop_thr = qthr
-                        else:  # auto: never stricter than the absolute AREdit tau
-                            drop_thr = min(tau_abs, qthr)
-                    edit_mask = spatial_bits & (drop > float(drop_thr))
-                    info['drop_threshold'] = float(drop_thr)
-                    info['drop_inside_max'] = float(vals.max().item()) if vals.numel() else 0.0
-                    info['drop_candidates'] = int(vals.numel())
-                else:
-                    edit_mask = spatial_flat.unsqueeze(-1).expand_as(drop).bool()
-                    info['drop_threshold'] = 0.0
+                spatial_bits = spatial_flat.unsqueeze(-1).expand_as(drop).bool()
+                tau_abs = float(cfg.tau_drop)
+                q_keep = float(min(max(dcfg.drop_quantile, 0.0), 1.0))
+                inside_flat = spatial_bits.reshape(-1)
+                cand_idx = torch.nonzero(inside_flat, as_tuple=False).reshape(-1)
+                n_cand = int(cand_idx.numel())
+                n_select = int(np.ceil((1.0 - q_keep) * n_cand)) if n_cand > 0 else 0
+                n_select = max(1, n_select) if n_cand > 0 else 0
+                edit_mask_rel = torch.zeros_like(spatial_bits)
+                rel_thr = 0.0
+                if n_cand > 0:
+                    scores = drop.reshape(-1)[cand_idx].float()
+                    k = min(n_select, n_cand)
+                    top_vals, top_pos = torch.topk(scores, k=k)
+                    sel_idx = cand_idx[top_pos]
+                    edit_mask_rel.view(-1)[sel_idx] = True
+                    rel_thr = float(top_vals[-1].item())
+                edit_mask_abs = spatial_bits & (drop > tau_abs)
+                if not dcfg.drop_gate:
+                    edit_mask = spatial_bits
+                    drop_thr = 0.0
+                elif dcfg.drop_mode == 'abs':
+                    edit_mask = edit_mask_abs
+                    drop_thr = tau_abs
+                elif dcfg.drop_mode == 'relative':
+                    edit_mask = edit_mask_rel
+                    drop_thr = rel_thr
+                else:  # auto: use absolute tau if it selects at least the top-q fraction
+                    edit_mask = (edit_mask_abs if int(edit_mask_abs.sum().item()) >= n_select
+                                 else edit_mask_rel)
+                    drop_thr = (tau_abs if int(edit_mask_abs.sum().item()) >= n_select else rel_thr)
+                info['drop_threshold'] = float(drop_thr)
+                info['drop_inside_max'] = float(drop[spatial_bits].max().item()) if n_cand else 0.0
+                info['drop_candidates'] = int(n_cand)
+                info['drop_selected_frac'] = float(edit_mask.float().mean().item())
+                info['target_flip_frac'] = float((idx_flat != b_tok).float().mean().item())
                 b_tok_view = b_tok.view(1, pn_h, pn_w, -1).to(idx.dtype)
                 tok = torch.where(edit_mask.view(1, pn_h, pn_w, -1), idx, b_tok_view)
                 flip_final = (tok.reshape(L, n_bits) != b_tok).float().mean(-1).view(pn_h, pn_w)
