@@ -27,7 +27,8 @@ from infinity.models.aredit_editor import (AREditConfig, CADiffConfig, derive_ne
                                           _controlled_ca_forward, mask_schedule_weights,
                                           combine_mask_signals, update_target_mask_cells,
                                           _select_budget_tokens, _align_prompt_token_positions,
-                                          _attention_diff_from_pair, ca_diff_mask_from_map)
+                                          _attention_diff_from_pair, ca_diff_mask_from_map,
+                                          _content_token_positions, _raw_token_diff_map)
 
 
 def main():
@@ -90,7 +91,7 @@ def main():
 
     # cross-attention-difference helpers (MLN-style mask experiment)
     cd_def = CADiffConfig()
-    assert cd_def.scales == (13,) and cd_def.quantile == 0.65
+    assert cd_def.scales == (13,) and cd_def.quantile == 0.80
     assert cd_def.layer_start == 3 and cd_def.layer_end == 16
     pairs, un_tgt, un_src = _align_prompt_token_positions(
         [5, 6, 7, 8, 1], [5, 6, 9, 8, 1], special_ids=[1])
@@ -108,6 +109,16 @@ def main():
     assert msk.sum().item() == 20 and dmn.min() >= 0 and dmn.max() <= 1
     const_msk, const_map = ca_diff_mask_from_map(torch.ones(4, 4), 0.8)
     assert not const_msk.any() and float(const_map.max()) == 0.0
+    # stop-word filtering and raw-attention diff terms
+    keep = _content_token_positions(
+        [5, 6, 7, 8, 9, 1],
+        ['▁A', '▁photo', '▁of', '▁standing', '▁dog', '</s>'], special_ids=[1])
+    assert keep == [3, 4]
+    rt = torch.tensor([[0.1, 0.9], [0.8, 0.2], [0.3, 0.7], [0.6, 0.4]])
+    rs = torch.tensor([[0.9, 0.1], [0.2, 0.8], [0.7, 0.3], [0.4, 0.6]])
+    raw_d = _raw_token_diff_map(rt, rs, [(0, 0)], [1], [1], 'all')
+    assert raw_d.shape == (4,) and float(raw_d.max()) <= 1.0 + 1e-6
+    assert raw_d.argmax().item() in (0, 1, 2, 3)
     print('aredit repro helper tests passed')
 
 

@@ -238,26 +238,28 @@ the updated labeled source prompts in `docs/source_target_prompts_imba42.csv` (a
      conditioning differs, so the cross-attention difference isolates prompt-induced spatial change.
    - Default experiment: last scale 13 (`CA_DIFF_SCALES=13`, 1-based), layers 3–15 inclusive
      (`CA_DIFF_LAYER_START=3`, `CA_DIFF_LAYER_END=16`, end-exclusive 0-based indices).
-   - Per-head/per-token attention maps are min-max normalized spatially to `[0,1]`. Prompt tokens
-     are aligned between source and target prompts with `difflib.SequenceMatcher` (special tokens
-     excluded). Aligned tokens contribute `|A_tgt - A_src|`; unmatched tokens (e.g. `standing`
-     vs `sitting`) contribute their own attention map. The difference is averaged over heads, tokens
-     and selected blocks, then min-max normalized over the spatial grid.
+   - Raw cross-attention probabilities are averaged over selected blocks and heads **per prompt
+     token** (no per-token spatial normalization). Prompt tokens are aligned between source and
+     target prompts with `difflib.SequenceMatcher`; special tokens and common stop words
+     (`a, photo, of, with, ...`) are excluded. Matched tokens contribute `|A_tgt - A_src|`;
+     unmatched tokens (e.g. `standing` vs `sitting`) contribute their raw attention map, compared
+     against zero (MLN-style padding).
 2. **Quantile mask**
    ```text
-   D_k = mean_{blocks, heads, tokens} |A_tgt - A_src|     (normalized)
+   D_k = mean_content_tokens(|A_tgt - A_src|)     (raw maps, normalized per MLN order)
    M_k = 1[ D_k > Quantile(D_k, CA_DIFF_QUANTILE) ]
    ```
-   `CA_DIFF_QUANTILE=0.65` follows Eq. 8: threshold at the 65th percentile, i.e. keep roughly the
-   **top 35% highest-difference cells** as edit cells. Set e.g. `0.35` if you want the top 65%.
+   `CA_DIFF_QUANTILE=0.80` follows Eq. 8: threshold at the 80th percentile, i.e. keep roughly the
+   **top 20% highest-difference cells** as edit cells.
 3. **Mask-only output (`PIPELINE=ca_diff_mask`, default for this experiment)**
    - Does **not** run image editing. Outputs:
      - `mask_on_source.png`: source image with red edited-mask fill + yellow contour and labels,
-     - `ca_diff_figure.png`: paper-style figure with source image, source+mask overlay, `A_s`,
-       `A_t`, `D_k`, and binary `M_k`,
+     - `ca_diff_figure.png`: paper-style figure with source image, source+mask overlay, changed-word
+       `A_s` / `A_t` maps, `D_k`, and binary `M_k`,
      - `ca_diff_mask.png`, `ca_diff_mask_grid.png`: pixel-grid and token-grid masks,
-     - `ca_diff_maps.npz`: `A_src_s13`, `A_tgt_s13`, `ca_diff_s13`, `ca_diff_norm_s13`,
-       `ca_diff_mask_s13`, `mask_pixel`, `mask_input`,
+     - `ca_diff_maps.npz`: `A_src_s13`, `A_tgt_s13` (changed-word maps), `raw_attn_src_s13`,
+       `raw_attn_tgt_s13`, `ca_diff_s13`, `ca_diff_norm_s13`, `ca_diff_mask_s13`, `mask_pixel`,
+       `mask_input`,
      - `<out_dir>/overview_masks.png` and `overview_masks.html`: all cases as a contact sheet/page.
 4. **Optional masked edit (`PIPELINE=ca_diff`)**
    - `CA_DIFF_EDIT_MASK_SCALE` (default `13`) selects the CA-diff mask bilinearly resized to each
@@ -301,7 +303,7 @@ OUT_DIR=outputs/ca_diff_mln_all42 bash scripts/aredit_repro.sh
 ```
 
 Useful ca_diff overrides: `CA_DIFF_SCALES` (default `13`), `CA_DIFF_LAYER_START` (default `3`),
-`CA_DIFF_LAYER_END` (default `16` = layers 3–15 inclusive), `CA_DIFF_QUANTILE` (default `0.65`),
+`CA_DIFF_LAYER_END` (default `16` = layers 3–15 inclusive), `CA_DIFF_QUANTILE` (default `0.80`),
 `CA_DIFF_TOKEN_MODE` (`all|shared|unmatched`), `CA_DIFF_EDIT_MASK_SCALE` (`13` or `0` per-scale),
 `CA_DIFF_MASK_COMBINE` (`none|given|bound`), `CA_DIFF_DROP_GATE`.
 

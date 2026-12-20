@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Minimal server setup for the mask-only Cross-Attention-Driven Masking experiment
-# (PIPELINE=ca_diff_mask, Infinity-2B, last scale 13, layers 3-15, q=0.65).
+# (PIPELINE=ca_diff_mask, Infinity-2B, last scale 13, layers 3-15, q=0.80).
 #
 # Installs/checks ONLY:
 #   - Python packages needed by the mask-only path (no flash-attn, no eval models)
@@ -21,7 +21,7 @@
 #   DATA_ROOT=data/CPAM/datasets/final_dataset_IMBA
 #   OUT_DIR=outputs/ca_diff_mask_all42
 #   LIMIT=-1 SAMPLE_MIX=   (default all 42 retain_object=true foreground cases)
-#   CA_DIFF_SCALES=13 CA_DIFF_LAYER_START=3 CA_DIFF_LAYER_END=16 CA_DIFF_QUANTILE=0.65
+#   CA_DIFF_SCALES=13 CA_DIFF_LAYER_START=3 CA_DIFF_LAYER_END=16 CA_DIFF_QUANTILE=0.80
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

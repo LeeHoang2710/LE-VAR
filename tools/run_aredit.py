@@ -125,8 +125,8 @@ def build_parser():
                         help='first 0-based Infinity block used for CA difference (default 3)')
     parser.add_argument('--ca_diff_layer_end', type=int, default=16,
                         help='exclusive 0-based Infinity block end (default 16 = blocks 3..15 inclusive)')
-    parser.add_argument('--ca_diff_quantile', type=float, default=0.65,
-                        help='threshold quantile on normalized CA-diff map (default 0.65 -> top ~35%%)')
+    parser.add_argument('--ca_diff_quantile', type=float, default=0.80,
+                        help='threshold quantile on normalized CA-diff map (default 0.80 -> top ~20%%)')
     parser.add_argument('--ca_diff_token_mode', type=str, default='all',
                         choices=['all', 'shared', 'unmatched'],
                         help='prompt tokens included in the CA difference (aligned shared/unmatched/all)')
@@ -339,13 +339,16 @@ def _write_mask_on_source(path, src_np, mask_pix, idx, source_prompt, target_pro
     draw.text((lx + 5, ly + 3), 'red fill + yellow contour = edited mask M_k',
               font=_render_font(12), fill=(255, 255, 255))
     draw.text((20, header_h + size + 9),
-              'Threshold follows paper Eq. 8: M = 1[D > Quantile(D, q)] (q=0.65 -> top ~35% cells).',
+              f'Threshold follows paper Eq. 8: M = 1[D > Quantile(D, q)], q={q:.2f} '
+              f'(cells above the {q * 100:.0f}th percentile).',
               font=_render_font(12), fill=(70, 70, 70))
     canvas.save(path)
 
 
 def _write_ca_diff_figure(path, src_np, mask_pix, attn_src, attn_tgt, diff_norm, mask_grid,
-                          idx, source_prompt, target_prompt, scale_label, layer_label, q, mask_area):
+                          idx, source_prompt, target_prompt, scale_label, layer_label, q, mask_area,
+                          a_src_label='A^s_k  source prompt attention',
+                          a_tgt_label='A^t_k  target prompt attention'):
     """Paper-style figure: source + mask overlay, A_s, A_t, D_k, M_k."""
     W, H = 1380, 820
     canvas = Image.new('RGB', (W, H), 'white')
@@ -374,19 +377,19 @@ def _write_ca_diff_figure(path, src_np, mask_pix, attn_src, attn_tgt, diff_norm,
     canvas.paste(Image.fromarray(_fit_square(_overlay_mask_np(src_np, mask_pix), img_size)),
                  (410, y_img))
     legend_y = y_img + img_size + 18
-    draw.text((20, legend_y), 'A^s_k: source-prompt cross-attention (mean over selected layers/tokens)',
-              font=_render_font(12), fill=(55, 55, 55))
-    draw.text((20, legend_y + 18), 'A^t_k: target-prompt cross-attention; D_k: normalized |A^s - A^t|',
-              font=_render_font(12), fill=(55, 55, 55))
-    draw.text((20, legend_y + 36), 'M_k: binary mask (white = edit region); cells are on the scale token grid',
-              font=_render_font(12), fill=(55, 55, 55))
+    draw.text((20, legend_y), f'A^s_k: raw source-prompt cross-attention for [{a_src_label}] '
+              '(mean over selected layers/heads)', font=_render_font(12), fill=(55, 55, 55))
+    draw.text((20, legend_y + 18), f'A^t_k: raw target-prompt cross-attention for [{a_tgt_label}] '
+              '; D_k: normalized raw |A^s - A^t|', font=_render_font(12), fill=(55, 55, 55))
+    draw.text((20, legend_y + 36), 'M_k: binary mask (white = edit region); stop-word prompt tokens '
+              'excluded; cells on the scale token grid', font=_render_font(12), fill=(55, 55, 55))
 
     tile = 250
     x1, x2 = 820, 1090
     y1, y2 = 150, 450
-    canvas.paste(Image.fromarray(_gray_tile(attn_src, tile, 'A^s_k  source prompt attention')),
+    canvas.paste(Image.fromarray(_gray_tile(attn_src, tile, f'A^s_k  {a_src_label}')),
                  (x1, y1))
-    canvas.paste(Image.fromarray(_gray_tile(attn_tgt, tile, 'A^t_k  target prompt attention')),
+    canvas.paste(Image.fromarray(_gray_tile(attn_tgt, tile, f'A^t_k  {a_tgt_label}')),
                  (x2, y1))
     canvas.paste(Image.fromarray(_gray_tile(diff_norm, tile, 'D_k = |A^s_k - A^t_k| (normalized)')),
                  (x1, y2))
@@ -440,6 +443,8 @@ def _write_mask_overviews(out_dir):
         y += row_h[r] + 8
     canvas.save(osp.join(out_dir, 'overview_masks.png'))
 
+    q0 = float(rows[0].get('ca_diff_quantile', 0.80))
+    layer0 = str(rows[0].get('ca_diff_layer_label', '3-15'))
     lines = ['<!doctype html><html><head><meta charset="utf-8">',
              '<title>Cross-Attention-Driven Masking — 42 IMBA cases</title>',
              '<style>body{font-family:system-ui,Arial,sans-serif;margin:24px;background:#fafafa}'
@@ -449,8 +454,8 @@ def _write_mask_overviews(out_dir):
              '.meta{font-size:12px;color:#444;margin:6px 0}.src{color:#155e85}.tgt{color:#a33b16}'
              'a{font-size:12px}</style></head><body>',
              '<h1>Cross-Attention-Driven Masking — Infinity-2B, 42 IMBA cases</h1>',
-             '<p class="meta">Scale 13 | layers 3–15 | CA difference D_k normalized, threshold q=0.65 '
-             '(top ~35% cells) | source image with red mask overlay + yellow contour.</p>',
+             f'<p class="meta">Scale 13 | layers {layer0} | raw cross-attention difference D_k, '
+             f'threshold q={q0:.2f} | source image with red mask overlay + yellow contour.</p>',
              '<div class="grid">']
     for row in rows:
         def rel(p):
@@ -591,6 +596,8 @@ def main():
                 raise ValueError(f'{args.edit_pipeline} pipeline needs a source prompt for record {idx}')
             src_ids = _token_ids(text_tokenizer, source_prompt) if source_prompt else None
             tgt_ids = _token_ids(text_tokenizer, prompt)
+            src_token_texts = text_tokenizer.convert_ids_to_tokens(src_ids) if src_ids else None
+            tgt_token_texts = text_tokenizer.convert_ids_to_tokens(tgt_ids)
             cue_ids = None
             if args.edit_pipeline == 'adaptive':
                 if args.adaptive_ca_tokens == 'all':
@@ -623,7 +630,8 @@ def main():
                     out = ca_diff_edit(infinity, vae, scale_schedule, vae_scale_schedule, src_bits,
                                        src_text_cond, tgt_text_cond, mask_t, cfg, dcfg,
                                        src_token_ids=src_ids, tgt_token_ids=tgt_ids,
-                                       special_ids=special_ids)
+                                       special_ids=special_ids,
+                                       src_token_texts=src_token_texts, tgt_token_texts=tgt_token_texts)
                 elif args.edit_pipeline == 'ca_diff_mask':
                     src_text_cond = encode_prompt(text_tokenizer, text_encoder, source_prompt)
                     special_ids = sorted(set(int(x) for x in
@@ -637,7 +645,8 @@ def main():
                         src_text_cond, tgt_text_cond, src_token_ids=src_ids, tgt_token_ids=tgt_ids,
                         selected_si=selected_si, layer_start=args.ca_diff_layer_start,
                         layer_end=args.ca_diff_layer_end, quantile=args.ca_diff_quantile,
-                        token_mode=args.ca_diff_token_mode, special_ids=special_ids)
+                        token_mode=args.ca_diff_token_mode, special_ids=special_ids,
+                        src_token_texts=src_token_texts, tgt_token_texts=tgt_token_texts)
                 else:
                     src_text_cond = encode_prompt(text_tokenizer, text_encoder, source_prompt) if source_prompt else None
                     out = aredit_edit(infinity, vae, scale_schedule, vae_scale_schedule, src_bits,
@@ -665,8 +674,48 @@ def main():
                 mask_area = float(mask_pix.mean())
                 scale_label = str(mask_si + 1)
                 layer_label = f'{args.ca_diff_layer_start}-{args.ca_diff_layer_end - 1}'
-                A_s = np.asarray(diff_out['attn_src'][mask_si], dtype=np.float32)
-                A_t = np.asarray(diff_out['attn_tgt'][mask_si], dtype=np.float32)
+                meta_diff = diff_out.get('meta', {})
+                un_src_pos = [int(i) for i in meta_diff.get('unmatched_src_positions', [])]
+                un_tgt_pos = [int(j) for j in meta_diff.get('unmatched_tgt_positions', [])]
+                content_src_pos = [int(i) for i in meta_diff.get('content_src_positions', [])]
+                content_tgt_pos = [int(j) for j in meta_diff.get('content_tgt_positions', [])]
+                raw_src_map = diff_out.get('raw_attn_src', {}).get(mask_si)
+                raw_tgt_map = diff_out.get('raw_attn_tgt', {}).get(mask_si)
+
+                def _pick_positions(preferred, fallback, n_tokens):
+                    pos = [p for p in (preferred if preferred else fallback)
+                           if 0 <= int(p) < int(n_tokens)]
+                    if not pos:
+                        pos = list(range(int(n_tokens)))
+                    return pos
+
+                def _pos_label(toks, pos, max_n=3):
+                    if not toks:
+                        return 'content tokens'
+                    names = []
+                    for p in pos:
+                        if 0 <= int(p) < len(toks):
+                            nm = str(toks[int(p)]).replace('\u2581', ' ').strip()
+                            if nm and nm not in names:
+                                names.append(nm)
+                    if not names:
+                        return 'content tokens'
+                    return ' '.join(names[:max_n]) + (' ...' if len(names) > max_n else '')
+
+                if raw_src_map is not None and raw_tgt_map is not None:
+                    raw_src_map = np.asarray(raw_src_map, dtype=np.float32)
+                    raw_tgt_map = np.asarray(raw_tgt_map, dtype=np.float32)
+                    pos_s = _pick_positions(un_src_pos, content_src_pos, raw_src_map.shape[0])
+                    pos_t = _pick_positions(un_tgt_pos, content_tgt_pos, raw_tgt_map.shape[0])
+                    A_s = raw_src_map[pos_s].mean(0)
+                    A_t = raw_tgt_map[pos_t].mean(0)
+                    a_s_label = _pos_label(src_token_texts, pos_s)
+                    a_t_label = _pos_label(tgt_token_texts, pos_t)
+                else:
+                    pos_s, pos_t = [], []
+                    A_s = np.asarray(diff_out['attn_src'][mask_si], dtype=np.float32)
+                    A_t = np.asarray(diff_out['attn_tgt'][mask_si], dtype=np.float32)
+                    a_s_label, a_t_label = 'source prompt attention', 'target prompt attention'
                 D_raw = np.asarray(diff_out['diffs'][mask_si], dtype=np.float32)
                 D_norm = np.asarray(diff_out['diff_norm'][mask_si], dtype=np.float32)
                 save_png(osp.join(rec_dir, 'source.png'), src_np)
@@ -680,6 +729,10 @@ def main():
                     **{
                         f'A_src_s{scale_label}': A_s,
                         f'A_tgt_s{scale_label}': A_t,
+                        f'raw_attn_src_s{scale_label}': np.asarray(raw_src_map, dtype=np.float32)
+                        if raw_src_map is not None else np.zeros((0,), dtype=np.float32),
+                        f'raw_attn_tgt_s{scale_label}': np.asarray(raw_tgt_map, dtype=np.float32)
+                        if raw_tgt_map is not None else np.zeros((0,), dtype=np.float32),
                         f'ca_diff_s{scale_label}': D_raw,
                         f'ca_diff_norm_s{scale_label}': D_norm,
                         f'ca_diff_mask_s{scale_label}': mask_grid.astype(np.float32),
@@ -694,13 +747,15 @@ def main():
                 _write_ca_diff_figure(
                     fig_path, src_np, mask_pix, A_s, A_t, D_norm, mask_grid,
                     idx, source_prompt, prompt, scale_label, layer_label,
-                    float(args.ca_diff_quantile), mask_area)
+                    float(args.ca_diff_quantile), mask_area,
+                    a_src_label=a_s_label, a_tgt_label=a_t_label)
                 meta = dict(
                     diff_out['meta'],
                     scale=int(mask_si + 1), grid=[int(mask_grid.shape[0]), int(mask_grid.shape[1])],
                     threshold=float(diff_out['scales'][mask_si]['threshold']),
                     mask_area=float(mask_grid.mean()),
                     mask_pixel_area=mask_area,
+                    plotted_a_src_tokens=a_s_label, plotted_a_tgt_tokens=a_t_label,
                 )
                 with open(log_path, 'a') as f:
                     f.write(json.dumps(dict(

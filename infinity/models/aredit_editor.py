@@ -96,7 +96,7 @@ class CADiffConfig:
     scales: Tuple[int, ...] = (13,)           # 1-based scales to capture CA-diff maps/masks
     layer_start: int = 3                      # 0-based inclusive block index
     layer_end: int = 16                       # 0-based exclusive block index -> blocks 3..15 inclusive
-    quantile: float = 0.65                    # threshold = Quantile(diff_norm, quantile); 0.65 -> top ~35%
+    quantile: float = 0.80                    # threshold = Quantile(diff_norm, quantile); 0.80 -> top ~20%
     token_mode: str = 'all'                   # 'all' | 'shared' | 'unmatched' prompt tokens
     edit_mask_scale: int = 13                 # 1-based scale whose mask is resized to all edit scales; 0=per-scale
     mask_combine: str = 'none'                # 'none' | 'given' | 'bound': combine CA-diff with input mask
@@ -422,16 +422,47 @@ def _select_budget_tokens(score_tok: torch.Tensor, gate_tok: torch.Tensor, budge
 # ---------------------------------------------------------------------------------------------------------------------
 # Cross-attention-difference mask (MLN, El-Ghoussani et al. 2026) adapted to Infinity
 # ---------------------------------------------------------------------------------------------------------------------
+_CA_DIFF_STOPWORDS = {
+    'a', 'an', 'the', 'this', 'that', 'these', 'those', 'is', 'are', 'was', 'were',
+    'photo', 'picture', 'image', 'of', 'with', 'in', 'on', 'at', 'to', 'from', 'by',
+    'and', 'or', 'for', 'as', 'it', 'its', 'there', 'here',
+}
+
+
+def _content_token_positions(ids: Sequence[int], token_texts: Optional[Sequence[str]] = None,
+                             special_ids: Optional[Sequence[int]] = None) -> List[int]:
+    """Non-special (and, when token strings are given, non-stopword) prompt token positions."""
+    special = set(int(x) for x in (special_ids or ()))
+    out = []
+    for i, tid in enumerate(ids):
+        if int(tid) in special:
+            continue
+        if token_texts is not None and i < len(token_texts):
+            s = str(token_texts[i]).replace('\u2581', ' ').replace('\u0120', ' ').strip().lower()
+            s = s.strip('.,!?;:"\'()[]{}')
+            if not s or s in _CA_DIFF_STOPWORDS:
+                continue
+        out.append(i)
+    return out
+
+
 def _align_prompt_token_positions(src_ids: Sequence[int], tgt_ids: Sequence[int],
-                                  special_ids: Optional[Sequence[int]] = None):
+                                  special_ids: Optional[Sequence[int]] = None,
+                                  src_keep: Optional[Sequence[int]] = None,
+                                  tgt_keep: Optional[Sequence[int]] = None):
     """Align source/target prompt token positions for cross-attention difference.
 
     Returns (pairs [(tgt_pos, src_pos)], unmatched_tgt [pos], unmatched_src [pos]). Special tokens
-    (EOS/pad/etc.) are ignored; shared tokens are matched with difflib.SequenceMatcher on token ids.
+    (EOS/pad/etc.) and optional stopword positions are ignored; shared tokens are matched with
+    difflib.SequenceMatcher on token ids.
     """
     special = set(int(x) for x in (special_ids or ()))
-    src = [(i, int(t)) for i, t in enumerate(src_ids) if int(t) not in special]
-    tgt = [(i, int(t)) for i, t in enumerate(tgt_ids) if int(t) not in special]
+    src_keep = None if src_keep is None else set(int(i) for i in src_keep)
+    tgt_keep = None if tgt_keep is None else set(int(i) for i in tgt_keep)
+    src = [(i, int(t)) for i, t in enumerate(src_ids)
+           if int(t) not in special and (src_keep is None or i in src_keep)]
+    tgt = [(i, int(t)) for i, t in enumerate(tgt_ids)
+           if int(t) not in special and (tgt_keep is None or i in tgt_keep)]
     if not src or not tgt:
         return [], [j for j, _ in tgt], [i for i, _ in src]
     sm = difflib.SequenceMatcher(a=[t for _, t in src], b=[t for _, t in tgt], autojunk=False)
@@ -505,6 +536,38 @@ def _attention_diff_from_pair(attn_t: torch.Tensor, attn_s: torch.Tensor,
     return total / float(count)
 
 
+def _raw_token_diff_map(raw_tgt: torch.Tensor, raw_src: torch.Tensor,
+                        pairs: Sequence[Tuple[int, int]],
+                        unmatched_tgt: Sequence[int], unmatched_src: Sequence[int],
+                        token_mode: str = 'all') -> torch.Tensor:
+    """MLN-style cross-attention difference from raw per-token attention maps.
+
+    raw_tgt/raw_src: [L, N_t/N_s] attention probabilities averaged over selected blocks and heads.
+    Differences are computed before any per-token normalization:
+      matched tokens: |A_tgt(j) - A_src(i)|; unmatched tokens: their own map (compared to zero).
+    The absolute-difference terms are divided by their global max, averaged over tokens, then
+    normalized again by max (same sequence as MLN's edit_mask).
+    """
+    L = raw_tgt.shape[0]
+    terms = []
+    if token_mode in ('all', 'shared') and len(pairs):
+        t_idx = [j for j, _ in pairs]
+        s_idx = [i for _, i in pairs]
+        terms.append((raw_tgt[:, t_idx] - raw_src[:, s_idx]).abs())
+    if token_mode in ('all', 'unmatched'):
+        if len(unmatched_tgt):
+            terms.append(raw_tgt[:, list(unmatched_tgt)].abs())
+        if len(unmatched_src):
+            terms.append(raw_src[:, list(unmatched_src)].abs())
+    if not terms:
+        return torch.zeros(L, device=raw_tgt.device, dtype=torch.float32)
+    t = torch.cat(terms, dim=1).float()
+    t = t / t.max().clamp_min(1e-8)
+    d = t.mean(dim=1)
+    d = d / d.max().clamp_min(1e-8)
+    return d
+
+
 def ca_diff_mask_from_map(diff_map: torch.Tensor, quantile: float = 0.80):
     """Min-max normalize a spatial CA-difference map and threshold at Quantile(diff, quantile).
 
@@ -532,7 +595,9 @@ def cross_attention_diff_masks(model, vae, scale_schedule, vae_scale_schedule, s
                                selected_si: Optional[Sequence[int]] = None,
                                layer_start: int = 3, layer_end: int = 27,
                                quantile: float = 0.80, token_mode: str = 'all',
-                               special_ids: Optional[Sequence[int]] = None):
+                               special_ids: Optional[Sequence[int]] = None,
+                               src_token_texts: Optional[Sequence[str]] = None,
+                               tgt_token_texts: Optional[Sequence[str]] = None):
     """Record source-vs-target cross-attention differences on Infinity.
 
     Both prompts are run in one two-row batch with the SAME teacher-forced source-bit prefix at every
@@ -565,15 +630,24 @@ def cross_attention_diff_masks(model, vae, scale_schedule, vae_scale_schedule, s
     Nt, Ns = int(kvp_tgt.shape[0]), int(kvp_src.shape[0])
     src_ids = list(range(Ns)) if src_token_ids is None else [int(x) for x in src_token_ids]
     tgt_ids = list(range(Nt)) if tgt_token_ids is None else [int(x) for x in tgt_token_ids]
-    pairs, un_tgt, un_src = _align_prompt_token_positions(src_ids, tgt_ids, special_ids=special_ids)
+    src_keep = _content_token_positions(src_ids, src_token_texts, special_ids=special_ids)
+    tgt_keep = _content_token_positions(tgt_ids, tgt_token_texts, special_ids=special_ids)
+    pairs, un_tgt, un_src = _align_prompt_token_positions(
+        src_ids, tgt_ids, special_ids=special_ids, src_keep=src_keep, tgt_keep=tgt_keep)
     pairs = [(j, i) for j, i in pairs if 0 <= j < Nt and 0 <= i < Ns]
     un_tgt = [j for j in un_tgt if 0 <= j < Nt]
     un_src = [i for i in un_src if 0 <= i < Ns]
     if not (pairs or un_tgt or un_src):
-        if Nt == Ns:
-            pairs = [(i, i) for i in range(Nt)]
-        else:
-            un_tgt, un_src = list(range(Nt)), list(range(Ns))
+        pairs, un_tgt, un_src = _align_prompt_token_positions(
+            src_ids, tgt_ids, special_ids=special_ids)
+        pairs = [(j, i) for j, i in pairs if 0 <= j < Nt and 0 <= i < Ns]
+        un_tgt = [j for j in un_tgt if 0 <= j < Nt]
+        un_src = [i for i in un_src if 0 <= i < Ns]
+        if not (pairs or un_tgt or un_src):
+            if Nt == Ns:
+                pairs = [(i, i) for i in range(Nt)]
+            else:
+                un_tgt, un_src = list(range(Nt)), list(range(Ns))
 
     chunks = _chunks(model)
     blocks_flat = [b for ch in chunks for b in ch]
@@ -583,16 +657,14 @@ def cross_attention_diff_masks(model, vae, scale_schedule, vae_scale_schedule, s
     if l1 <= l0:
         l0, l1 = 0, depth
 
-    src_vis_pos = sorted(set([i for _, i in pairs] + list(un_src)))
-    tgt_vis_pos = sorted(set([j for j, _ in pairs] + list(un_tgt)))
-
     rope_grid = model.rope2d_freqs_grid
     up_mode = vae.quantizer.z_interplote_up
     self_ctx = _SelfCtx(scale_schedule, rope_grid)
     _reset_kv_cache(model, True)
     stage = cond.unsqueeze(1) + model.pos_start.expand(2, 1, -1)             # [2,1,D]
     summed_src = None
-    diffs, diff_norm, masks, attn_src, attn_tgt, scale_meta = {}, {}, {}, {}, {}, {}
+    diffs, diff_norm, masks, scale_meta = {}, {}, {}, {}
+    attn_src, attn_tgt, raw_attn_src, raw_attn_tgt = {}, {}, {}, {}
     try:
         for si, pn in enumerate(scale_schedule):
             pn_h, pn_w = int(pn[1]), int(pn[2])
@@ -600,9 +672,9 @@ def cross_attention_diff_masks(model, vae, scale_schedule, vae_scale_schedule, s
             self_ctx.si = si
             stage = stage.float()
             capture = si in selected_si
-            acc = torch.zeros(pn_h * pn_w, device=device, dtype=torch.float32)
-            acc_src = torch.zeros(pn_h * pn_w, device=device, dtype=torch.float32)
-            acc_tgt = torch.zeros(pn_h * pn_w, device=device, dtype=torch.float32)
+            L_scale = pn_h * pn_w
+            acc_src_tok = torch.zeros(L_scale, Ns, device=device, dtype=torch.float32)
+            acc_tgt_tok = torch.zeros(L_scale, Nt, device=device, dtype=torch.float32)
             layer_cnt = [0]
             layer_idx = 0
             for chunk_idx, chunk in enumerate(chunks):
@@ -614,11 +686,9 @@ def cross_attention_diff_masks(model, vae, scale_schedule, vae_scale_schedule, s
                         if _capture and l0 <= _li < l1:
                             attn_t = ca_probs(b, xn[0:1], kvp_tgt)            # [H, L, Nt]
                             attn_s = ca_probs(b, xn[1:2], kvp_src)            # [H, L, Ns]
-                            d = _attention_diff_from_pair(
-                                attn_t, attn_s, pairs, un_tgt, un_src, token_mode)
-                            acc.add_(d)
-                            acc_src.add_(_mean_attention_map(attn_s, src_vis_pos))
-                            acc_tgt.add_(_mean_attention_map(attn_t, tgt_vis_pos))
+                            # raw attention probabilities averaged over heads and blocks
+                            acc_tgt_tok.add_(attn_t.mean(0))
+                            acc_src_tok.add_(attn_s.mean(0))
                             layer_cnt[0] += 1
                         return b.ca(xn, packed_rows).float()
                     stage = _block_forward(blk, stage, gss, scale_schedule, rope_grid, si,
@@ -626,13 +696,18 @@ def cross_attention_diff_masks(model, vae, scale_schedule, vae_scale_schedule, s
                     layer_idx += 1
             if capture:
                 denom = max(layer_cnt[0], 1)
-                raw = (acc / denom).view(pn_h, pn_w)
+                raw_tgt_tok = acc_tgt_tok / float(denom)                     # [L, Nt]
+                raw_src_tok = acc_src_tok / float(denom)                     # [L, Ns]
+                raw = _raw_token_diff_map(
+                    raw_tgt_tok, raw_src_tok, pairs, un_tgt, un_src, token_mode)
                 mask, xn = ca_diff_mask_from_map(raw, quantile)
-                diffs[si] = _to_np(raw)
-                diff_norm[si] = _to_np(xn)
-                masks[si] = mask.detach().cpu().numpy().astype(bool)
-                attn_src[si] = _to_np((acc_src / denom).view(pn_h, pn_w))
-                attn_tgt[si] = _to_np((acc_tgt / denom).view(pn_h, pn_w))
+                diffs[si] = _to_np(raw.view(pn_h, pn_w))
+                diff_norm[si] = _to_np(xn.view(pn_h, pn_w))
+                masks[si] = mask.detach().cpu().numpy().reshape(pn_h, pn_w).astype(bool)
+                attn_src[si] = _to_np(raw_src_tok.mean(dim=1).view(pn_h, pn_w))
+                attn_tgt[si] = _to_np(raw_tgt_tok.mean(dim=1).view(pn_h, pn_w))
+                raw_attn_src[si] = _to_np(raw_src_tok.transpose(0, 1).reshape(Ns, pn_h, pn_w))
+                raw_attn_tgt[si] = _to_np(raw_tgt_tok.transpose(0, 1).reshape(Nt, pn_h, pn_w))
                 scale_meta[si] = dict(
                     scale=int(si + 1), grid=[pn_h, pn_w], n_blocks=int(layer_cnt[0]),
                     threshold=float(xn.flatten().quantile(float(min(max(quantile, 0.0), 1.0))).item()),
@@ -652,12 +727,17 @@ def cross_attention_diff_masks(model, vae, scale_schedule, vae_scale_schedule, s
 
     return dict(
         diffs=diffs, diff_norm=diff_norm, masks=masks, attn_src=attn_src, attn_tgt=attn_tgt,
-        scales=scale_meta,
+        raw_attn_src=raw_attn_src, raw_attn_tgt=raw_attn_tgt, scales=scale_meta,
         meta=dict(
             method='cross_attention_difference', selected_scales=[int(s + 1) for s in selected_si],
             layer_start=l0, layer_end=l1, depth=depth, quantile=float(quantile),
             token_mode=token_mode, pairs=len(pairs), unmatched_tgt=len(un_tgt), unmatched_src=len(un_src),
             src_tokens=Nt, tgt_tokens=Ns,
+            pairs_positions=[[int(j), int(i)] for j, i in pairs],
+            unmatched_tgt_positions=[int(j) for j in un_tgt],
+            unmatched_src_positions=[int(i) for i in un_src],
+            content_src_positions=[int(i) for i in src_keep],
+            content_tgt_positions=[int(j) for j in tgt_keep],
         ),
     )
 
@@ -883,7 +963,9 @@ def ca_diff_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                  dcfg: CADiffConfig,
                  src_token_ids: Optional[Sequence[int]] = None,
                  tgt_token_ids: Optional[Sequence[int]] = None,
-                 special_ids: Optional[Sequence[int]] = None):
+                 special_ids: Optional[Sequence[int]] = None,
+                 src_token_texts: Optional[Sequence[str]] = None,
+                 tgt_token_texts: Optional[Sequence[str]] = None):
     """Cross-attention-difference mask experiment with AREdit-style bit reassembly.
 
     1. Discover CA-diff masks by running target + source prompts on the same teacher-forced source
@@ -922,7 +1004,8 @@ def ca_diff_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
         model, vae, scale_schedule, vae_scale_schedule, src_bits, src_text_cond, tgt_text_cond,
         src_token_ids=src_token_ids, tgt_token_ids=tgt_token_ids, selected_si=selected_si,
         layer_start=dcfg.layer_start, layer_end=dcfg.layer_end, quantile=dcfg.quantile,
-        token_mode=dcfg.token_mode, special_ids=special_ids)
+        token_mode=dcfg.token_mode, special_ids=special_ids,
+        src_token_texts=src_token_texts, tgt_token_texts=tgt_token_texts)
 
     # source cache under the source prompt (teacher-forced source bits)
     cache = build_source_cache(model, vae, scale_schedule, vae_scale_schedule, src_bits,
