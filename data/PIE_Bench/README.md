@@ -1,0 +1,72 @@
+# PIE-Bench dataset (original, 700 cases)
+
+This folder contains the original **PIE-Bench** benchmark used by EditInfinity and
+other image-editing papers, copied from the official PIE-Bench archive
+(`PIE_bench_dataset.zip`) mirrored by CAICT AI Hub for `cure-lab/PIE-Bench`.
+
+## Contents
+
+```text
+data/PIE_Bench/
+  mapping_file.json                  # original annotations (source/target prompts, RLE masks)
+  mapping_file_ti2i_benchmark.json   # TI2I benchmark annotations (55 cases)
+  annotation_images/                 # 700 PIE-Bench images (+ ti2i_benchmark images)
+    <editing_type_folder>/...
+  masks/                             # decoded binary masks, 512x512 PNG, one per PIE-Bench case
+    <case_id>.png
+  index.csv                          # flat table of all 700 PIE-Bench cases
+```
+
+## PIE-Bench layout
+
+| Type id | Category | Cases |
+|---:|---|---:|
+| 0 | Random | 140 |
+| 1 | Change object | 80 |
+| 2 | Add object | 80 |
+| 3 | Delete object | 80 |
+| 4 | Change content | 40 |
+| 5 | Change pose | 40 |
+| 6 | Change color | 40 |
+| 7 | Change material | 40 |
+| 8 | Change background | 80 |
+| 9 | Change style | 80 |
+| | **Total** | **700** |
+
+All images are 512×512 RGB JPEG.
+
+## Mask semantics
+
+- `mapping_file.json['<id>']['mask']`: original human-annotated **RLE** list of
+  `(start_index, run_length)` pairs over the 512×512 image, flattened in row-major
+  order.
+- Masks were manually annotated by 2 annotators + 1 auditor as the anticipated
+  editing region.
+- `1` = region to edit, `0` = region to preserve.
+- `556` cases have a local edit mask; `144` cases have a full-image mask.
+  Background-preservation metrics are normally averaged over the 556 local-mask
+  cases; text-alignment metrics can use all 700.
+- The PNGs in `masks/` are decoded directly from the RLE annotations (`1` = white =
+  edit region). No border forcing is applied; apply any border/dilation you need in
+  your loader.
+
+Each entry of `mapping_file.json` has fields:
+
+```text
+image_path, original_prompt, editing_prompt, editing_instruction,
+editing_type_id, blended_word, mask
+```
+
+`editing_prompt` marks changed words with square brackets, e.g.
+`a cartoon dog [with tail down] [jumping] on the ground`. `index.csv` repeats the
+fields in a flat table with a `mask_png` path for convenience.
+
+## Source / attribution
+
+- Original benchmark: PIE-Bench, introduced in *PnP Inversion: Boosting
+  Diffusion-based Editing with 3 Lines of Code* (Ju et al., ICLR 2024),
+  https://github.com/cure-lab/PnPInversion .
+- Archive used here: `PIE_bench_dataset.zip` from the CAICT AI Hub mirror of the
+  original PIE-Bench dataset (mirror metadata lists Apache License 2.0).
+- Check the original PIE-Bench project/README for any usage terms before
+  redistribution or publication.
