@@ -125,8 +125,8 @@ def build_parser():
                         help='first 0-based Infinity block used for CA difference (default 3)')
     parser.add_argument('--ca_diff_layer_end', type=int, default=16,
                         help='exclusive 0-based Infinity block end (default 16 = blocks 3..15 inclusive)')
-    parser.add_argument('--ca_diff_quantile', type=float, default=0.80,
-                        help='threshold quantile on normalized CA-diff map (default 0.80 -> top ~20%%)')
+    parser.add_argument('--ca_diff_quantile', type=float, default=0.90,
+                        help='threshold quantile on normalized CA-diff map (default 0.90 -> top ~10%%)')
     parser.add_argument('--ca_diff_smooth', type=float, default=1.5,
                         help='Gaussian blur sigma (token cells) applied to D before thresholding; 0=off')
     parser.add_argument('--ca_diff_token_mode', type=str, default='all',
@@ -449,7 +449,7 @@ def _write_mask_overviews(out_dir):
         y += row_h[r] + 8
     canvas.save(osp.join(out_dir, 'overview_masks.png'))
 
-    q0 = float(rows[0].get('ca_diff_quantile', 0.80))
+    q0 = float(rows[0].get('ca_diff_quantile', 0.90))
     layer0 = str(rows[0].get('ca_diff_layer_label', '3-15'))
     lines = ['<!doctype html><html><head><meta charset="utf-8">',
              '<title>Cross-Attention-Driven Masking — 42 IMBA cases</title>',

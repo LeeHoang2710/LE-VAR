@@ -91,12 +91,12 @@ class CADiffConfig:
     A single two-row teacher-forced source-prefix pass runs the target prompt and the source prompt
     through the same Infinity blocks on the same source bits. Cross-attention maps are compared per
     selected scale / block range / prompt-token pair, averaged, min-max normalized and thresholded
-    at ``quantile`` (0.80 keeps roughly the top 20% highest-difference cells).
+    at ``quantile`` (0.90 keeps roughly the top 10% highest-difference cells).
     """
     scales: Tuple[int, ...] = (13,)           # 1-based scales to capture CA-diff maps/masks
     layer_start: int = 3                      # 0-based inclusive block index
     layer_end: int = 16                       # 0-based exclusive block index -> blocks 3..15 inclusive
-    quantile: float = 0.80                    # threshold = Quantile(diff_norm, quantile); 0.80 -> top ~20%
+    quantile: float = 0.90                    # threshold = Quantile(diff_norm, quantile); 0.90 -> top ~10%
     smooth_sigma: float = 1.5                 # Gaussian blur (token cells) on D before thresholding; 0=off
     token_mode: str = 'all'                   # 'all' | 'shared' | 'unmatched' prompt tokens
     edit_mask_scale: int = 13                 # 1-based scale whose mask is resized to all edit scales; 0=per-scale
@@ -584,10 +584,10 @@ def _smooth_map_2d(x: torch.Tensor, sigma: float) -> torch.Tensor:
     return v[0, 0]
 
 
-def ca_diff_mask_from_map(diff_map: torch.Tensor, quantile: float = 0.80):
+def ca_diff_mask_from_map(diff_map: torch.Tensor, quantile: float = 0.90):
     """Min-max normalize a spatial CA-difference map and threshold at Quantile(diff, quantile).
 
-    Like MLN Eq. 8 / released code: quantile=0.80 keeps the upper ~20% highest-difference cells.
+    Like MLN Eq. 8 / released code: quantile=0.90 keeps the upper ~10% highest-difference cells.
     Returns (bool mask, normalized map), both on the input's device.
     """
     x = torch.as_tensor(diff_map).float()
@@ -610,7 +610,7 @@ def cross_attention_diff_masks(model, vae, scale_schedule, vae_scale_schedule, s
                                tgt_token_ids: Optional[Sequence[int]] = None,
                                selected_si: Optional[Sequence[int]] = None,
                                layer_start: int = 3, layer_end: int = 27,
-                               quantile: float = 0.80, token_mode: str = 'all',
+                               quantile: float = 0.90, token_mode: str = 'all',
                                special_ids: Optional[Sequence[int]] = None,
                                src_token_texts: Optional[Sequence[str]] = None,
                                tgt_token_texts: Optional[Sequence[str]] = None,

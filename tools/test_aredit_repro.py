@@ -92,7 +92,7 @@ def main():
 
     # cross-attention-difference helpers (MLN-style mask experiment)
     cd_def = CADiffConfig()
-    assert cd_def.scales == (13,) and cd_def.quantile == 0.80
+    assert cd_def.scales == (13,) and cd_def.quantile == 0.90
     assert cd_def.layer_start == 3 and cd_def.layer_end == 16
     pairs, un_tgt, un_src = _align_prompt_token_positions(
         [5, 6, 7, 8, 1], [5, 6, 9, 8, 1], special_ids=[1])
@@ -106,8 +106,8 @@ def main():
     assert d_all.shape == (4,) and d_shared.shape == (4,)
     assert (d_all >= 0).all() and (d_shared >= 0).all()
     dm = torch.linspace(0, 1, 100).view(10, 10)
-    msk, dmn = ca_diff_mask_from_map(dm, 0.80)
-    assert msk.sum().item() == 20 and dmn.min() >= 0 and dmn.max() <= 1
+    msk, dmn = ca_diff_mask_from_map(dm, 0.90)
+    assert msk.sum().item() == 10 and dmn.min() >= 0 and dmn.max() <= 1
     const_msk, const_map = ca_diff_mask_from_map(torch.ones(4, 4), 0.8)
     assert not const_msk.any() and float(const_map.max()) == 0.0
     # stop-word filtering and raw-attention diff terms

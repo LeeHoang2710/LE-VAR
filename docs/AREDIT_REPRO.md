@@ -255,8 +255,8 @@ the updated labeled source prompts in `docs/source_target_prompts_imba42.csv` (a
    D_k = mean_content_tokens(|A_tgt - A_src|)     (per-token normalized maps, smoothed)
    M_k = 1[ D_k > Quantile(D_k, CA_DIFF_QUANTILE) ]
    ```
-   `CA_DIFF_QUANTILE=0.80` follows Eq. 8: threshold at the 80th percentile, i.e. keep roughly the
-   **top 20% highest-difference cells** as edit cells.
+   `CA_DIFF_QUANTILE=0.90` follows Eq. 8: threshold at the 90th percentile, i.e. keep roughly the
+   **top 10% highest-difference cells** as edit cells.
 3. **Mask-only output (`PIPELINE=ca_diff_mask`, default for this experiment)**
    - Does **not** run image editing. Outputs:
      - `mask_on_source.png`: source image with red edited-mask fill + yellow contour and labels,
@@ -309,7 +309,7 @@ OUT_DIR=outputs/ca_diff_mln_all42 bash scripts/aredit_repro.sh
 ```
 
 Useful ca_diff overrides: `CA_DIFF_SCALES` (default `13`), `CA_DIFF_LAYER_START` (default `3`),
-`CA_DIFF_LAYER_END` (default `16` = layers 3–15 inclusive), `CA_DIFF_QUANTILE` (default `0.80`),
+`CA_DIFF_LAYER_END` (default `16` = layers 3–15 inclusive), `CA_DIFF_QUANTILE` (default `0.90`),
 `CA_DIFF_SMOOTH` (default `1.5`; `0` disables), `CA_DIFF_TOKEN_MODE` (`all|shared|unmatched`),
 `CA_DIFF_EDIT_MASK_SCALE` (`13` or `0` per-scale),
 `CA_DIFF_MASK_COMBINE` (`none|given|bound`), `CA_DIFF_DROP_GATE`.
