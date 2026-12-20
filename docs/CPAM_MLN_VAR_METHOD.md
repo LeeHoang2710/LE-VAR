@@ -74,21 +74,37 @@ For each editable scale `k` (1-based, Infinity 13 scales):
 | 5-7 (8x8..16x16) | Shape / content | Optional bounded mask growth | Drop map gates which bits are editable; mask freezes around scale 8 |
 | 8-13 (20x20..64x64) | Detail / identity | Soft retain; exact source outside mask | Source anchor on low-drop bits inside mask; protect appearance without blocking edit |
 
-## Per-type settings for PIE-Bench
+## Unified settings (avoid per-category if/else)
 
-- **Change pose / content / color / material**: C2F core; soft retain on (or
-  strength sweep); MLN drop gate inside given mask; bounded refine optional.
-- **Change object**: retain off or weak (same-region class change; retaining old
-  object's K/V can fight the new class).
-- **Add object / delete object**: retain off; CPAM blend works as inpainting inside
-  mask; refine uses D cue only (no object-token CA cue for deletion).
-- **Change background**: use PIE mask directly (background region = edit region);
-  do not invert; retain off; refine off or D-only.
-- **Style / full-image masks (144 cases)**: `M=1` everywhere means CPAM's blend
-  discards source at all scales; not a CPAM/MLN local-edit case. Keep out of the
-  first local-mask baseline/evaluation (PIE background metrics use the 556 local
-  cases); handle separately later with full-inversion style preservation.
-- **Random**: branch by mask coverage and changed words.
+Dataset-label branches (`editing_type_id`, `retain_object`, object vs background)
+are brittle and do not generalize to open-world inputs. The same mechanism can be
+used for all cases; the given mask and prompt decide behaviour automatically:
+
+- **Mask**: always `M` = given edit region (do not invert). A local object mask,
+  background mask, add/delete mask, or full-image mask all work under one blend:
+  outside `M` copies source, inside `M` accepts target (blended with MLN anchor).
+- **No retain boolean**: replace CPAM's on/off retain with soft MLN source anchor
+  `g` from source-vs-target drop (or target confidence). Where the target prompt
+  agrees with the source bit (`d` low), source is preserved; where it strongly
+  changes the bit (`d` high), the bit is free. This automatically turns retain off
+  for delete/add/change-object (high drop on old object bits) and keeps it on for
+  unchanged pose/identity details, without reading the edit type.
+- **One retain schedule** (if retain is kept): always soft, late, fine scales, with
+  source-key attention weight modulated by the same survival probability `1-g`.
+- **One refinement rule**: skip refinement when the given mask is already a
+  human-annotated edit region (PIE-Bench); if used, grow only inside a fixed
+  dilation bound where target-vs-source prompt difference (D, optionally MLN drop)
+  is high. No object-token cue or special removal case.
+- **Full-image masks** (`M=1`): naturally become whole-image editing; source
+  preservation then relies only on MLN source anchor, not background blend. Keep
+  them in a separate report group but no special code branch.
+- **Source prompt** is optional: use `P_src` drop when available; otherwise use
+  target confidence `1 - p_tgt(r_src)` with the same formula.
+
+Practical consequence: the first clean baseline is **one pipeline** — target
+prompt CFG + given-mask background blend + MLN soft source anchor (no edit-type
+branches), optional global retain strength. Evaluate per category only for
+reporting, not as different method branches.
 
 ## Path example (case 514000000002)
 
