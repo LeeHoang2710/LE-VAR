@@ -70,3 +70,19 @@ fields in a flat table with a `mask_png` path for convenience.
   original PIE-Bench dataset (mirror metadata lists Apache License 2.0).
 - Check the original PIE-Bench project/README for any usage terms before
   redistribution or publication.
+
+
+## Retain-object labels (`retain_object.json`, `retain_object.csv`)
+
+Each of the 700 cases is labeled with a boolean `retain_object` flag using the
+CPAM/IMBA convention:
+
+- `true`: the target keeps the source object/subject identity; the edit may change
+  pose/action, expression, state, color, material, shape, size, or a local content
+  attribute of the same object.
+- `false`: the edit replaces an object with a different identity, adds a new
+  object, deletes an object, or performs a background / scene / lighting / weather /
+  global style transformation.
+
+`index.csv` also contains the `retain_object` and `retain_reason` columns.
+Re-generate with `python3 tools/label_pie_retain_object.py`.
