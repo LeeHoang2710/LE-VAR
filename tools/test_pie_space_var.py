@@ -165,6 +165,22 @@ def test_space_var_mock():
                           src_cond, tgt_cond, mask, cfg2, retain_object=False)
     assert out2['edited'].shape == (16, 16, 3)
 
+    # multi-refinement scales (4 scales total) catches E/U-only row shrink across refine steps
+    scale4 = [(1, 1, 1), (1, 2, 2), (1, 4, 4), (1, 8, 8)]
+    total4 = sum(h * w for _, h, w in scale4)
+    rope4 = {str(tuple(scale4)): torch.stack([torch.ones(1, 1, 1, total4, 4), torch.zeros(1, 1, 1, total4, 4)], 0)}
+    model.rope2d_freqs_grid = {**rope, **rope4}
+    src_bits4 = [(torch.rand(1, 1, h, w, NBITS) > 0.5).float() for _, h, w in scale4]
+    cfg4 = SpaceVarConfig(
+        anchor_end=1, edit_end=2, eta_schedule=(1.0,), source_rho=0.99,
+        use_soft_edit=True, use_cgma=True, cgma_lambda=0.5,
+        use_retain_flag=True, use_residual_gate=True, probe_editability=True,
+        cfg=4.0, tau=0.5, top_k=0, top_p=0.97, seed=0)
+    out4 = space_var_edit(model, vae, scale4, scale4, src_bits4,
+                          src_cond, tgt_cond, mask, cfg4, retain_object=True)
+    assert out4['edited'].shape == (16, 16, 3)
+    assert [s['phase'] for s in out4['scales']] == ['anchor', 'edit', 'refine', 'refine']
+
     # component switches off
     cfg3 = SpaceVarConfig(
         anchor_end=1, edit_end=2, eta_schedule=(1.0,), use_cgma=False,

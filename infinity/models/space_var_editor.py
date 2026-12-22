@@ -496,6 +496,9 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                     cond_rows = cond_rows[:2]
                     packed_rows = pack_kv([kvp_tgt, kvp_null])
                     stage = torch.cat([tok_edit, tok_edit], dim=0)
+                elif gss.shape[0] == 2:
+                    # already in refinement mode: keep only E and U rows at every later scale
+                    stage = torch.cat([tok_edit, tok_edit], dim=0)
                 else:
                     tok_src = bits_to_tokens(model, summed_src, vae_scale_schedule[si + 1], up_mode)
                     # rows E,U,C share the gated edit prefix; row S is teacher-forced source
