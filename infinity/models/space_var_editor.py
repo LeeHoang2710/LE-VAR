@@ -1,12 +1,13 @@
 """SPACE-VAR: Scale-Phase Anchor-Context Editing for Infinity (VAR).
 
 Training-free editor with a fixed three-phase scale schedule (1-based scales):
-  Phase 1 (scales 1..anchor_end): anchor prefix copied exactly from source.
-  Phase 2 (anchor_end+1..edit_end): contrast-gated mutual attention (CGMA,
-      adapted from CPAM/MasaCtrl) + soft differential edit (SDE) using the
-      source-vs-target prompt probability contrast on the shared prefix.
-  Phase 3 (edit_end+1..K): target-prompt CFG refinement with a position-wise
-      residual gate retaining the source residual outside the edit mask.
+  Phase 1 (scales 1..anchor_end): optional anchor prefix copied exactly from
+      source; default anchor_end=0 (no source copy, edit starts at scale 1).
+  Phase 2 (anchor_end+1..edit_end, default 1..7): contrast-gated mutual
+      attention (CGMA, adapted from CPAM/MasaCtrl) + soft differential edit
+      (SDE) using source-vs-target prompt probability contrast on the shared prefix.
+  Phase 3 (edit_end+1..K, default 8..13): target-prompt CFG refinement with a
+      position-wise residual gate retaining the source residual outside the mask.
 
 All scales are written through a mask-gated residual field so background
 outside the mask is preserved exactly (up to VAE decode boundary effects).
@@ -28,9 +29,9 @@ from infinity.models.mln_mask import (
 
 @dataclass
 class SpaceVarConfig:
-    anchor_end: int = 3                 # 1-based inclusive last source-anchored scale
+    anchor_end: int = 0                 # 1-based inclusive last source-anchored scale (0 = edit from scale 1)
     edit_end: int = 7                   # 1-based inclusive last differential-edit scale
-    eta_schedule: Tuple[float, ...] = (1.0, 1.0, 1.0, 1.0)
+    eta_schedule: Tuple[float, ...] = (1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0)
     source_rho: float = 0.99            # source-bit anchor probability
     conf_margin: float = 0.05           # uncertain bits near 0.5 revert to source anchor
     use_soft_edit: bool = True          # continuous expected-bit edit state

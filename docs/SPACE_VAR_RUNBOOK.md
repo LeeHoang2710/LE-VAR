@@ -3,7 +3,7 @@
 Branch: `cpam`  
 Dataset: original PIE-Bench, 700 cases in `data/PIE_Bench/`  
 Backbone: Infinity-2B (default) or Infinity-8B  
-Method: **SPACE-VAR** — scales 1–3 source anchor, scales 4–7 contrast-gated mutual attention + soft differential edit, scales 8–13 target refinement with mask-gated residual writing.
+Method: **SPACE-VAR** — scales 1–7 contrast-gated mutual attention + soft differential edit (no source copy; editing starts at scale 1), scales 8–13 target refinement with mask-gated residual writing. Set `ANCHOR_END=3` for the old source-anchor-prefix variant.
 
 ## 1. Pull code
 
@@ -192,9 +192,9 @@ CASES=20 PROBE_EDITABILITY=0 OUT_DIR=outputs/ablate_noprobe bash scripts/pie_spa
 | `CASES` | `all` | number of cases or `all` |
 | `RET` | `all` | `all`, `true`, `false` (`retain_object` filter) |
 | `OUT_DIR` | `outputs/pie_space_var` | output directory |
-| `ANCHOR_END` | `3` | 1-based last source-anchored scale |
+| `ANCHOR_END` | `0` | 1-based last source-anchored scale; `0` = edit from scale 1, no source copy |
 | `EDIT_END` | `7` | 1-based last differential-edit scale |
-| `ETA_SCHEDULE` | `1.0,1.0,1.0,1.0` | edit strength for scales 4–7; all `1.0` |
+| `ETA_SCHEDULE` | `1.0,1.0,1.0,1.0,1.0,1.0,1.0` | edit strength over scales 1–7; all `1.0` |
 | `SOURCE_RHO` | `0.99` | source-bit anchor probability |
 | `CONF_MARGIN` | `0.05` | if `|Q_edit - 0.5| < margin`, revert bit to source anchor |
 | `USE_SOFT_EDIT` | `1` | continuous expected-bit edit state |
@@ -211,6 +211,9 @@ CASES=20 PROBE_EDITABILITY=0 OUT_DIR=outputs/ablate_noprobe bash scripts/pie_spa
 | `SEED` | `0` | random seed |
 | `TOP_K` | `900` | sampling top-k |
 | `TOP_P` | `0.97` | sampling top-p |
+| `SHEET_COLS` | `2` | columns in `compare_sheet.png` (`0` disables) |
+| `SHEET_CELL_WIDTH` | `900` | width of one compare cell in pixels |
+| `SHEET_MAX_CASES` | `40` | max cases per contact-sheet image; larger runs split |
 
 ## 8. Outputs
 
@@ -222,6 +225,8 @@ For each case:
     edited.png      # edited image
     compare.png     # source | source + given mask | edited
     meta.json       # retain_object flag, prompts, config, per-scale phase info
+
+<OUT_DIR>/compare_sheet.png   # grid of all selected compare.png images
 ```
 
 Example:
@@ -230,11 +235,17 @@ Example:
 outputs/space_var_5/000000000000/edited.png
 outputs/space_var_5/000000000000/compare.png
 outputs/space_var_5/000000000000/meta.json
+outputs/space_var_5/compare_sheet.png
 ```
+
+The contact sheet is generated automatically after every run; for example
+`CASES=20 RET=true OUT_DIR=outputs/space_var_ret20 bash scripts/pie_space_var.sh`
+writes `outputs/space_var_ret20/compare_sheet.png`. Control layout with
+`SHEET_COLS`, `SHEET_CELL_WIDTH`, and `SHEET_MAX_CASES`.
 
 ## 9. Method summary
 
-For scale `k = 4..7` on the shared edited prefix:
+For scale `k = 1..7` (default; `ANCHOR_END=0`) on the shared edited prefix:
 
 ```text
 D_k = Q_k^t - Q_k^s
@@ -251,6 +262,7 @@ Residual gate on edit/refine scales:
 c_out_k = c_src_k + G * (up(c_edit_k) - up(c_src_k))
 ```
 
-where `G` is the given mask resampled to the final VAE latent grid. Scales 1–3
-copy the exact source residual; scales 8–13 use target-prompt CFG sampling with
-the same residual gate.
+where `G` is the given mask resampled to the final VAE latent grid. Default
+`ANCHOR_END=0` copies no source residual: editing starts at scale 1; scales 8–13
+use target-prompt CFG sampling with the same residual gate. Set `ANCHOR_END=3`
+to restore the old scales 1–3 source-anchor prefix.

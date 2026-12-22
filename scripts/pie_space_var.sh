@@ -2,10 +2,11 @@
 # SPACE-VAR editing on PIE-Bench with Infinity-2B/8B.
 #
 # Fixed scale schedule (1-based):
-#   scales 1..ANCHOR_END (default 3): copy source residual (anchor prefix)
-#   scales ANCHOR_END+1..EDIT_END (default 4..7): CGMA + soft differential edit
+#   ANCHOR_END (default 0): no source copy -> edit starts at scale 1
+#   scales ANCHOR_END+1..EDIT_END (default 1..7): CGMA + soft differential edit
 #   scales EDIT_END+1..13 (default 8..13): target-prompt CFG refinement
 # All scales pass through the given-mask residual gate outside the edit region.
+# After each run a compare_sheet.png contact sheet of the selected cases is written.
 #
 # Examples:
 #   CASES=5   ITER=1 bash scripts/pie_space_var.sh
@@ -110,9 +111,9 @@ esac
   --ids "${IDS:-}" \
   --overwrite "${OVERWRITE:-0}" \
   --retain_filter "${RET_VAL}" \
-  --anchor_end "${ANCHOR_END:-3}" \
+  --anchor_end "${ANCHOR_END:-0}" \
   --edit_end "${EDIT_END:-7}" \
-  --eta_schedule "${ETA_SCHEDULE:-1.0,1.0,1.0,1.0}" \
+  --eta_schedule "${ETA_SCHEDULE:-1.0,1.0,1.0,1.0,1.0,1.0,1.0}" \
   --source_rho "${SOURCE_RHO:-0.99}" \
   --conf_margin "${CONF_MARGIN:-0.05}" \
   --use_soft_edit "${USE_SOFT_EDIT:-1}" \
@@ -127,4 +128,7 @@ esac
   --gate_blur "${GATE_BLUR:-0}" \
   --probe_editability "${PROBE_EDITABILITY:-1}" \
   --top_k "${TOP_K:-900}" \
-  --top_p "${TOP_P:-0.97}"
+  --top_p "${TOP_P:-0.97}" \
+  --sheet_cols "${SHEET_COLS:-2}" \
+  --sheet_cell_width "${SHEET_CELL_WIDTH:-900}" \
+  --sheet_max_cases "${SHEET_MAX_CASES:-40}"

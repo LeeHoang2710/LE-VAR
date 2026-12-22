@@ -7,9 +7,10 @@ edit mask. Fixed 1-based scale schedule:
 
 | Phase | Scales | Mechanism |
 |---|---:|---|
-| Anchor | `1..3` | exact source residual copied (layout/identity anchor; also aligns source/edit branches) |
-| Contextual Edit | `4..7` | CPAM/MasaCtrl-style contrast-gated mutual attention (CGMA) + soft differential edit (SDE) from source-vs-target prompt probability contrast |
+| Contextual Edit | `1..7` | CPAM/MasaCtrl-style contrast-gated mutual attention (CGMA) + soft differential edit (SDE) from source-vs-target prompt probability contrast. Default `ANCHOR_END=0`: no source copy; editing starts at scale 1 |
 | Refine | `8..13` | target-prompt CFG sampling + position-wise residual gate |
+
+Set `ANCHOR_END=3` if you want the earlier source-anchor-prefix variant (scales 1–3 copied from source, edit 4–7).
 
 All edit/refine scales are written through a mask-gated residual field, so the
 source residual outside the edit mask is preserved exactly (up to VAE decode
@@ -90,9 +91,9 @@ CASES=20 USE_SOFT_EDIT=0 OUT_DIR=outputs/ablate_hard bash scripts/pie_space_var.
 | `CASES` | `all` | number of cases or `all` (or `LIMIT`) |
 | `RET` | `all` | `all`, `true`, `false` retain-object filter |
 | `OUT_DIR` | `outputs/pie_space_var` | output directory |
-| `ANCHOR_END` | `3` | last source-anchored scale (1-based) |
+| `ANCHOR_END` | `0` | last source-anchored scale (1-based); `0` = edit from scale 1, no source copy |
 | `EDIT_END` | `7` | last differential-edit scale (1-based) |
-| `ETA_SCHEDULE` | `1.0,1.0,1.0,1.0` | per-scale edit strength on edit scales (all scales 4–7 = 1.0) |
+| `ETA_SCHEDULE` | `1.0,1.0,1.0,1.0,1.0,1.0,1.0` | per-scale edit strength over edit scales (all 1.0) |
 | `SOURCE_RHO` | `0.99` | source-bit anchor probability |
 | `CONF_MARGIN` | `0.05` | if `|Q_edit - 0.5| < margin`, bit reverts to source anchor |
 | `USE_SOFT_EDIT` | `1` | continuous expected-bit edit state |
@@ -105,6 +106,9 @@ CASES=20 USE_SOFT_EDIT=0 OUT_DIR=outputs/ablate_hard bash scripts/pie_space_var.
 | `GATE_DILATE/BLUR` | `0/0` | mask dilation / blur at mask resolution |
 | `PROBE_EDITABILITY` | `1` | teacher-forced source-prefix contrast probe |
 | `CFG`, `TAU`, `SEED`, `TOP_K`, `TOP_P` | `4/0.5/0/900/0.97` (2B) | sampling settings |
+| `SHEET_COLS` | `2` | columns in `compare_sheet.png` (`0` disables) |
+| `SHEET_CELL_WIDTH` | `900` | width of one compare cell in pixels |
+| `SHEET_MAX_CASES` | `40` | max cases per contact-sheet image; larger runs split into `compare_sheet_001.png`, ... |
 
 ## Outputs
 
@@ -114,9 +118,15 @@ Per case `<out_dir>/<case_id>/`:
 - `compare.png` — source | source + given mask | edited
 - `meta.json` — retain flag, prompts, config, per-scale phase info
 
+Plus one contact sheet in `OUT_DIR`:
+
+- `compare_sheet.png` — grid of all `compare.png` images from the run (labels:
+  case id, retain flag, type, instruction). If more than `SHEET_MAX_CASES` cases
+  are selected, split into `compare_sheet_001.png`, `compare_sheet_002.png`, ...
+
 ## Method details
 
-For scale `k` in the edit phase (4..7), with shared edited prefix `Z_<k^e`:
+For scale `k` in the edit phase (1..7 by default; 4..7 when `ANCHOR_END=3`), with shared edited prefix `Z_<k^e`:
 
 1. Run target and source prompts on the same edited prefix to get per-bit
    probabilities `Q_k^t`, `Q_k^s`; contrast `D_k = Q_k^t - Q_k^s`.
@@ -135,3 +145,6 @@ For scale `k` in the edit phase (4..7), with shared edited prefix `Z_<k^e`:
 
 For scales 8..13, standard target-prompt CFG sampling is used with the same
 residual gate. Final latent is the sum of gated residuals and is VAE-decoded.
+With `ANCHOR_END=0` no source residual is copied; source information enters only
+through the source-bit anchor `A_k`, CGMA source attention, and the outside-mask
+residual gate.

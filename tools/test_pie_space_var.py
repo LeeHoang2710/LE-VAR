@@ -125,7 +125,8 @@ def test_space_var_mock():
             return torch.zeros(1, 3, 16, 16)
 
     # default schedule and confidence margin helper
-    assert SpaceVarConfig().eta_schedule == (1.0, 1.0, 1.0, 1.0)
+    assert SpaceVarConfig().anchor_end == 0
+    assert SpaceVarConfig().eta_schedule == (1.0,) * 7
     q = torch.tensor([0.61, 0.51, 0.49, 0.39])
     a = torch.tensor([0.01, 0.01, 0.99, 0.99])
     q2 = apply_confidence_margin(q, a, 0.05)
@@ -180,6 +181,17 @@ def test_space_var_mock():
                           src_cond, tgt_cond, mask, cfg4, retain_object=True)
     assert out4['edited'].shape == (16, 16, 3)
     assert [s['phase'] for s in out4['scales']] == ['anchor', 'edit', 'refine', 'refine']
+
+    # editing from scale 1 (anchor_end=0): no source copy
+    cfg0 = SpaceVarConfig(
+        anchor_end=0, edit_end=2, eta_schedule=(1.0,) * 7, source_rho=0.99,
+        use_soft_edit=True, use_cgma=True, cgma_lambda=0.5,
+        use_retain_flag=True, use_residual_gate=True, probe_editability=True,
+        cfg=4.0, tau=0.5, top_k=0, top_p=0.97, seed=0)
+    out0 = space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
+                          src_cond, tgt_cond, mask, cfg0, retain_object=True)
+    assert out0['edited'].shape == (16, 16, 3)
+    assert [s['phase'] for s in out0['scales']] == ['edit', 'edit', 'refine']
 
     # component switches off
     cfg3 = SpaceVarConfig(

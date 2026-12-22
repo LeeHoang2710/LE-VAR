@@ -4,6 +4,8 @@ Per case outputs:
   <out_dir>/<case_id>/edited.png     edited image
   <out_dir>/<case_id>/compare.png    source | source + given mask | edited
   <out_dir>/<case_id>/meta.json      retain_object flag and per-scale info
+Run summary:
+  <out_dir>/compare_sheet.png        grid of compare.png for selected cases
 """
 import argparse
 import json
@@ -19,7 +21,7 @@ sys.path.insert(0, osp.join(ROOT, 'tools'))
 
 import numpy as np
 import torch
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 from run_infinity import (add_common_arguments, load_tokenizer, load_visual_tokenizer,
                           load_transformer, transform)
@@ -41,11 +43,11 @@ def build_parser():
     p.add_argument('--overwrite', type=int, default=0)
     p.add_argument('--retain_filter', type=str, default='all',
                    choices=['all', 'true', 'false'])
-    p.add_argument('--anchor_end', type=int, default=3,
-                   help='1-based last source-anchored scale (default 3)')
+    p.add_argument('--anchor_end', type=int, default=0,
+                   help='1-based last source-anchored scale (0 = edit from scale 1, no source copy)')
     p.add_argument('--edit_end', type=int, default=7,
                    help='1-based last differential-edit scale (default 7)')
-    p.add_argument('--eta_schedule', type=str, default='1.0,1.0,1.0,1.0')
+    p.add_argument('--eta_schedule', type=str, default='1.0,1.0,1.0,1.0,1.0,1.0,1.0')
     p.add_argument('--source_rho', type=float, default=0.99)
     p.add_argument('--conf_margin', type=float, default=0.05,
                    help='bits with |Q_edit - 0.5| < margin revert to source anchor')
@@ -62,6 +64,12 @@ def build_parser():
     p.add_argument('--probe_editability', type=int, default=1)
     p.add_argument('--top_k', type=int, default=900)
     p.add_argument('--top_p', type=float, default=0.97)
+    p.add_argument('--sheet_cols', type=int, default=2,
+                   help='columns in compare_sheet.png (0 = disable)')
+    p.add_argument('--sheet_cell_width', type=int, default=900,
+                   help='width in pixels of one compare.png cell in the contact sheet')
+    p.add_argument('--sheet_max_cases', type=int, default=40,
+                   help='max cases per contact-sheet image; larger runs are split')
     return p
 
 
@@ -110,6 +118,98 @@ def _load_retain_labels(pie_root):
     return {}
 
 
+def _load_sheet_font(size: int):
+    for path in (
+        '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+        '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
+        '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
+    ):
+        if osp.exists(path):
+            try:
+                return ImageFont.truetype(path, size)
+            except Exception:
+                pass
+    return ImageFont.load_default()
+
+
+def _fit_text(draw, text, font, max_w):
+    text = str(text or '')
+    if draw.textlength(text, font=font) <= max_w:
+        return text
+    ell = '...'
+    while text and draw.textlength(text + ell, font=font) > max_w:
+        text = text[:-1]
+    return (text + ell) if text else ell
+
+
+def make_compare_sheet(items, out_dir, retain_labels, cols=2, cell_width=900,
+                       max_cases=40):
+    """Render compare.png for selected cases into one or more contact sheets."""
+    if int(cols) <= 0:
+        return []
+    entries = []
+    for cid, row in items:
+        cid = str(cid)
+        p = osp.join(out_dir, cid, 'compare.png')
+        if osp.exists(p):
+            try:
+                im = Image.open(p).convert('RGB')
+            except Exception:
+                continue
+            entries.append((cid, row, im))
+    if not entries:
+        print('[space_var] contact sheet: no compare.png found', flush=True)
+        return []
+
+    cell_width = max(120, int(cell_width))
+    max_cases = max(1, int(max_cases))
+    chunks = [entries[i:i + max_cases] for i in range(0, len(entries), max_cases)]
+    font = _load_sheet_font(15)
+    label_h = 30
+    pad = 8
+    written = []
+    for ci, chunk in enumerate(chunks):
+        # preserve aspect ratio of compare.png (usually 3:1)
+        ratio = chunk[0][2].height / max(1, chunk[0][2].width)
+        cell_h = max(60, int(round(cell_width * ratio)))
+        ncols = max(1, min(int(cols), len(chunk)))
+        nrows = (len(chunk) + ncols - 1) // ncols
+        sheet_w = pad + ncols * (cell_width + pad)
+        sheet_h = pad + nrows * (label_h + cell_h + pad)
+        sheet = Image.new('RGB', (sheet_w, sheet_h), (244, 241, 234))
+        draw = ImageDraw.Draw(sheet)
+        for i, (cid, row, im) in enumerate(chunk):
+            r, c = divmod(i, ncols)
+            x = pad + c * (cell_width + pad)
+            y = pad + r * (label_h + cell_h + pad)
+            retain = bool(retain_labels.get(cid, True))
+            typ = row.get('editing_type_id', '')
+            instr = str(row.get('editing_instruction', '') or '').strip()
+            label = f'{cid} | retain={str(retain).lower()} | type={typ} | {instr}'
+            draw.rectangle([x, y, x + cell_width, y + label_h], fill=(30, 42, 38))
+            text_col = (220, 240, 230) if retain else (255, 225, 205)
+            draw.text((x + 7, y + 6), _fit_text(draw, label, font, cell_width - 14),
+                      fill=text_col, font=font)
+            img_y = y + label_h
+            # preserve aspect; center inside cell
+            tw, th = im.size
+            scale = min(cell_width / max(1, tw), cell_h / max(1, th))
+            nw, nh = max(1, int(round(tw * scale))), max(1, int(round(th * scale)))
+            thumb = im.resize((nw, nh), Image.LANCZOS)
+            ox = x + (cell_width - nw) // 2
+            oy = img_y + (cell_h - nh) // 2
+            sheet.paste(thumb, (ox, oy))
+        if len(chunks) == 1:
+            out_path = osp.join(out_dir, 'compare_sheet.png')
+        else:
+            out_path = osp.join(out_dir, f'compare_sheet_{ci + 1:03d}.png')
+        sheet.save(out_path, format='PNG', compress_level=6)
+        written.append(out_path)
+        print(f'[space_var] contact sheet: {out_path} '
+              f'({len(chunk)} cases, {ncols} cols)', flush=True)
+    return written
+
+
 def main():
     args = build_parser().parse_args()
     device = 'cuda'
@@ -150,7 +250,8 @@ def main():
         cfg=float(args.cfg), tau=float(args.tau), top_k=int(args.top_k),
         top_p=float(args.top_p), seed=int(args.seed),
     )
-    print(f'[space_var] cases={len(items)} anchor=1..{cfg.anchor_end} '
+    anchor_desc = 'none' if cfg.anchor_end <= 0 else f'1..{cfg.anchor_end}'
+    print(f'[space_var] cases={len(items)} anchor={anchor_desc} '
           f'edit={cfg.anchor_end + 1}..{cfg.edit_end} '
           f'refine={cfg.edit_end + 1}..13 soft={cfg.use_soft_edit} '
           f'cgma={cfg.use_cgma}(lambda={cfg.cgma_lambda}) '
@@ -237,6 +338,13 @@ def main():
             traceback.print_exc()
             continue
     print(f'[space_var] done: ok={n_ok} skip={n_skip} fail={n_fail}', flush=True)
+    try:
+        make_compare_sheet(items, args.out_dir, retain_labels,
+                           cols=int(args.sheet_cols),
+                           cell_width=int(args.sheet_cell_width),
+                           max_cases=int(args.sheet_max_cases))
+    except Exception as exc:
+        print(f'[space_var] contact sheet FAILED: {type(exc).__name__}: {exc}', flush=True)
 
 
 if __name__ == '__main__':
