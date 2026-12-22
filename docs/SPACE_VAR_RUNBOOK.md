@@ -196,7 +196,7 @@ CASES=20 PROBE_EDITABILITY=0 OUT_DIR=outputs/ablate_noprobe bash scripts/pie_spa
 | `EDIT_END` | `7` | 1-based last differential-edit scale |
 | `ETA_SCHEDULE` | `1.0,1.0,1.0,1.0,1.0,1.0,1.0` | edit strength over scales 1–7; all `1.0` |
 | `SOURCE_RHO` | `0.80` | source-bit anchor probability (lower = stronger edit) |
-| `CONF_MARGIN` | `0.05` | if `|Q_edit - 0.5| < margin`, revert bit to source anchor |
+| `CONF_MARGIN` | `0.0` | disabled; set >0 to revert bits with `|Q_edit - 0.5| < margin` to source anchor |
 | `COARSE_MASK_FULL` | `2` | first N scales use full edit gate instead of area-averaged coarse mask |
 | `USE_SOFT_EDIT` | `1` | continuous expected-bit edit state |
 | `USE_CGMA` | `1` | contrast-gated mutual attention |

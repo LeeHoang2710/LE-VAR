@@ -33,7 +33,7 @@ class SpaceVarConfig:
     edit_end: int = 7                   # 1-based inclusive last differential-edit scale
     eta_schedule: Tuple[float, ...] = (1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0)
     source_rho: float = 0.80            # source-bit anchor probability (0.5 = no source prior)
-    conf_margin: float = 0.05           # uncertain bits near 0.5 revert to source anchor
+    conf_margin: float = 0.0            # disabled by default; >0 reverts bits with |Q-0.5| < margin to anchor
     coarse_mask_full: int = 2           # first N scales (1-based) use full edit gate (no coarse mask shrinkage)
     use_soft_edit: bool = True          # continuous expected-bit edit state
     use_cgma: bool = True               # contrast-gated mutual attention

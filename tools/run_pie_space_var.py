@@ -49,8 +49,8 @@ def build_parser():
                    help='1-based last differential-edit scale (default 7)')
     p.add_argument('--eta_schedule', type=str, default='1.0,1.0,1.0,1.0,1.0,1.0,1.0')
     p.add_argument('--source_rho', type=float, default=0.80)
-    p.add_argument('--conf_margin', type=float, default=0.05,
-                   help='bits with |Q_edit - 0.5| < margin revert to source anchor')
+    p.add_argument('--conf_margin', type=float, default=0.0,
+                   help='bits with |Q_edit - 0.5| < margin revert to source anchor (0 = disabled)')
     p.add_argument('--coarse_mask_full', type=int, default=2,
                    help='first N scales use full edit gate instead of coarse area-averaged mask')
     p.add_argument('--use_soft_edit', type=int, default=1)
