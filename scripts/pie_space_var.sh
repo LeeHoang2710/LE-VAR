@@ -112,7 +112,7 @@ esac
   --retain_filter "${RET_VAL}" \
   --anchor_end "${ANCHOR_END:-3}" \
   --edit_end "${EDIT_END:-7}" \
-  --eta_schedule "${ETA_SCHEDULE:-1.0,0.85,0.70,0.50}" \
+  --eta_schedule "${ETA_SCHEDULE:-1.0,1.0,1.0,1.0}" \
   --source_rho "${SOURCE_RHO:-0.99}" \
   --conf_margin "${CONF_MARGIN:-0.05}" \
   --use_soft_edit "${USE_SOFT_EDIT:-1}" \

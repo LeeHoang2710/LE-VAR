@@ -92,7 +92,7 @@ CASES=20 USE_SOFT_EDIT=0 OUT_DIR=outputs/ablate_hard bash scripts/pie_space_var.
 | `OUT_DIR` | `outputs/pie_space_var` | output directory |
 | `ANCHOR_END` | `3` | last source-anchored scale (1-based) |
 | `EDIT_END` | `7` | last differential-edit scale (1-based) |
-| `ETA_SCHEDULE` | `1.0,0.85,0.70,0.50` | per-scale edit strength on edit scales (scale 7 = 0.50) |
+| `ETA_SCHEDULE` | `1.0,1.0,1.0,1.0` | per-scale edit strength on edit scales (all scales 4–7 = 1.0) |
 | `SOURCE_RHO` | `0.99` | source-bit anchor probability |
 | `CONF_MARGIN` | `0.05` | if `|Q_edit - 0.5| < margin`, bit reverts to source anchor |
 | `USE_SOFT_EDIT` | `1` | continuous expected-bit edit state |

@@ -194,7 +194,7 @@ CASES=20 PROBE_EDITABILITY=0 OUT_DIR=outputs/ablate_noprobe bash scripts/pie_spa
 | `OUT_DIR` | `outputs/pie_space_var` | output directory |
 | `ANCHOR_END` | `3` | 1-based last source-anchored scale |
 | `EDIT_END` | `7` | 1-based last differential-edit scale |
-| `ETA_SCHEDULE` | `1.0,0.85,0.70,0.50` | edit strength for scales 4–7; scale 7 = `0.50` |
+| `ETA_SCHEDULE` | `1.0,1.0,1.0,1.0` | edit strength for scales 4–7; all `1.0` |
 | `SOURCE_RHO` | `0.99` | source-bit anchor probability |
 | `CONF_MARGIN` | `0.05` | if `|Q_edit - 0.5| < margin`, revert bit to source anchor |
 | `USE_SOFT_EDIT` | `1` | continuous expected-bit edit state |

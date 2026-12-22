@@ -125,7 +125,7 @@ def test_space_var_mock():
             return torch.zeros(1, 3, 16, 16)
 
     # default schedule and confidence margin helper
-    assert SpaceVarConfig().eta_schedule[-1] == 0.50
+    assert SpaceVarConfig().eta_schedule == (1.0, 1.0, 1.0, 1.0)
     q = torch.tensor([0.61, 0.51, 0.49, 0.39])
     a = torch.tensor([0.01, 0.01, 0.99, 0.99])
     q2 = apply_confidence_margin(q, a, 0.05)

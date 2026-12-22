@@ -45,7 +45,7 @@ def build_parser():
                    help='1-based last source-anchored scale (default 3)')
     p.add_argument('--edit_end', type=int, default=7,
                    help='1-based last differential-edit scale (default 7)')
-    p.add_argument('--eta_schedule', type=str, default='1.0,0.85,0.70,0.50')
+    p.add_argument('--eta_schedule', type=str, default='1.0,1.0,1.0,1.0')
     p.add_argument('--source_rho', type=float, default=0.99)
     p.add_argument('--conf_margin', type=float, default=0.05,
                    help='bits with |Q_edit - 0.5| < margin revert to source anchor')

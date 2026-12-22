@@ -30,7 +30,7 @@ from infinity.models.mln_mask import (
 class SpaceVarConfig:
     anchor_end: int = 3                 # 1-based inclusive last source-anchored scale
     edit_end: int = 7                   # 1-based inclusive last differential-edit scale
-    eta_schedule: Tuple[float, ...] = (1.0, 0.85, 0.70, 0.50)
+    eta_schedule: Tuple[float, ...] = (1.0, 1.0, 1.0, 1.0)
     source_rho: float = 0.99            # source-bit anchor probability
     conf_margin: float = 0.05           # uncertain bits near 0.5 revert to source anchor
     use_soft_edit: bool = True          # continuous expected-bit edit state
