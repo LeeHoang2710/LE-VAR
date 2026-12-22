@@ -114,8 +114,9 @@ esac
   --anchor_end "${ANCHOR_END:-0}" \
   --edit_end "${EDIT_END:-7}" \
   --eta_schedule "${ETA_SCHEDULE:-1.0,1.0,1.0,1.0,1.0,1.0,1.0}" \
-  --source_rho "${SOURCE_RHO:-0.99}" \
+  --source_rho "${SOURCE_RHO:-0.80}" \
   --conf_margin "${CONF_MARGIN:-0.05}" \
+  --coarse_mask_full "${COARSE_MASK_FULL:-2}" \
   --use_soft_edit "${USE_SOFT_EDIT:-1}" \
   --use_cgma "${USE_CGMA:-1}" \
   --cgma_lambda "${CGMA_LAMBDA:-0.5}" \

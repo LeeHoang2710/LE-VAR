@@ -48,9 +48,11 @@ def build_parser():
     p.add_argument('--edit_end', type=int, default=7,
                    help='1-based last differential-edit scale (default 7)')
     p.add_argument('--eta_schedule', type=str, default='1.0,1.0,1.0,1.0,1.0,1.0,1.0')
-    p.add_argument('--source_rho', type=float, default=0.99)
+    p.add_argument('--source_rho', type=float, default=0.80)
     p.add_argument('--conf_margin', type=float, default=0.05,
                    help='bits with |Q_edit - 0.5| < margin revert to source anchor')
+    p.add_argument('--coarse_mask_full', type=int, default=2,
+                   help='first N scales use full edit gate instead of coarse area-averaged mask')
     p.add_argument('--use_soft_edit', type=int, default=1)
     p.add_argument('--use_cgma', type=int, default=1)
     p.add_argument('--cgma_lambda', type=float, default=0.5)
@@ -239,6 +241,7 @@ def main():
         anchor_end=int(args.anchor_end), edit_end=int(args.edit_end),
         eta_schedule=eta_schedule, source_rho=float(args.source_rho),
         conf_margin=float(args.conf_margin),
+        coarse_mask_full=int(args.coarse_mask_full),
         use_soft_edit=bool(args.use_soft_edit), use_cgma=bool(args.use_cgma),
         cgma_lambda=float(args.cgma_lambda),
         cgma_layer_start=int(args.cgma_layer_start),
@@ -325,6 +328,7 @@ def main():
                                     use_residual_gate=cfg.use_residual_gate,
                                     source_rho=cfg.source_rho,
                                     conf_margin=cfg.conf_margin,
+                                    coarse_mask_full=cfg.coarse_mask_full,
                                     cfg=cfg.cfg, tau=cfg.tau, seed=cfg.seed),
                         scales=out.get('scales', []))
             json.dump(meta, open(osp.join(rec_dir, 'meta.json'), 'w'), indent=2)

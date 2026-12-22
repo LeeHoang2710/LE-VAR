@@ -94,8 +94,9 @@ CASES=20 USE_SOFT_EDIT=0 OUT_DIR=outputs/ablate_hard bash scripts/pie_space_var.
 | `ANCHOR_END` | `0` | last source-anchored scale (1-based); `0` = edit from scale 1, no source copy |
 | `EDIT_END` | `7` | last differential-edit scale (1-based) |
 | `ETA_SCHEDULE` | `1.0,1.0,1.0,1.0,1.0,1.0,1.0` | per-scale edit strength over edit scales (all 1.0) |
-| `SOURCE_RHO` | `0.99` | source-bit anchor probability |
+| `SOURCE_RHO` | `0.80` | source-bit anchor probability (lower = stronger edit) |
 | `CONF_MARGIN` | `0.05` | if `|Q_edit - 0.5| < margin`, bit reverts to source anchor |
+| `COARSE_MASK_FULL` | `2` | first N scales use full edit gate instead of area-averaged coarse mask |
 | `USE_SOFT_EDIT` | `1` | continuous expected-bit edit state |
 | `USE_CGMA` | `1` | contrast-gated mutual attention |
 | `CGMA_LAMBDA` | `0.5` | source-context mixing strength |

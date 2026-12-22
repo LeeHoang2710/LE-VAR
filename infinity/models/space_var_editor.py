@@ -32,8 +32,9 @@ class SpaceVarConfig:
     anchor_end: int = 0                 # 1-based inclusive last source-anchored scale (0 = edit from scale 1)
     edit_end: int = 7                   # 1-based inclusive last differential-edit scale
     eta_schedule: Tuple[float, ...] = (1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0)
-    source_rho: float = 0.99            # source-bit anchor probability
+    source_rho: float = 0.80            # source-bit anchor probability (0.5 = no source prior)
     conf_margin: float = 0.05           # uncertain bits near 0.5 revert to source anchor
+    coarse_mask_full: int = 2           # first N scales (1-based) use full edit gate (no coarse mask shrinkage)
     use_soft_edit: bool = True          # continuous expected-bit edit state
     use_cgma: bool = True               # contrast-gated mutual attention
     cgma_lambda: float = 0.5
@@ -377,10 +378,16 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
             # current-scale mask and editability
             m_tok = masks.at(pn_h, pn_w).float()
             mask_np[si] = m_tok.detach().float().cpu().numpy()
+            # Coarse grids (1x1, 2x2) cannot spatially separate edit/background:
+            # using their area-averaged mask would shrink the edit force too much,
+            # so the first `coarse_mask_full` scales use a full edit gate. The
+            # residual gate still restores source outside the real mask later.
+            coarse_full = si < int(cfg.coarse_mask_full)
+            m_eff = torch.ones_like(m_tok) if coarse_full else m_tok
             if in_edit and need_probe and si in editability:
                 e_tok = editability[si].to(device=device, dtype=torch.float32)
             elif in_edit and retain_flag and cfg.probe_editability:
-                e_tok = m_tok.clone()          # fallback: mask-only gate
+                e_tok = m_eff.clone()          # fallback: mask-only gate
             else:
                 e_tok = None
             if in_edit and e_tok is not None:
@@ -390,9 +397,9 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
             cgma_block = None
             if cfg.use_cgma and in_edit and cgma_layers and cfg.cgma_lambda > 0:
                 if retain_flag and e_tok is not None:
-                    gamma = float(cfg.cgma_lambda) * (1.0 - m_tok * e_tok)
+                    gamma = float(cfg.cgma_lambda) * (1.0 - m_eff * e_tok)
                 else:
-                    gamma = float(cfg.cgma_lambda) * (1.0 - m_tok)
+                    gamma = float(cfg.cgma_lambda) * (1.0 - m_eff)
                 gamma = gamma.clamp(0, 1).reshape(-1).to(device)
                 cgma_block = {
                     li: dict(gamma=gamma, rows=cgma_rows, src_row=3)
@@ -400,7 +407,7 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                 }
                 if not need_probe and retain_flag and e_tok is not None:
                     # when probe disabled, use mask-only gamma inside
-                    gamma = (float(cfg.cgma_lambda) * (1.0 - m_tok)).clamp(0, 1).reshape(-1).to(device)
+                    gamma = (float(cfg.cgma_lambda) * (1.0 - m_eff)).clamp(0, 1).reshape(-1).to(device)
                     cgma_block = {li: dict(gamma=gamma, rows=cgma_rows, src_row=3)
                                   for li in cgma_layers}
 
@@ -438,7 +445,7 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                                 torch.full_like(qE, rho),
                                 torch.full_like(qE, 1.0 - rho))
                 eta = float(eta_vals[max(0, min(len(eta_vals) - 1, si - edit_si_start))])
-                m_flat = m_tok.to(D.device, D.dtype).reshape(-1, 1)
+                m_flat = m_eff.to(D.device, D.dtype).reshape(-1, 1)
                 Q_edit = (A + eta * m_flat * D).clamp(0.0, 1.0)
                 Q_edit = apply_confidence_margin(Q_edit, A, cfg.conf_margin)
                 if not cfg.use_soft_edit:
