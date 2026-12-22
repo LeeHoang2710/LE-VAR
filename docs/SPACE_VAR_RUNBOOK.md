@@ -200,8 +200,9 @@ CASES=20 PROBE_EDITABILITY=0 OUT_DIR=outputs/ablate_noprobe bash scripts/pie_spa
 | `COARSE_MASK_FULL` | `2` | first N scales use full edit gate instead of area-averaged coarse mask |
 | `USE_SOFT_EDIT` | `1` | continuous expected-bit edit state |
 | `USE_CGMA` | `1` | contrast-gated mutual attention |
-| `CGMA_LAMBDA` | `0.5` | source-context mixing strength |
-| `CGMA_LAYER_START/END` | `0/-1` | 0-based block range; `-1` = all remaining blocks |
+| `CGMA_LAMBDA` | `0.25` | source-context mixing strength |
+| `CGMA_START_SCALE` | `3` | 1-based first scale where CGMA is active (scales 1–2 stay target-free) |
+| `CGMA_LAYER_START/END` | `14/-1` | 0-based block range; late blocks only by default; `-1` = last block |
 | `CGMA_ROWS` | `e` | `e` = target row only; `eu` = target + null rows |
 | `USE_RETAIN_FLAG` | `1` | use dataset `retain_object` label for inside-mask CGMA |
 | `USE_RESIDUAL_GATE` | `1` | mask-gated residual writing |

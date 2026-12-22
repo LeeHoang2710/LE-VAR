@@ -99,7 +99,7 @@ CASES=20 USE_SOFT_EDIT=0 OUT_DIR=outputs/ablate_hard bash scripts/pie_space_var.
 | `COARSE_MASK_FULL` | `2` | first N scales use full edit gate instead of area-averaged coarse mask |
 | `USE_SOFT_EDIT` | `1` | continuous expected-bit edit state |
 | `USE_CGMA` | `1` | contrast-gated mutual attention |
-| `CGMA_LAMBDA` | `0.5` | source-context mixing strength |
+| `CGMA_LAMBDA` | `0.25` | source-context mixing strength |
 | `CGMA_LAYER_START/END` | `0/-1` | 0-based block range; `-1` = last block |
 | `CGMA_ROWS` | `e` | apply CGMA to target row only or `eu` (target+null) |
 | `USE_RETAIN_FLAG` | `1` | use dataset `retain_object` flag for inside-mask CGMA |

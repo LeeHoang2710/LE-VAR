@@ -55,8 +55,10 @@ def build_parser():
                    help='first N scales use full edit gate instead of coarse area-averaged mask')
     p.add_argument('--use_soft_edit', type=int, default=1)
     p.add_argument('--use_cgma', type=int, default=1)
-    p.add_argument('--cgma_lambda', type=float, default=0.5)
-    p.add_argument('--cgma_layer_start', type=int, default=0)
+    p.add_argument('--cgma_lambda', type=float, default=0.25)
+    p.add_argument('--cgma_start_scale', type=int, default=3,
+                   help='1-based first scale where CGMA source attention is active')
+    p.add_argument('--cgma_layer_start', type=int, default=14)
     p.add_argument('--cgma_layer_end', type=int, default=-1)
     p.add_argument('--cgma_rows', type=str, default='e', choices=['e', 'eu'])
     p.add_argument('--use_retain_flag', type=int, default=1)
@@ -244,6 +246,7 @@ def main():
         coarse_mask_full=int(args.coarse_mask_full),
         use_soft_edit=bool(args.use_soft_edit), use_cgma=bool(args.use_cgma),
         cgma_lambda=float(args.cgma_lambda),
+        cgma_start_scale=int(args.cgma_start_scale),
         cgma_layer_start=int(args.cgma_layer_start),
         cgma_layer_end=int(args.cgma_layer_end), cgma_rows=str(args.cgma_rows),
         use_retain_flag=bool(args.use_retain_flag),
@@ -324,6 +327,8 @@ def main():
                         config=dict(anchor_end=cfg.anchor_end, edit_end=cfg.edit_end,
                                     eta_schedule=list(cfg.eta_schedule),
                                     cgma=cfg.use_cgma, cgma_lambda=cfg.cgma_lambda,
+                                    cgma_start_scale=cfg.cgma_start_scale,
+                                    cgma_layer_start=cfg.cgma_layer_start,
                                     use_soft_edit=cfg.use_soft_edit,
                                     use_residual_gate=cfg.use_residual_gate,
                                     source_rho=cfg.source_rho,

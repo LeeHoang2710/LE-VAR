@@ -119,8 +119,9 @@ esac
   --coarse_mask_full "${COARSE_MASK_FULL:-2}" \
   --use_soft_edit "${USE_SOFT_EDIT:-1}" \
   --use_cgma "${USE_CGMA:-1}" \
-  --cgma_lambda "${CGMA_LAMBDA:-0.5}" \
-  --cgma_layer_start "${CGMA_LAYER_START:-0}" \
+  --cgma_lambda "${CGMA_LAMBDA:-0.25}" \
+  --cgma_start_scale "${CGMA_START_SCALE:-3}" \
+  --cgma_layer_start "${CGMA_LAYER_START:-14}" \
   --cgma_layer_end "${CGMA_LAYER_END:--1}" \
   --cgma_rows "${CGMA_ROWS:-e}" \
   --use_retain_flag "${USE_RETAIN_FLAG:-1}" \

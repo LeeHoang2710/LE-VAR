@@ -37,9 +37,10 @@ class SpaceVarConfig:
     coarse_mask_full: int = 2           # first N scales (1-based) use full edit gate (no coarse mask shrinkage)
     use_soft_edit: bool = True          # continuous expected-bit edit state
     use_cgma: bool = True               # contrast-gated mutual attention
-    cgma_lambda: float = 0.5
-    cgma_layer_start: int = 0           # 0-based inclusive block
-    cgma_layer_end: int = -1            # 0-based inclusive; -1 = all blocks
+    cgma_lambda: float = 0.25
+    cgma_start_scale: int = 3           # 1-based first scale where CGMA is active (0/1 = scale 1)
+    cgma_layer_start: int = 14          # 0-based inclusive block (late blocks only)
+    cgma_layer_end: int = -1            # 0-based inclusive; -1 = all remaining blocks
     cgma_rows: str = 'e'                # 'e' (target row only) or 'eu' (target+null)
     use_retain_flag: bool = True        # use retain_object flag for CGMA inside mask
     retain_object: bool = True
@@ -395,7 +396,8 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
 
             # CGMA per-layer config for this scale
             cgma_block = None
-            if cfg.use_cgma and in_edit and cgma_layers and cfg.cgma_lambda > 0:
+            cgma_on_scale = (si + 1) >= int(cfg.cgma_start_scale)
+            if cfg.use_cgma and in_edit and cgma_on_scale and cgma_layers and cfg.cgma_lambda > 0:
                 if retain_flag and e_tok is not None:
                     gamma = float(cfg.cgma_lambda) * (1.0 - m_eff * e_tok)
                 else:

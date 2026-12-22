@@ -160,6 +160,7 @@ def test_space_var_mock():
     cfg2 = SpaceVarConfig(
         anchor_end=1, edit_end=2, eta_schedule=(1.0,), source_rho=0.99,
         use_soft_edit=False, use_cgma=True, cgma_lambda=0.5,
+        cgma_layer_start=0, cgma_layer_end=-1,
         use_retain_flag=True, use_residual_gate=True, probe_editability=True,
         cfg=4.0, tau=0.5, top_k=0, top_p=0.97, seed=0)
     out2 = space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
@@ -175,6 +176,7 @@ def test_space_var_mock():
     cfg4 = SpaceVarConfig(
         anchor_end=1, edit_end=2, eta_schedule=(1.0,), source_rho=0.99,
         use_soft_edit=True, use_cgma=True, cgma_lambda=0.5,
+        cgma_layer_start=0, cgma_layer_end=-1,
         use_retain_flag=True, use_residual_gate=True, probe_editability=True,
         cfg=4.0, tau=0.5, top_k=0, top_p=0.97, seed=0)
     out4 = space_var_edit(model, vae, scale4, scale4, src_bits4,
@@ -186,6 +188,7 @@ def test_space_var_mock():
     cfg0 = SpaceVarConfig(
         anchor_end=0, edit_end=2, eta_schedule=(1.0,) * 7, source_rho=0.99,
         use_soft_edit=True, use_cgma=True, cgma_lambda=0.5,
+        cgma_layer_start=0, cgma_layer_end=-1,
         use_retain_flag=True, use_residual_gate=True, probe_editability=True,
         cfg=4.0, tau=0.5, top_k=0, top_p=0.97, seed=0)
     out0 = space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
