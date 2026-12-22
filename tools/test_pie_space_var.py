@@ -196,17 +196,6 @@ def test_space_var_mock():
     assert out0['edited'].shape == (16, 16, 3)
     assert [s['phase'] for s in out0['scales']] == ['edit', 'edit', 'refine']
 
-    # differential edit mode still runs
-    cfgd = SpaceVarConfig(
-        anchor_end=0, edit_end=2, eta_schedule=(1.0,) * 7, edit_mode='differential',
-        source_rho=0.80, use_soft_edit=True, use_cgma=True, cgma_lambda=0.25,
-        cgma_start_scale=3, cgma_layer_start=0, cgma_layer_end=-1,
-        use_retain_flag=True, use_residual_gate=True, probe_editability=True,
-        conf_margin=0.05, coarse_mask_full=2, cfg=4.0, tau=0.5, top_k=0, top_p=0.97, seed=0)
-    outd = space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
-                          src_cond, tgt_cond, mask, cfgd, retain_object=True)
-    assert outd['edited'].shape == (16, 16, 3)
-
     # component switches off
     cfg3 = SpaceVarConfig(
         anchor_end=1, edit_end=2, eta_schedule=(1.0,), use_cgma=False,

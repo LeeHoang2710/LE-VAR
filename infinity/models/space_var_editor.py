@@ -32,7 +32,6 @@ class SpaceVarConfig:
     anchor_end: int = 0                 # 1-based inclusive last source-anchored scale (0 = edit from scale 1)
     edit_end: int = 7                   # 1-based inclusive last differential-edit scale
     eta_schedule: Tuple[float, ...] = (1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0)
-    edit_mode: str = 'target'            # 'target' = target-prompt probability inside mask; 'differential' = anchored Q_t - Q_s
     source_rho: float = 0.80            # source-bit anchor probability (0.5 = no source prior)
     conf_margin: float = 0.05           # uncertain bits near 0.5 revert to source anchor
     coarse_mask_full: int = 2           # first N scales (1-based) use full edit gate (no coarse mask shrinkage)
@@ -449,13 +448,7 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                                 torch.full_like(qE, 1.0 - rho))
                 eta = float(eta_vals[max(0, min(len(eta_vals) - 1, si - edit_si_start))])
                 m_flat = m_eff.to(D.device, D.dtype).reshape(-1, 1)
-                if str(cfg.edit_mode) == 'target':
-                    # Target-prompt generation inside the edit gate; source anchor only outside.
-                    w = (eta * m_flat).clamp(0.0, 1.0)
-                    Q_edit = A + w * (qE - A)
-                else:
-                    # Anchored source->target probability contrast on the shared prefix.
-                    Q_edit = (A + eta * m_flat * D).clamp(0.0, 1.0)
+                Q_edit = (A + eta * m_flat * D).clamp(0.0, 1.0)
                 Q_edit = apply_confidence_margin(Q_edit, A, cfg.conf_margin)
                 if not cfg.use_soft_edit:
                     Q_edit = (Q_edit > 0.5).float()

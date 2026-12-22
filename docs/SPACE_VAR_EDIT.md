@@ -94,7 +94,6 @@ CASES=20 USE_SOFT_EDIT=0 OUT_DIR=outputs/ablate_hard bash scripts/pie_space_var.
 | `ANCHOR_END` | `0` | last source-anchored scale (1-based); `0` = edit from scale 1, no source copy |
 | `EDIT_END` | `7` | last differential-edit scale (1-based) |
 | `ETA_SCHEDULE` | `1.0,1.0,1.0,1.0,1.0,1.0,1.0` | per-scale edit strength over edit scales (all 1.0) |
-| `EDIT_MODE` | `target` | `target`: target-prompt probability inside mask; `differential`: old anchored `Q_t − Q_s` mode |
 | `SOURCE_RHO` | `0.80` | source-bit anchor probability (lower = stronger edit) |
 | `CONF_MARGIN` | `0.05` | if `|Q_edit - 0.5| < margin`, bit reverts to source anchor |
 | `COARSE_MASK_FULL` | `2` | first N scales use full edit gate instead of area-averaged coarse mask |
@@ -132,10 +131,8 @@ For scale `k` in the edit phase (1..7 by default; 4..7 when `ANCHOR_END=3`), wit
 
 1. Run target and source prompts on the same edited prefix to get per-bit
    probabilities `Q_k^t`, `Q_k^s`; contrast `D_k = Q_k^t - Q_k^s`.
-2. Source-bit anchor `A_k = rho` if source bit is 1 else `1-rho`.
-   Default `EDIT_MODE=target`: blend `Q_edit = A_k + w (Q_k^t - A_k)` with
-   `w = clip(eta_k M_k, 0, 1)` (inside mask this is the target-prompt probability).
-   `EDIT_MODE=differential` uses `Q_edit = clip(A_k + eta_k M_k D_k, 0, 1)`. Confidence margin: if
+2. Source-bit anchor `A_k = rho` if source bit is 1 else `1-rho`;
+   `Q_edit = clip(A_k + eta_k M_k D_k, 0, 1)`. Confidence margin: if
    `|Q_edit - 0.5| < conf_margin`, revert that bit to the source anchor `A_k`.
 3. Soft code `c_edit = (2 Q_edit - 1)/sqrt(32)` is fed forward (no hard
    quantization in the edit phase).
