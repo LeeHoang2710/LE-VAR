@@ -128,6 +128,7 @@ def test_space_var_mock():
     assert SpaceVarConfig().anchor_end == 0
     assert SpaceVarConfig().edit_mode == 'target'
     assert SpaceVarConfig().edit_strength == 0.5
+    assert SpaceVarConfig().contrast_gate == 0.15
     assert SpaceVarConfig().eta_schedule == (1.0,) * 7
     q = torch.tensor([0.61, 0.51, 0.49, 0.39])
     a = torch.tensor([0.01, 0.01, 0.99, 0.99])

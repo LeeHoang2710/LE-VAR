@@ -52,6 +52,8 @@ def build_parser():
                    help='target: target-prompt CFG probability inside mask; differential: anchored Q_t - Q_s')
     p.add_argument('--edit_strength', type=float, default=0.5,
                    help='blend strength toward target probability inside mask (0..1)')
+    p.add_argument('--contrast_gate', type=float, default=0.15,
+                   help='per-bit prompt-contrast gate scale (0 disables; larger preserves more)')
     p.add_argument('--source_rho', type=float, default=0.80)
     p.add_argument('--conf_margin', type=float, default=0.0,
                    help='bits with |Q_edit - 0.5| < margin revert to source anchor (0 = disabled)')
@@ -247,6 +249,7 @@ def main():
         anchor_end=int(args.anchor_end), edit_end=int(args.edit_end),
         eta_schedule=eta_schedule, edit_mode=str(args.edit_mode),
         edit_strength=float(args.edit_strength),
+        contrast_gate=float(args.contrast_gate),
         source_rho=float(args.source_rho),
         conf_margin=float(args.conf_margin),
         coarse_mask_full=int(args.coarse_mask_full),
@@ -333,6 +336,7 @@ def main():
                         config=dict(anchor_end=cfg.anchor_end, edit_end=cfg.edit_end,
                                     eta_schedule=list(cfg.eta_schedule), edit_mode=cfg.edit_mode,
                                     edit_strength=cfg.edit_strength,
+                                    contrast_gate=cfg.contrast_gate,
                                     cgma=cfg.use_cgma, cgma_lambda=cfg.cgma_lambda,
                                     cgma_start_scale=cfg.cgma_start_scale,
                                     cgma_layer_start=cfg.cgma_layer_start,

@@ -34,6 +34,7 @@ class SpaceVarConfig:
     eta_schedule: Tuple[float, ...] = (1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0)
     edit_mode: str = 'target'            # 'target' = target-prompt CFG probability inside mask; 'differential' = anchored Q_t - Q_s
     edit_strength: float = 0.5           # blend strength toward target probability inside mask
+    contrast_gate: float = 0.15          # per-bit gate: 0 disables; >0 requires |Q_t - Q_s| contrast
     source_rho: float = 0.80            # source-bit anchor probability (0.5 = no source prior)
     conf_margin: float = 0.0            # disabled by default; >0 reverts bits with |Q-0.5| < margin to anchor
     coarse_mask_full: int = 2           # first N scales (1-based) use full edit gate (no coarse mask shrinkage)
@@ -454,7 +455,11 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                                 torch.full_like(qE, 1.0 - rho))
                 eta = float(eta_vals[max(0, min(len(eta_vals) - 1, si - edit_si_start))])
                 m_flat = m_eff.to(D.device, D.dtype).reshape(-1, 1)
-                w_edit = (eta * m_flat * float(cfg.edit_strength)).clamp(0.0, 1.0)
+                gate = 1.0
+                if str(cfg.edit_mode) == 'target' and float(cfg.contrast_gate) > 0:
+                    # Only edit bits where target and source prompts actually disagree.
+                    gate = (D.abs() / float(cfg.contrast_gate)).clamp(0.0, 1.0)
+                w_edit = (eta * m_flat * float(cfg.edit_strength) * gate).clamp(0.0, 1.0)
                 if str(cfg.edit_mode) == 'target':
                     Q_edit = A + w_edit * (q_cfg - A)
                 else:
