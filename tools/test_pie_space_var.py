@@ -126,6 +126,7 @@ def test_space_var_mock():
 
     # default schedule and confidence margin helper
     assert SpaceVarConfig().anchor_end == 0
+    assert SpaceVarConfig().edit_mode == 'target'
     assert SpaceVarConfig().eta_schedule == (1.0,) * 7
     q = torch.tensor([0.61, 0.51, 0.49, 0.39])
     a = torch.tensor([0.01, 0.01, 0.99, 0.99])
@@ -195,6 +196,17 @@ def test_space_var_mock():
                           src_cond, tgt_cond, mask, cfg0, retain_object=True)
     assert out0['edited'].shape == (16, 16, 3)
     assert [s['phase'] for s in out0['scales']] == ['edit', 'edit', 'refine']
+
+    # differential mode still runs
+    cfgd = SpaceVarConfig(
+        anchor_end=0, edit_end=2, eta_schedule=(1.0,) * 7, edit_mode='differential',
+        source_rho=0.80, use_soft_edit=True, use_cgma=True, cgma_lambda=0.25,
+        cgma_start_scale=3, cgma_layer_start=0, cgma_layer_end=-1,
+        use_retain_flag=True, use_residual_gate=True, probe_editability=True,
+        conf_margin=0.0, coarse_mask_full=2, cfg=4.0, tau=0.5, top_k=0, top_p=0.97, seed=0)
+    outd = space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
+                          src_cond, tgt_cond, mask, cfgd, retain_object=True)
+    assert outd['edited'].shape == (16, 16, 3)
 
     # component switches off
     cfg3 = SpaceVarConfig(
