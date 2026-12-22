@@ -116,7 +116,7 @@ esac
   --eta_schedule "${ETA_SCHEDULE:-1.0,1.0,1.0,1.0,1.0,1.0,1.0}" \
   --edit_mode "${EDIT_MODE:-target}" \
   --edit_strength "${EDIT_STRENGTH:-0.5}" \
-  --contrast_gate "${CONTRAST_GATE:-0.15}" \
+  --contrast_gate "${CONTRAST_GATE:-0.05}" \
   --source_rho "${SOURCE_RHO:-0.80}" \
   --conf_margin "${CONF_MARGIN:-0.0}" \
   --coarse_mask_full "${COARSE_MASK_FULL:-2}" \

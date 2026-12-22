@@ -52,7 +52,7 @@ def build_parser():
                    help='target: target-prompt CFG probability inside mask; differential: anchored Q_t - Q_s')
     p.add_argument('--edit_strength', type=float, default=0.5,
                    help='blend strength toward target probability inside mask (0..1)')
-    p.add_argument('--contrast_gate', type=float, default=0.15,
+    p.add_argument('--contrast_gate', type=float, default=0.05,
                    help='per-bit prompt-contrast gate scale (0 disables; larger preserves more)')
     p.add_argument('--source_rho', type=float, default=0.80)
     p.add_argument('--conf_margin', type=float, default=0.0,

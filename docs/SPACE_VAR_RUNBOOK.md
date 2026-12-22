@@ -197,7 +197,7 @@ CASES=20 PROBE_EDITABILITY=0 OUT_DIR=outputs/ablate_noprobe bash scripts/pie_spa
 | `ETA_SCHEDULE` | `1.0,1.0,1.0,1.0,1.0,1.0,1.0` | edit strength over scales 1–7; all `1.0` |
 | `EDIT_MODE` | `target` | `target`: target-prompt CFG probability inside mask; `differential`: old anchored `Q_t − Q_s` mode |
 | `EDIT_STRENGTH` | `0.5` | blend strength toward target probability inside mask (`w = eta·M·strength`) |
-| `CONTRAST_GATE` | `0.15` | per-bit gate `min(1, |Q_t − Q_s| / gate)`; `0` disables; larger preserves more |
+| `CONTRAST_GATE` | `0.05` | per-bit gate `min(1, |Q_t − Q_s| / gate)`; `0` disables; larger preserves more |
 | `SOURCE_RHO` | `0.80` | source-bit anchor probability (lower = stronger edit) |
 | `CONF_MARGIN` | `0.0` | disabled; set >0 to revert bits with `|Q_edit - 0.5| < margin` to source anchor |
 | `COARSE_MASK_FULL` | `2` | first N scales use full edit gate instead of area-averaged coarse mask |
