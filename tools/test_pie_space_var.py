@@ -45,7 +45,7 @@ def test_space_var_mock():
     import torch
     import torch.nn as nn
     from infinity.models.basic import CrossAttnBlock, AdaLNBeforeHead
-    from infinity.models.space_var_editor import SpaceVarConfig, space_var_edit
+    from infinity.models.space_var_editor import SpaceVarConfig, space_var_edit, apply_confidence_margin
 
     C, D, NBITS, CT5 = 16, 16, 2, 8
     scale_schedule = [(1, 1, 1), (1, 2, 2), (1, 4, 4)]
@@ -123,6 +123,13 @@ def test_space_var_mock():
         def decode(self, z):
             # z [1,4,H,W] -> [1,3,16,16]
             return torch.zeros(1, 3, 16, 16)
+
+    # default schedule and confidence margin helper
+    assert SpaceVarConfig().eta_schedule[-1] == 0.50
+    q = torch.tensor([0.61, 0.51, 0.49, 0.39])
+    a = torch.tensor([0.01, 0.01, 0.99, 0.99])
+    q2 = apply_confidence_margin(q, a, 0.05)
+    assert torch.allclose(q2, torch.tensor([0.61, 0.01, 0.99, 0.39])), q2
 
     torch.manual_seed(0)
     model = FakeModel()

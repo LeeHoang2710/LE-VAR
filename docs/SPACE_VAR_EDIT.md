@@ -92,8 +92,9 @@ CASES=20 USE_SOFT_EDIT=0 OUT_DIR=outputs/ablate_hard bash scripts/pie_space_var.
 | `OUT_DIR` | `outputs/pie_space_var` | output directory |
 | `ANCHOR_END` | `3` | last source-anchored scale (1-based) |
 | `EDIT_END` | `7` | last differential-edit scale (1-based) |
-| `ETA_SCHEDULE` | `1.0,0.85,0.70,0.55` | per-scale edit strength on edit scales |
+| `ETA_SCHEDULE` | `1.0,0.85,0.70,0.50` | per-scale edit strength on edit scales (scale 7 = 0.50) |
 | `SOURCE_RHO` | `0.99` | source-bit anchor probability |
+| `CONF_MARGIN` | `0.05` | if `|Q_edit - 0.5| < margin`, bit reverts to source anchor |
 | `USE_SOFT_EDIT` | `1` | continuous expected-bit edit state |
 | `USE_CGMA` | `1` | contrast-gated mutual attention |
 | `CGMA_LAMBDA` | `0.5` | source-context mixing strength |
@@ -120,7 +121,8 @@ For scale `k` in the edit phase (4..7), with shared edited prefix `Z_<k^e`:
 1. Run target and source prompts on the same edited prefix to get per-bit
    probabilities `Q_k^t`, `Q_k^s`; contrast `D_k = Q_k^t - Q_k^s`.
 2. Source-bit anchor `A_k = rho` if source bit is 1 else `1-rho`;
-   `Q_edit = clip(A_k + eta_k M_k D_k, 0, 1)`.
+   `Q_edit = clip(A_k + eta_k M_k D_k, 0, 1)`. Confidence margin: if
+   `|Q_edit - 0.5| < conf_margin`, revert that bit to the source anchor `A_k`.
 3. Soft code `c_edit = (2 Q_edit - 1)/sqrt(32)` is fed forward (no hard
    quantization in the edit phase).
 4. CGMA: self-attention queries come from the target row; keys/values are mixed

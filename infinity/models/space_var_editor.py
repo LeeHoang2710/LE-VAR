@@ -30,8 +30,9 @@ from infinity.models.mln_mask import (
 class SpaceVarConfig:
     anchor_end: int = 3                 # 1-based inclusive last source-anchored scale
     edit_end: int = 7                   # 1-based inclusive last differential-edit scale
-    eta_schedule: Tuple[float, ...] = (1.0, 0.85, 0.70, 0.55)
+    eta_schedule: Tuple[float, ...] = (1.0, 0.85, 0.70, 0.50)
     source_rho: float = 0.99            # source-bit anchor probability
+    conf_margin: float = 0.05           # uncertain bits near 0.5 revert to source anchor
     use_soft_edit: bool = True          # continuous expected-bit edit state
     use_cgma: bool = True               # contrast-gated mutual attention
     cgma_lambda: float = 0.5
@@ -71,6 +72,15 @@ def _resample(vals: Sequence[float], n: int) -> List[float]:
         t = x - lo
         out.append(vals[lo] * (1 - t) + vals[hi] * t)
     return out
+
+
+def apply_confidence_margin(q: torch.Tensor, anchor: torch.Tensor,
+                            margin: float) -> torch.Tensor:
+    """Bits with ``|q - 0.5| < margin`` are uncertain and revert to the source anchor."""
+    if margin and float(margin) > 0:
+        uncertain = (q - 0.5).abs() < float(margin)
+        q = torch.where(uncertain, anchor, q)
+    return q
 
 
 class MaskPyramid:
@@ -429,6 +439,7 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                 eta = float(eta_vals[max(0, min(len(eta_vals) - 1, si - edit_si_start))])
                 m_flat = m_tok.to(D.device, D.dtype).reshape(-1, 1)
                 Q_edit = (A + eta * m_flat * D).clamp(0.0, 1.0)
+                Q_edit = apply_confidence_margin(Q_edit, A, cfg.conf_margin)
                 if not cfg.use_soft_edit:
                     Q_edit = (Q_edit > 0.5).float()
                 q_vae_bits = _token_probs_to_vae_bits(Q_edit, model, pn_h, pn_w)
