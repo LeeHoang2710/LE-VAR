@@ -196,6 +196,7 @@ CASES=20 PROBE_EDITABILITY=0 OUT_DIR=outputs/ablate_noprobe bash scripts/pie_spa
 | `EDIT_END` | `7` | 1-based last differential-edit scale |
 | `ETA_SCHEDULE` | `1.0,1.0,1.0,1.0,1.0,1.0,1.0` | edit strength over scales 1–7; all `1.0` |
 | `EDIT_MODE` | `target` | `target`: target-prompt CFG probability inside mask; `differential`: old anchored `Q_t − Q_s` mode |
+| `EDIT_STRENGTH` | `0.5` | blend strength toward target probability inside mask (`w = eta·M·strength`) |
 | `SOURCE_RHO` | `0.80` | source-bit anchor probability (lower = stronger edit) |
 | `CONF_MARGIN` | `0.0` | disabled; set >0 to revert bits with `|Q_edit - 0.5| < margin` to source anchor |
 | `COARSE_MASK_FULL` | `2` | first N scales use full edit gate instead of area-averaged coarse mask |
@@ -253,7 +254,7 @@ For scale `k = 1..7` (default; `ANCHOR_END=0`) on the shared edited prefix:
 ```text
 D_k = Q_k^t - Q_k^s
 A_k = rho if source bit = 1 else 1 - rho
-Q_edit = A_k + w * (Q_t_cfg - A_k),  w = clip(eta_k * M_k, 0, 1)  # EDIT_MODE=target
+Q_edit = A_k + w * (Q_t_cfg - A_k),  w = clip(eta_k * M_k * EDIT_STRENGTH, 0, 1)  # EDIT_MODE=target
 if |Q_edit - 0.5| < CONF_MARGIN:
     Q_edit = A_k
 c_edit = BSQ(2 * Q_edit - 1)        # soft continuous code when USE_SOFT_EDIT=1

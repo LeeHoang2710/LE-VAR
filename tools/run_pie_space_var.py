@@ -50,6 +50,8 @@ def build_parser():
     p.add_argument('--eta_schedule', type=str, default='1.0,1.0,1.0,1.0,1.0,1.0,1.0')
     p.add_argument('--edit_mode', type=str, default='target', choices=['target', 'differential'],
                    help='target: target-prompt CFG probability inside mask; differential: anchored Q_t - Q_s')
+    p.add_argument('--edit_strength', type=float, default=0.5,
+                   help='blend strength toward target probability inside mask (0..1)')
     p.add_argument('--source_rho', type=float, default=0.80)
     p.add_argument('--conf_margin', type=float, default=0.0,
                    help='bits with |Q_edit - 0.5| < margin revert to source anchor (0 = disabled)')
@@ -244,6 +246,7 @@ def main():
     cfg = SpaceVarConfig(
         anchor_end=int(args.anchor_end), edit_end=int(args.edit_end),
         eta_schedule=eta_schedule, edit_mode=str(args.edit_mode),
+        edit_strength=float(args.edit_strength),
         source_rho=float(args.source_rho),
         conf_margin=float(args.conf_margin),
         coarse_mask_full=int(args.coarse_mask_full),
@@ -329,6 +332,7 @@ def main():
                         editing_type_id=str(row.get('editing_type_id', '')),
                         config=dict(anchor_end=cfg.anchor_end, edit_end=cfg.edit_end,
                                     eta_schedule=list(cfg.eta_schedule), edit_mode=cfg.edit_mode,
+                                    edit_strength=cfg.edit_strength,
                                     cgma=cfg.use_cgma, cgma_lambda=cfg.cgma_lambda,
                                     cgma_start_scale=cfg.cgma_start_scale,
                                     cgma_layer_start=cfg.cgma_layer_start,

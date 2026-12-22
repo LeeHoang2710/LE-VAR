@@ -33,6 +33,7 @@ class SpaceVarConfig:
     edit_end: int = 7                   # 1-based inclusive last differential-edit scale
     eta_schedule: Tuple[float, ...] = (1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0)
     edit_mode: str = 'target'            # 'target' = target-prompt CFG probability inside mask; 'differential' = anchored Q_t - Q_s
+    edit_strength: float = 0.5           # blend strength toward target probability inside mask
     source_rho: float = 0.80            # source-bit anchor probability (0.5 = no source prior)
     conf_margin: float = 0.0            # disabled by default; >0 reverts bits with |Q-0.5| < margin to anchor
     coarse_mask_full: int = 2           # first N scales (1-based) use full edit gate (no coarse mask shrinkage)
@@ -453,30 +454,21 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                                 torch.full_like(qE, 1.0 - rho))
                 eta = float(eta_vals[max(0, min(len(eta_vals) - 1, si - edit_si_start))])
                 m_flat = m_eff.to(D.device, D.dtype).reshape(-1, 1)
+                w_edit = (eta * m_flat * float(cfg.edit_strength)).clamp(0.0, 1.0)
                 if str(cfg.edit_mode) == 'target':
-                    w_edit = (eta * m_flat).clamp(0.0, 1.0)
                     Q_edit = A + w_edit * (q_cfg - A)
                 else:
-                    Q_edit = (A + eta * m_flat * D).clamp(0.0, 1.0)
+                    Q_edit = (A + w_edit * D).clamp(0.0, 1.0)
                 Q_edit = apply_confidence_margin(Q_edit, A, cfg.conf_margin)
                 if cfg.use_soft_edit:
                     q_vae_bits = _token_probs_to_vae_bits(Q_edit, model, pn_h, pn_w)
                     codes_edit = _codes_from_bits(vae, q_vae_bits)
                     edit_bits_vis = (Q_edit > 0.5).float()
                 else:
-                    if str(cfg.edit_mode) == 'target':
-                        bits_tok = _sample_bits(
-                            logits_cfg, pn_h, pn_w, n_bits, tau=1.0,
-                            top_k=int(cfg.top_k), top_p=float(cfg.top_p),
-                            seed=int(cfg.seed) + si)
-                        bits_vae = _token_probs_to_vae_bits(bits_tok.float(), model, pn_h, pn_w)
-                        codes_edit = _codes_from_bits(vae, bits_vae)
-                        edit_bits_vis = bits_tok.float().reshape(Q_edit.shape)
-                    else:
-                        hard = (Q_edit > 0.5).float()
-                        q_vae_bits = _token_probs_to_vae_bits(hard, model, pn_h, pn_w)
-                        codes_edit = _codes_from_bits(vae, q_vae_bits)
-                        edit_bits_vis = hard
+                    hard = (Q_edit > 0.5).float()
+                    q_vae_bits = _token_probs_to_vae_bits(hard, model, pn_h, pn_w)
+                    codes_edit = _codes_from_bits(vae, q_vae_bits)
+                    edit_bits_vis = hard
                 up_edit = _upsample_codes(codes_edit, final_size, up_mode)
                 if cfg.use_residual_gate:
                     g5 = masks.final(fh, fw).to(up_edit.device, up_edit.dtype).view(1, 1, 1, fh, fw)

@@ -95,6 +95,7 @@ CASES=20 USE_SOFT_EDIT=0 OUT_DIR=outputs/ablate_hard bash scripts/pie_space_var.
 | `EDIT_END` | `7` | last differential-edit scale (1-based) |
 | `ETA_SCHEDULE` | `1.0,1.0,1.0,1.0,1.0,1.0,1.0` | per-scale edit strength over edit scales (all 1.0) |
 | `EDIT_MODE` | `target` | `target`: target-prompt CFG probability inside mask; `differential`: old anchored `Q_t − Q_s` mode |
+| `EDIT_STRENGTH` | `0.5` | blend strength toward target probability inside mask (`w = eta·M·strength`) |
 | `SOURCE_RHO` | `0.80` | source-bit anchor probability (lower = stronger edit) |
 | `CONF_MARGIN` | `0.0` | disabled; set >0 to revert bits with `|Q_edit - 0.5| < margin` to source anchor |
 | `COARSE_MASK_FULL` | `2` | first N scales use full edit gate instead of area-averaged coarse mask |
@@ -134,7 +135,7 @@ For scale `k` in the edit phase (1..7 by default; 4..7 when `ANCHOR_END=3`), wit
    probabilities `Q_k^t`, `Q_k^s`; contrast `D_k = Q_k^t - Q_k^s`.
 2. Source-bit anchor `A_k = rho` if source bit is 1 else `1-rho`.
    Default `EDIT_MODE=target`: `Q_edit = A_k + w (Q_k^{cfg} - A_k)` with
-   `w = clip(eta_k M_k, 0, 1)` where `Q_k^{cfg}` is the target-prompt CFG bit
+   `w = clip(eta_k M_k EDIT_STRENGTH, 0, 1)` where `Q_k^{cfg}` is the target-prompt CFG bit
    probability on the edited prefix. `EDIT_MODE=differential` uses
    `Q_edit = clip(A_k + eta_k M_k (Q_k^t - Q_k^s), 0, 1)`.
    Confidence margin is disabled by default (`conf_margin=0`).
