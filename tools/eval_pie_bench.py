@@ -15,6 +15,7 @@ import csv
 import json
 import math
 import os
+import traceback
 import os.path as osp
 from collections import defaultdict
 
@@ -148,7 +149,7 @@ class MetricsCalculator:
         if mask is not None:
             mask = np.array(mask)
             img = np.uint8(img * mask)
-        img_tensor = torch.tensor(img).permute(2, 0, 1).to(self.device)
+        img_tensor = torch.tensor(img).permute(2, 0, 1).contiguous().to(self.device)
         return float(self.clip(img_tensor, txt).cpu().item())
 
     def _prep(self, img_pred, img_gt, mask_pred=None, mask_gt=None, to_tensor=True):
@@ -162,8 +163,8 @@ class MetricsCalculator:
             g = g * np.array(mask_gt).astype(np.float32)
         if not to_tensor:
             return p, g
-        pt = torch.tensor(p).permute(2, 0, 1).unsqueeze(0).to(self.device)
-        gt = torch.tensor(g).permute(2, 0, 1).unsqueeze(0).to(self.device)
+        pt = torch.tensor(p).permute(2, 0, 1).unsqueeze(0).contiguous().to(self.device)
+        gt = torch.tensor(g).permute(2, 0, 1).unsqueeze(0).contiguous().to(self.device)
         return pt, gt
 
     def calculate_psnr(self, img_pred, img_gt, mask_pred=None, mask_gt=None):
@@ -319,6 +320,7 @@ def main():
                 print(f'[{idx}/{len(items)}] {case_id} done', flush=True)
         except Exception as exc:
             print(f'[{idx}/{len(items)}] {case_id} FAILED: {type(exc).__name__}: {exc}', flush=True)
+            traceback.print_exc()
             continue
 
     metric_names = metrics
