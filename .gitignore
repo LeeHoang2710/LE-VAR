@@ -47,5 +47,6 @@ wandb
 .DS_Store
 .env/
 outputs/
-report_20261214/
-report_20261215.zip
+# any file or folder whose name starts with "report", at any depth
+report*
+results*
