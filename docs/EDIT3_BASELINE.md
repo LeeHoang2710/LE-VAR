@@ -99,6 +99,21 @@ content at coarse scales) is the easiest match. So the baseline will probably si
 
 Not re-proposed: retain without RoPE on the source keys (tried on edit1, rejected).
 
+## Mask refinement and background restoration (variant `restore`, no identity yet)
+
+Code: [infinity/models/edit3_refine.py](../infinity/models/edit3_refine.py), run: `bash scripts/edit3_restore.sh`.
+
+1. **Pass 1**: target prompt, no retain, blend region = input mask dilated by 0.3 (`BLEND_PAD`), so the pose is free.
+2. **Object mask T**: per-token cross-attention to the head noun (blocks 3-13, scales 7-13), Otsu, GrabCut, 3% dilation.
+3. **Prefill**: the vacated area (M_0 minus T) gets translated copies of the image's own background (`FILL=shift`),
+   and the result is encoded as the new source.
+4. **Pass 2**: T keeps the pass-1 residuals, outside M_0 are the source's, the vacated area takes the prefill
+   and is sampled only from `FILL_START` on (null prompt, source background K/V: `BG_KV`).
+
+Findings (5 cases, seed 0): background K/V alone (`FILL=none FILL_START=1`, any `BG_KV`) does not remove the old
+object: the hole has its silhouette and the model paints a new thing in it. The prefill is what fixes it. With a smooth
+prefill, grass and branches stay blurred, whether or not the K/V are read.
+
 ## 4. Run
 
     bash scripts/edit3_baseline.sh                      # 5 cases x {base, noretain, t2i} -> outputs/edit3_baseline_2b

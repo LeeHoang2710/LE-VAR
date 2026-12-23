@@ -11,6 +11,9 @@
 # SRC_PROMPT (prompt of the source row S): null (default) | class (head noun of object_prompt, retain_object records
 # only; other records fall back to null, logged as src_prompt in results.jsonl) | target.
 #
+# BLEND_REGION = where the edit may change the image: mask (default) | dilate | bbox (both + BLEND_PAD) | full | x0,y0,x1,y1.
+# Pose check, no source K/V:  VARIANTS=noretain BLEND_REGION=bbox BLEND_PAD=0.1 bash scripts/edit3_baseline.sh
+#
 # Scale bands are 1-based (scale 1 = 1x1 ... 13 = 64x64); block bands are 0..31 (2B).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -71,6 +74,16 @@ python3 tools/run_edit3_baseline.py \
     --variants "${VARIANTS:-base,noretain,t2i}" \
     --overwrite "${OVERWRITE:-0}" \
     --mask_dilate "${MASK_DILATE:-0.1}" \
+    --blend_region "${BLEND_REGION:-mask}" \
+    --blend_pad "${BLEND_PAD:-0}" \
+    --keep_scales "${KEEP_SCALES:-0}" \
+    --src_mix "${SRC_MIX:-0}" \
+    --src_mix_mode "${SRC_MIX_MODE:-bits}" \
+    --src_pos "${SRC_POS:-same}" \
+    --src_exclude "${SRC_EXCLUDE:-0}" \
+    --fill "${FILL:-shift}" \
+    --fill_start "${FILL_START:-10}" \
+    --bg_kv "${BG_KV:-excl}" \
     --q_thresh "${Q_THRESH:-0}" \
     --k_thresh "${K_THRESH:-0.5}" \
     --retain_scales "${RETAIN_SCALES:-}" \

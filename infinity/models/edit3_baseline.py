@@ -35,7 +35,7 @@ from torch.nn.functional import scaled_dot_product_attention as sdpa
 
 from infinity.models.basic import apply_rotary_emb
 from infinity.models.infinity import sample_with_top_k_top_p_also_inplace_modifying_logits_
-from infinity.models.cpam_editor import _encode_text, _pack, _bits_to_tokens
+from infinity.models.cpam_editor import _encode_text, _pack, _bits_to_tokens, ca_probs, token_maps
 
 ROW_E, ROW_U, ROW_S = 0, 1, 2
 
@@ -48,6 +48,12 @@ class BaselineConfig:
     top_p: float = 0.97
     seed: Optional[int] = 0
     blend: bool = True                  # background blend with the source on the finest grid, every scale
+    keep_scales: int = 0                # the first keep_scales scales are copied from the source, everywhere
+    # Partial copy of the scale right after the kept ones (keep_scales=2: scale 3, 4x4). 0 = free, 1 = full copy.
+    #   'bits'  of the sampled bits that differ from the source, the fraction src_mix the prompt opposes least goes back
+    #   'lerp'  residual = src_mix * source + (1 - src_mix) * sampled
+    src_mix: float = 0.0
+    src_mix_mode: str = 'bits'
     # ---- soft retain
     retain: bool = True
     retain_scales: Optional[Sequence[Tuple[int, int]]] = None   # zero-based inclusive bands; None = every scale
@@ -56,6 +62,13 @@ class BaselineConfig:
     src_logit: float = 0.0              # added to the logits of the source keys (log weight; 0 = plain concat)
     retain_rows: str = 'eu'             # 'eu': E and U retain (CFG sees the same source) | 'e': E only
     src_prompt: str = 'null'            # prompt of the source row S: 'null' | 'class' (src_text_cond) | 'target'
+    # Where the retain queries look for their match (default: source keys keep their own positions, no exclusion):
+    #   src_box / dst_box (y0, x0, y1, x1 in image fractions): source keys get the RoPE position they have after the
+    #   affine map src_box -> dst_box (old object box -> new object box), rounded to their own scale's grid
+    #   src_exclude r > 0: a query ignores source keys within r (image fraction, plus half a key cell) of it
+    src_box: Optional[Tuple[float, float, float, float]] = None
+    dst_box: Optional[Tuple[float, float, float, float]] = None
+    src_exclude: float = 0.0
     # ---- mask -> tokens (on each scale's own grid)
     q_thresh: float = 0.0               # query retains if area fraction of M > q_thresh
     k_thresh: float = 0.5               # src_keys='object': source key used if area fraction of M_0 > k_thresh
@@ -96,9 +109,43 @@ class _State:
         self.q_idx = None               # [n] retain query positions of this scale
         self.key_mask = None            # [N_cached] bool over row S's cache, or None = every key
         self.mass_sum, self.mass_cnt = 0.0, 0
+        self.src_rot = None             # (cos, sin) [N_cached, c/2]: moves the source keys' RoPE to mapped positions
+        self.src_near = None            # [n, N_cached] bool: source keys a query must ignore
+        self.own_mask = None            # [N_cached] bool: own keys that retain queries may read, or None = all
+        self.ca = None                  # cross-attention cue: dict(kv, ids, layers=(lo, hi), sum, cnt), or None
 
     def retain_active(self, layer_idx: int) -> bool:
         return self.retain_scale and self.q_idx.numel() > 0 and _in_bands(layer_idx, self.cfg.retain_layers)
+
+
+def _centres(h: int, w: int, device) -> torch.Tensor:
+    """[h*w, 2] token centres (y, x) in image fractions."""
+    y, x = torch.meshgrid((torch.arange(h, device=device) + 0.5) / h, (torch.arange(w, device=device) + 0.5) / w,
+                          indexing='ij')
+    return torch.stack((y.flatten(), x.flatten()), -1)
+
+
+def _source_positions(st: _State, device):
+    """st.src_rot / st.src_near for the source keys of scales 0..st.si."""
+    cfg, ss = st.cfg, st.scale_schedule[:st.si + 1]
+    st.src_rot = st.src_near = None
+    if cfg.src_box is not None and cfg.dst_box is not None:
+        a, b = (torch.tensor(v, device=device, dtype=torch.float32) for v in (cfg.src_box, cfg.dst_box))
+        new, start = [], 0
+        for _, h, w in ss:
+            p = (_centres(h, w, device) - a[:2]) / (a[2:] - a[:2]).clamp_min(1e-6) * (b[2:] - b[:2]) + b[:2]
+            iy, ix = (p[:, 0] * h).floor().long().clamp(0, h - 1), (p[:, 1] * w).floor().long().clamp(0, w - 1)
+            new.append(start + iy * w + ix)
+            start += h * w
+        g = st.rope[str(tuple(st.scale_schedule))].to(device)[:, 0, 0, 0].float()             # [2, N, c/2] cos, sin
+        (c0, s0), (c1, s1) = g[:, :start], g[:, torch.cat(new)]
+        st.src_rot = (c1 * c0 + s1 * s0, s1 * c0 - c1 * s0)                                    # rotate by new - old
+    if cfg.src_exclude > 0:
+        q = _centres(*ss[-1][1:], device)[st.q_idx]
+        near = [(q[:, None] - _centres(h, w, device)[None]).abs().amax(-1) <= cfg.src_exclude + 0.5 / max(h, w)
+                for _, h, w in ss]
+        st.src_near = torch.cat(near, 1)
+        st.src_near[:, 0] = False                                                              # SOS stays
 
 
 def _log_src_mass(st: _State, qs, k_own, k_src, scale, n_sample: int = 128):
@@ -139,19 +186,32 @@ def _self_attention(sa, x: torch.Tensor, st: _State, layer_idx: int) -> torch.Te
         rows, qi = st.rows, st.q_idx
         qs = q[rows][:, :, qi]                                           # [r, H, n, c]
         k_src, v_src = k[ROW_S:ROW_S + 1], v[ROW_S:ROW_S + 1]
+        if st.src_rot is not None:
+            (cr, sr), kk = st.src_rot, k_src.float().unflatten(-1, (-1, 2))
+            k_src = torch.stack((cr * kk[..., 0] - sr * kk[..., 1], sr * kk[..., 0] + cr * kk[..., 1]),
+                                -1).flatten(-2).to(k_src.dtype)
         if st.key_mask is not None:
             k_src, v_src = k_src[:, :, st.key_mask], v_src[:, :, st.key_mask]
         r = qs.shape[0]
-        ks = torch.cat((k[rows], k_src.expand(r, -1, -1, -1)), dim=2)
-        vs = torch.cat((v[rows], v_src.expand(r, -1, -1, -1)), dim=2)
+        k_own, v_own = k[rows], v[rows]
+        if st.own_mask is not None:
+            k_own, v_own = k_own[:, :, st.own_mask], v_own[:, :, st.own_mask]
+        ks = torch.cat((k_own, k_src.expand(r, -1, -1, -1)), dim=2)
+        vs = torch.cat((v_own, v_src.expand(r, -1, -1, -1)), dim=2)
         bias = None
         if st.cfg.src_logit != 0.0:
-            bias = torch.cat((torch.zeros(k.shape[2], device=qs.device, dtype=qs.dtype),
+            bias = torch.cat((torch.zeros(k_own.shape[2], device=qs.device, dtype=qs.dtype),
                               torch.full((k_src.shape[2],), st.cfg.src_logit, device=qs.device, dtype=qs.dtype)))
             bias = bias.view(1, -1)
+        if st.src_near is not None:
+            near = st.src_near if st.key_mask is None else st.src_near[:, st.key_mask]
+            full = torch.zeros(qs.shape[2], ks.shape[2], device=qs.device, dtype=qs.dtype)
+            full = full if bias is None else full + bias
+            full[:, k_own.shape[2]:].masked_fill_(near, float('-inf'))
+            bias = full
         out[rows, :, qi] = sdpa(qs, ks, vs, attn_mask=bias, scale=sa.scale).to(out.dtype)
         if st.cfg.log_src_mass:
-            _log_src_mass(st, qs, k[rows], k_src, sa.scale)
+            _log_src_mass(st, qs, k_own, k_src, sa.scale)
 
     out = out.transpose(1, 2).reshape(B, L, C)
     return sa.proj_drop(sa.proj(out))
@@ -165,21 +225,33 @@ def _block(blk, x: torch.Tensor, st: _State, layer_idx: int) -> torch.Tensor:
     x_sa = blk.ln_wo_grad(x.float()).mul(scale1.add(1)).add_(shift1)
     x_sa = _self_attention(blk.sa, x_sa, st, layer_idx)
     x = x + blk.drop_path(x_sa.float().mul(gamma1))
-    x = x + blk.ca(blk.ca_norm(x), st.ca_kv).float().mul_(blk.ca_gamma)
+    x_ca = blk.ca_norm(x)
+    if st.ca is not None and st.ca['layers'][0] <= layer_idx <= st.ca['layers'][1]:
+        a = token_maps(ca_probs(blk, x_ca[:1], st.ca['kv']), st.ca['ids']).mean(0)               # [L]
+        st.ca['sum'], st.ca['cnt'] = st.ca['sum'] + a, st.ca['cnt'] + 1
+    x = x + blk.ca(x_ca, st.ca_kv).float().mul_(blk.ca_gamma)
     x_ffn = blk.ln_wo_grad(x.float()).mul(scale2.add(1)).add_(shift2)
     return x + blk.drop_path(blk.ffn(x_ffn).float().mul(gamma2))
 
 
 @torch.no_grad()
 def baseline_edit(model, vae, scale_schedule: List[Tuple[int, int, int]], src_bits: List[torch.Tensor],
-                  tgt_text_cond, mask_hw: torch.Tensor, cfg: BaselineConfig, src_text_cond=None) -> dict:
+                  tgt_text_cond, mask_hw: torch.Tensor, cfg: BaselineConfig, src_text_cond=None,
+                  blend_hw: Optional[torch.Tensor] = None, ca_token_ids: Optional[Sequence[int]] = None,
+                  ca_layers: Tuple[int, int] = (8, 23), q_hw: Optional[torch.Tensor] = None) -> dict:
     """
     :param scale_schedule: [(1, h_i, w_i)] Infinity token grids
     :param src_bits: vae.encode(...)[3], source bit labels per scale (VAE grid)
     :param tgt_text_cond: encode_prompt(target_text) (batch of 1)
     :param mask_hw: [H, W] {0,1} edit mask M on the pixel grid of the encoded image
+    :param blend_hw: [H, W] {0,1} region the edit may change (background blend); None = mask_hw. Retain queries and
+        source keys always use mask_hw
     :param src_text_cond: encode_prompt(source prompt), needed for cfg.src_prompt='class'
-    :return: dict(edited, recon: uint8 HxWx3; src_mass: per-scale mean mass on source keys (NaN = no retain))
+    :param q_hw: [H, W] {0,1} region whose queries retain (e.g. the new object); None = mask_hw
+    :param ca_token_ids: text tokens of the object; row E's cross-attention maps to them are returned per scale
+        (token_maps: each head and token normalised over positions, mean over blocks ca_layers, inclusive)
+    :return: dict(codes: the blended residual of every scale on the finest grid; ca_maps: [h, w] per scale or [];
+        edited, recon: uint8 HxWx3; src_mass: per-scale mean mass on source keys (NaN = no retain))
     """
     if cfg.src_keys not in ('all', 'object'):
         raise ValueError("src_keys must be 'all' or 'object'")
@@ -220,9 +292,11 @@ def baseline_edit(model, vae, scale_schedule: List[Tuple[int, int, int]], src_bi
         model.rng.manual_seed(cfg.seed)
         rng = model.rng
     chunks = [list(c.module) for c in model.block_chunks] if model.num_block_chunks > 1 else [list(model.blocks)]
-    m_blend = _frac(mask_hw, fh, fw).view(1, 1, 1, fh, fw)
+    m_blend = _frac(mask_hw if blend_hw is None else blend_hw, fh, fw).view(1, 1, 1, fh, fw)
     k_obj = []                                                    # per scale: source token inside M_0
-    src_mass = []
+    src_mass, all_codes, ca_maps = [], [], []
+    if ca_token_ids:
+        st.ca = dict(kv=kvp_tgt, ids=list(ca_token_ids), layers=ca_layers, sum=0.0, cnt=0)
 
     last = cond.unsqueeze(1) + model.pos_start.expand(3, 1, -1)   # SOS: E <- target, U <- null, S <- its prompt
     summed_e = summed_s = None
@@ -232,12 +306,15 @@ def baseline_edit(model, vae, scale_schedule: List[Tuple[int, int, int]], src_bi
         for si, (_, h, w) in enumerate(scale_schedule):
             st.si = si
             st.retain_scale = cfg.retain and _in_bands(si, cfg.retain_scales)
-            st.q_idx = (_frac(mask_hw, h, w).flatten() > cfg.q_thresh).nonzero(as_tuple=True)[0]
+            st.q_idx = (_frac(mask_hw if q_hw is None else q_hw, h, w).flatten() > cfg.q_thresh).nonzero(as_tuple=True)[0]
             k_obj.append(_frac(mask_hw, h, w).flatten() > cfg.k_thresh)
             st.key_mask = None
             if cfg.src_keys == 'object':
                 st.key_mask = torch.cat(k_obj)
                 st.key_mask[0] = True                             # SOS
+            st.src_rot = st.src_near = None
+            if st.retain_scale and st.q_idx.numel() > 0:
+                _source_positions(st, device)
             st.mass_sum, st.mass_cnt = 0.0, 0
 
             layer_idx = 0
@@ -247,15 +324,29 @@ def baseline_edit(model, vae, scale_schedule: List[Tuple[int, int, int]], src_bi
                 for blk in chunk:
                     last = _block(blk, last, st, layer_idx)
                     layer_idx += 1
+            if st.ca is not None:
+                ca_maps.append((st.ca['sum'] / max(st.ca['cnt'], 1)).view(h, w))
+                st.ca['sum'], st.ca['cnt'] = 0.0, 0
             src_mass.append(st.mass_sum / st.mass_cnt if st.mass_cnt else float('nan'))
 
             # ---- CFG on logits (rows E, U), temperature, one sample
             logits = model.get_logits(last[:2], cond[:2]).float().mul(1 / tau_list[si])         # [2, L, V]
             wc = cfg_list[si]
             logits = wc * logits[ROW_E:ROW_E + 1] + (1 - wc) * logits[ROW_U:ROW_U + 1]
+            mix_here = cfg.src_mix > 0 and si == cfg.keep_scales
+            raw = logits.reshape(1, h, w, -1, 2).clone() if mix_here and cfg.src_mix_mode == 'bits' else None
             idx = sample_with_top_k_top_p_also_inplace_modifying_logits_(
                 logits.reshape(1, -1, 2), rng=rng, top_k=cfg.top_k, top_p=cfg.top_p, num_samples=1)[:, :, 0]
             idx = idx.reshape(1, h, w, -1)
+            if raw is not None:
+                assert not model.apply_spatial_patchify, 'src_mix bits: 2B layout only'
+                src = src_bits[si].to(device).reshape(idx.shape).long()
+                against = raw.gather(-1, (1 - src)[..., None])[..., 0] - raw.gather(-1, src[..., None])[..., 0]
+                inside = (_frac(mask_hw if blend_hw is None else blend_hw, h, w) > 0)[None, ..., None]
+                diff = (idx != src) & inside
+                if bool(diff.any()):
+                    lim = torch.quantile(against[diff].float(), min(cfg.src_mix, 1.0))
+                    idx = torch.where(diff & (against <= lim), src.to(idx.dtype), idx)
             if model.apply_spatial_patchify:
                 idx = F.pixel_shuffle(idx.permute(0, 3, 1, 2), 2).permute(0, 2, 3, 1)           # [1, 2h, 2w, d]
             bits_e = idx.unsqueeze(1)                                                           # [1, 1, h', w', d]
@@ -267,9 +358,14 @@ def baseline_edit(model, vae, scale_schedule: List[Tuple[int, int, int]], src_bi
             if si != n - 1:
                 codes_e = F.interpolate(codes_e, size=vae_ss[-1], mode=up_mode)
                 codes_s = F.interpolate(codes_s, size=vae_ss[-1], mode=up_mode)
-            if cfg.blend:
+            if mix_here and cfg.src_mix_mode == 'lerp':
+                codes_e = cfg.src_mix * codes_s + (1 - cfg.src_mix) * codes_e
+            if si < cfg.keep_scales:
+                codes_e = codes_s
+            elif cfg.blend:
                 m = m_blend.to(codes_e.dtype)
                 codes_e = m * codes_e + (1 - m) * codes_s
+            all_codes.append(codes_e)
             summed_e = codes_e if summed_e is None else summed_e + codes_e
             summed_s = codes_s if summed_s is None else summed_s + codes_s
             if si != n - 1:
@@ -284,4 +380,5 @@ def baseline_edit(model, vae, scale_schedule: List[Tuple[int, int, int]], src_bi
         img = (vae.decode(summed.squeeze(-3)) + 1) / 2                                          # [1, 3, H, W] RGB
         return img[0].permute(1, 2, 0).mul(255).clamp(0, 255).to(torch.uint8).cpu().numpy()
 
-    return dict(edited=_decode(summed_e), recon=_decode(summed_s), src_mass=src_mass)
+    return dict(edited=_decode(summed_e), recon=_decode(summed_s), src_mass=src_mass, codes=all_codes,
+                ca_maps=ca_maps)

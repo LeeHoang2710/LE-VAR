@@ -5,6 +5,11 @@ soft retain on the inverted source K/V inside the mask, background blend. No ref
 Variants per record (one forward each):
     base      blend + soft retain                 (the baseline)
     noretain  blend only                          (what the prompt alone does inside the mask)
+    restore   two passes, no retain: the prompt places the new object in the loose blend_region; its mask T comes
+              from cross-attention; everything outside T goes back to the source background (edit3_refine.py)
+    retain          first a pass without retain to locate the new object T, then the same seed with soft retain for
+                    the queries inside T only
+    restore_retain  retain, then the background restoration of restore
     t2i       neither: plain Infinity on the target prompt, same seed (reference for "free" generation)
 
 Outputs, same layout as tools/run_cpam_edit.py (so tools/score_edits.py and tools/montage_runs.py work):
@@ -26,17 +31,20 @@ sys.path.insert(0, osp.join(ROOT, 'tools'))
 
 import numpy as np
 import torch
+from dataclasses import replace
 from PIL import Image
 
 from run_infinity import (add_common_arguments, load_tokenizer, load_visual_tokenizer, load_transformer,
                           encode_prompt, transform)
 from run_cpam_edit import select_records, parse_bands, save_png, mask_png, mask_overlay, hstack, _floats
 from infinity.utils.dynamic_resolution import dynamic_resolution_h_w, h_div_w_templates
-from infinity.models.cpam_editor import load_cpam_mask, transform_mask, dilate_mask, head_word
+from infinity.models.cpam_editor import load_cpam_mask, transform_mask, dilate_mask, head_word, find_object_token_ids
 from infinity.models.edit3_baseline import BaselineConfig, baseline_edit
+from infinity.models.edit3_refine import BG_KV, fill_background, grow_mask, object_heat, object_mask, shift_fill, smooth_fill
 
 VARIANTS = dict(base=dict(blend=True, retain=True), noretain=dict(blend=True, retain=False),
-                t2i=dict(blend=False, retain=False))
+                restore=dict(blend=True, retain=False), retain=dict(blend=True, retain=True),
+                restore_retain=dict(blend=True, retain=True), t2i=dict(blend=False, retain=False))
 _COMPOUND = {'teddy'}            # kept in front of the head noun: 'a standing teddy bear' -> 'teddy bear'
 
 
@@ -64,6 +72,38 @@ def class_prompt(cls: str, template: str) -> str:
     return template.format(art + cls)
 
 
+def blend_region(mask_t: torch.Tensor, region: str, pad: float, mask_raw: torch.Tensor = None) -> torch.Tensor:
+    """Region the edit may change. 'mask': the dilated mask | 'dilate': the input
+    mask (mask_raw) dilated by pad instead of mask_dilate | 'bbox': its bounding box, grown on every side by
+    pad * the longer box side | 'full': whole image | 'x0,y0,x1,y1': a box in image fractions (0..1)."""
+    if region == 'mask':
+        return mask_t
+    if region == 'dilate':
+        return dilate_mask(mask_raw, pad)
+    H, W = mask_t.shape
+    if region == 'full':
+        return torch.ones_like(mask_t)
+    if region == 'bbox':
+        ys, xs = torch.where(mask_t > 0)
+        y0, y1, x0, x1 = int(ys.min()), int(ys.max()) + 1, int(xs.min()), int(xs.max()) + 1
+        g = int(round(pad * max(y1 - y0, x1 - x0)))
+        y0, y1, x0, x1 = max(0, y0 - g), min(H, y1 + g), max(0, x0 - g), min(W, x1 + g)
+    else:
+        fx0, fy0, fx1, fy1 = (float(v) for v in region.split(','))
+        assert 0 <= fx0 < fx1 <= 1 and 0 <= fy0 < fy1 <= 1, f'bad blend_region {region}'
+        x0, y0, x1, y1 = int(fx0 * W), int(fy0 * H), int(fx1 * W), int(fy1 * H)
+    out = torch.zeros_like(mask_t)
+    out[y0:y1, x0:x1] = 1
+    return out
+
+
+def mask_box(m: torch.Tensor):
+    """Bounding box (y0, x0, y1, x1) of a mask in image fractions."""
+    ys, xs = torch.where(m > 0)
+    H, W = m.shape
+    return (int(ys.min()) / H, int(xs.min()) / W, (int(ys.max()) + 1) / H, (int(xs.max()) + 1) / W)
+
+
 def build_parser():
     p = argparse.ArgumentParser()
     add_common_arguments(p)
@@ -85,6 +125,26 @@ def build_parser():
     p.add_argument('--top_p', type=float, default=0.97)
     # mask
     p.add_argument('--mask_dilate', type=float, default=0.1, help='CPAM mask_scale: kernel = mask_dilate * sqrt(area)')
+    p.add_argument('--blend_region', type=str, default='mask',
+                   help="where the edit may change the image: mask | dilate | bbox | full | x0,y0,x1,y1 (image fractions)")
+    p.add_argument('--blend_pad', type=float, default=0.0, help='bbox: margin / longer box side; dilate: kernel / sqrt(mask area), as mask_dilate')
+    p.add_argument('--keep_scales', type=int, default=0, help='copy the first N scales from the source (every variant)')
+    p.add_argument('--src_mix', type=float, default=0.0, help='partial source copy of the scale after keep_scales (0..1)')
+    p.add_argument('--src_mix_mode', type=str, default='bits', choices=['bits', 'lerp'])
+    p.add_argument('--src_pos', type=str, default='same', choices=['same', 'box'],
+                   help='retain variants: box = source key positions mapped from the old object box to the new one')
+    p.add_argument('--src_exclude', type=float, default=0.0, help='retain queries ignore source keys this close (0..1)')
+    # variant restore
+    p.add_argument('--obj_scales', type=str, default='7-13', help='1-based scales of the cross-attention object map')
+    p.add_argument('--obj_layers', type=str, default='3-13', help='blocks of the cross-attention object map')
+    p.add_argument('--obj_grabcut', type=int, default=1, choices=[0, 1], help='snap the object mask to image edges')
+    p.add_argument('--obj_grow', type=int, default=1, choices=[0, 1],
+                   help='restore: add object parts the attention misses (compare the edit with the restored background)')
+    p.add_argument('--fill', type=str, default='shift', choices=['shift', 'smooth', 'none'],
+                   help='what the vacated area starts from: shifted real background | smooth colours | the raw source')
+    p.add_argument('--fill_start', type=int, default=10, help='1-based first scale where vacated tokens are sampled'
+                   ' (14 = never: keep the prefill)')
+    p.add_argument('--bg_kv', type=str, default='excl', choices=list(BG_KV), help='source background K/V, vacated tokens')
     p.add_argument('--q_thresh', type=float, default=0.0, help='retain query if area fraction of M > this')
     p.add_argument('--k_thresh', type=float, default=0.5, help="src_keys=object: source key if fraction of M > this")
     # soft retain
@@ -145,8 +205,11 @@ def main():
             if kind == 'background':
                 mask_np = ~mask_np
             mask_t = torch.from_numpy(transform_mask(mask_np, tgt_h, tgt_w)).to(device)
+            mask_raw = mask_t
             mask_t = dilate_mask(mask_t, 0.001 if kind == 'background' else args.mask_dilate)
             mask_arr = mask_t.float().cpu().numpy()
+            blend_t = blend_region(mask_t, args.blend_region, args.blend_pad, mask_raw)
+            blend_arr = blend_t.float().cpu().numpy()
 
             with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16, cache_enabled=True):
                 inp = transform(pil_img, tgt_h, tgt_w).unsqueeze(0).to(device)
@@ -176,32 +239,67 @@ def main():
                         continue
                     cfg = BaselineConfig(
                         cfg=args.cfg, tau=args.tau, top_k=args.top_k, top_p=args.top_p, seed=args.seed,
+                        keep_scales=args.keep_scales, src_mix=args.src_mix, src_mix_mode=args.src_mix_mode,
+                        src_exclude=args.src_exclude,
                         retain_scales=retain_scales, retain_layers=retain_layers, src_keys=args.src_keys,
                         src_logit=args.src_logit, retain_rows=args.retain_rows, src_prompt=src_prompt,
                         q_thresh=args.q_thresh, k_thresh=args.k_thresh, log_src_mass=bool(args.log_src_mass),
                         **VARIANTS[variant])
+                    ids, layers = None, parse_bands(args.obj_layers, one_based=False)[0]
+                    if variant in ('restore', 'retain', 'restore_retain'):
+                        ids = find_object_token_ids(text_tokenizer, prompt, rec.get('object_prompt'), 'head')
+                    obj_scales, q_t = parse_bands(args.obj_scales, one_based=True)[0], None
+                    if variant in ('retain', 'restore_retain'):
+                        free = baseline_edit(infinity, vae, scale_schedule, src_bits, text_cond, mask_t,
+                                             replace(cfg, retain=False), blend_hw=blend_t, ca_token_ids=ids,
+                                             ca_layers=layers)
+                        q_t = object_mask(object_heat(free['ca_maps'], mask_t.shape, obj_scales), blend_t,
+                                          free['edited'], grabcut=bool(args.obj_grabcut))
+                        if args.src_pos == 'box':
+                            cfg = replace(cfg, src_box=mask_box(mask_raw), dst_box=mask_box(q_t))
+                        save_png(prefix + '_mask_query.png', mask_png(q_t.cpu().numpy()))
                     out = baseline_edit(infinity, vae, scale_schedule, src_bits, text_cond, mask_t, cfg,
-                                        src_text_cond=src_cond)
+                                        src_text_cond=src_cond, blend_hw=blend_t, ca_token_ids=ids, ca_layers=layers,
+                                        q_hw=q_t)
+                    changed = blend_arr                                          # where the edit differs from the source
+                    if variant in ('restore', 'restore_retain'):
+                        heat = object_heat(out['ca_maps'], mask_t.shape, obj_scales)
+                        obj_t = object_mask(heat, blend_t, out['edited'], grabcut=bool(args.obj_grabcut))
+                        if args.obj_grow:
+                            bg = shift_fill(inp, mask_t, ((mask_t > 0) & (obj_t <= 0)).float())
+                            bg = ((bg[0].float() + 1) * 127.5).clamp(0, 255).permute(1, 2, 0).byte().cpu().numpy()
+                            obj_t = grow_mask(obj_t, heat, blend_t, mask_t, out['edited'], bg)
+                        vac_t = ((mask_t > 0) & (obj_t <= 0)).float()
+                        bg_bits = src_bits
+                        if args.fill != 'none':
+                            bg = shift_fill(inp, mask_t, vac_t) if args.fill == 'shift' else smooth_fill(inp, mask_t)
+                            bg_bits = vae.encode(bg, scale_schedule=vae_ss)[3]
+                        save_png(prefix + '_pass1.png', out['edited'])
+                        out.update(fill_background(infinity, vae, scale_schedule, bg_bits, out['codes'], obj_t, mask_t,
+                                                   cfg, bg_kv=args.bg_kv, fill_start=args.fill_start - 1,
+                                                   out_bits=src_bits))
+                        save_png(prefix + '_mask_obj.png', mask_png(obj_t.cpu().numpy()))
+                        changed = ((mask_t > 0) | (obj_t > 0)).float().cpu().numpy()
 
                     save_png(prefix + '_edited.png', out['edited'])
-                    save_png(prefix + '_mask_pred.png', mask_png(mask_arr))       # the mask is fixed: M = M_0
+                    save_png(prefix + '_mask_pred.png', mask_png(changed))      # region the edit could change
                     if not osp.exists(osp.join(rec_dir, 'recon.png')):
                         save_png(osp.join(rec_dir, 'recon.png'), out['recon'])
-                    save_png(prefix + '_grid.png', hstack([src_np, out['recon'], mask_overlay(src_np, mask_arr),
+                    save_png(prefix + '_grid.png', hstack([src_np, out['recon'], mask_overlay(src_np, changed),
                                                            out['edited']]))
 
-                    m_px = mask_arr > 0.5
+                    m_px = changed > 0.5
                     diff = np.abs(out['edited'].astype(np.float32) - src_np.astype(np.float32)).mean(-1)
                     change_in = float(diff[m_px].mean()) if m_px.any() else 0.0
                     change_out = float(diff[~m_px].mean()) if (~m_px).any() else 0.0
-                    area = float(m_px.mean())
+                    area_in, area = float((mask_arr > 0.5).mean()), float(m_px.mean())
                     mass = [None if np.isnan(x) else round(x, 4) for x in out['src_mass']]
                     with open(log_path, 'a') as f:
                         f.write(json.dumps(dict(
                             idx=idx, img_name=rec['img_name'], mask=mask_stem, kind=kind,
                             retain_object=bool(rec.get('retain_object')), target_text=prompt,
                             object_prompt=rec.get('object_prompt'), variant=variant,
-                            pixel=[tgt_h, tgt_w], mask_area_input=area, mask_area_pred=area,
+                            pixel=[tgt_h, tgt_w], mask_area_input=area_in, mask_area_pred=area,
                             change_in=change_in, change_out=change_out, src_mass=mass,
                             src_prompt=src_prompt, src_prompt_text=src_text,
                             edited=prefix + '_edited.png', mask_pred=prefix + '_mask_pred.png')) + '\n')
