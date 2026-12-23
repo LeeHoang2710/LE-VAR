@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""CPU-only tests for SPACE-VAR editor with a mock Infinity model (no weights)."""
+"""CPU-only tests for the simple unified SPACE-VAR editor (mock Infinity, no weights)."""
 import os
 import sys
 import types
 from functools import partial
-
-import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -19,12 +17,10 @@ def _install_stubs():
         models = types.ModuleType('timm.models')
         models.register_model = lambda *a, **k: (lambda cls: cls)
         loss = types.ModuleType('timm.loss')
-
         class SoftTargetCrossEntropy:
             pass
         loss.SoftTargetCrossEntropy = SoftTargetCrossEntropy
         layers = types.ModuleType('timm.models.layers')
-
         class DropPath:
             def __init__(self, *a, **k):
                 pass
@@ -42,13 +38,14 @@ def _install_stubs():
 
 def test_space_var_mock():
     _install_stubs()
+    import numpy as np
     import torch
     import torch.nn as nn
     from infinity.models.basic import CrossAttnBlock, AdaLNBeforeHead
-    from infinity.models.space_var_editor import SpaceVarConfig, space_var_edit, apply_confidence_margin
+    from infinity.models.space_var_editor import SpaceVarConfig, space_var_edit
 
     C, D, NBITS, CT5 = 16, 16, 2, 8
-    scale_schedule = [(1, 1, 1), (1, 2, 2), (1, 4, 4)]
+    scale_schedule = [(1, 1, 1), (1, 2, 2), (1, 4, 4), (1, 8, 8)]
     vae_scale_schedule = scale_schedule
     total = sum(h * w for _, h, w in scale_schedule)
     rope = {str(tuple(scale_schedule)):
@@ -89,23 +86,18 @@ def test_space_var_mock():
 
         def text_norm(self, x):
             return x
-
         def text_proj_for_sos(self, kvtuple):
             return self.sos_proj(kvtuple[0].mean(0, keepdim=True))
-
         def text_proj_for_ca(self, kv):
             return self.ca_proj(kv)
-
         def get_logits(self, h, cond):
             with torch.autocast('cuda', enabled=False):
                 return self.head(self.head_nm(h.float(), cond.float()))
-
         def add_lvl_embeding(self, feature, si, scale_schedule, need_to_pad=0):
             return feature
 
     class LFQ:
         def indices_to_codes(self, bits, label_type='bit_label'):
-            # bits [B,1,h,w,d] (soft allowed because bits_to_codes is linear in 0/1 labels)
             b = bits.float()[0, 0]
             x = b.mean(-1)
             return torch.stack([x, x * 0.5, x * 0.25, x * 0.125], 0).unsqueeze(0).unsqueeze(2)
@@ -119,103 +111,41 @@ def test_space_var_mock():
         def __init__(self):
             super().__init__()
             self.quantizer = Quant()
-
         def decode(self, z):
-            # z [1,4,H,W] -> [1,3,16,16]
             return torch.zeros(1, 3, 16, 16)
-
-    # default schedule and confidence margin helper
-    assert SpaceVarConfig().anchor_end == 0
-    assert SpaceVarConfig().edit_mode == 'target'
-    assert SpaceVarConfig().edit_strength == 0.5
-    assert SpaceVarConfig().contrast_gate == 0.05
-    assert SpaceVarConfig().eta_schedule == (1.0,) * 7
-    q = torch.tensor([0.61, 0.51, 0.49, 0.39])
-    a = torch.tensor([0.01, 0.01, 0.99, 0.99])
-    q2 = apply_confidence_margin(q, a, 0.05)
-    assert torch.allclose(q2, torch.tensor([0.61, 0.01, 0.99, 0.39])), q2
 
     torch.manual_seed(0)
     model = FakeModel()
     vae = FakeVAE()
-    src_bits = [(torch.rand(1, 1, h, w, NBITS) > 0.5).float()
-                for _, h, w in scale_schedule]
+    src_bits = [(torch.rand(1, 1, h, w, NBITS) > 0.5).float() for _, h, w in scale_schedule]
     src_cond = (torch.randn(5, CT5), [5], None, 5)
     tgt_cond = (torch.randn(5, CT5), [5], None, 5)
     mask = torch.zeros(16, 16)
     mask[4:12, 4:12] = 1.0
 
-    cfg = SpaceVarConfig(
-        anchor_end=1, edit_end=2, eta_schedule=(1.0,), source_rho=0.99,
-        use_soft_edit=True, use_cgma=True, cgma_lambda=0.5,
-        cgma_layer_start=0, cgma_layer_end=-1, cgma_rows='e',
-        use_retain_flag=True, use_residual_gate=True, probe_editability=True,
-        cfg=4.0, tau=0.5, top_k=0, top_p=0.97, seed=0)
+    # default edit_end=7; on 4 scales everything is edit
+    cfg = SpaceVarConfig(use_soft_edit=True, use_residual_gate=True,
+                         cfg=4.0, tau=0.5, top_k=0, top_p=0.97, seed=0)
     out = space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
-                         src_cond, tgt_cond, mask, cfg, retain_object=True)
+                         src_cond, tgt_cond, mask, cfg)
     assert out['edited'].shape == (16, 16, 3)
     assert out['recon'].shape == (16, 16, 3)
-    assert len(out['scales']) == 3
-    assert [s['phase'] for s in out['scales']] == ['anchor', 'edit', 'refine']
+    assert [s['phase'] for s in out['scales']] == ['edit'] * 4
     assert np.isfinite(out['edited']).all()
 
-    # retain_object=False path: no inside-mask source context, no probe needed
-    cfg2 = SpaceVarConfig(
-        anchor_end=1, edit_end=2, eta_schedule=(1.0,), source_rho=0.99,
-        use_soft_edit=False, use_cgma=True, cgma_lambda=0.5,
-        cgma_layer_start=0, cgma_layer_end=-1,
-        use_retain_flag=True, use_residual_gate=True, probe_editability=True,
-        cfg=4.0, tau=0.5, top_k=0, top_p=0.97, seed=0)
+    # mixed edit + multiple refine scales (row shrink regression)
+    cfg2 = SpaceVarConfig(edit_end=2, use_soft_edit=True, use_residual_gate=True,
+                          cfg=4.0, tau=0.5, top_k=0, top_p=0.97, seed=0)
     out2 = space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
-                          src_cond, tgt_cond, mask, cfg2, retain_object=False)
+                          src_cond, tgt_cond, mask, cfg2)
     assert out2['edited'].shape == (16, 16, 3)
+    assert [s['phase'] for s in out2['scales']] == ['edit', 'edit', 'refine', 'refine']
 
-    # multi-refinement scales (4 scales total) catches E/U-only row shrink across refine steps
-    scale4 = [(1, 1, 1), (1, 2, 2), (1, 4, 4), (1, 8, 8)]
-    total4 = sum(h * w for _, h, w in scale4)
-    rope4 = {str(tuple(scale4)): torch.stack([torch.ones(1, 1, 1, total4, 4), torch.zeros(1, 1, 1, total4, 4)], 0)}
-    model.rope2d_freqs_grid = {**rope, **rope4}
-    src_bits4 = [(torch.rand(1, 1, h, w, NBITS) > 0.5).float() for _, h, w in scale4]
-    cfg4 = SpaceVarConfig(
-        anchor_end=1, edit_end=2, eta_schedule=(1.0,), source_rho=0.99,
-        use_soft_edit=True, use_cgma=True, cgma_lambda=0.5,
-        cgma_layer_start=0, cgma_layer_end=-1,
-        use_retain_flag=True, use_residual_gate=True, probe_editability=True,
-        cfg=4.0, tau=0.5, top_k=0, top_p=0.97, seed=0)
-    out4 = space_var_edit(model, vae, scale4, scale4, src_bits4,
-                          src_cond, tgt_cond, mask, cfg4, retain_object=True)
-    assert out4['edited'].shape == (16, 16, 3)
-    assert [s['phase'] for s in out4['scales']] == ['anchor', 'edit', 'refine', 'refine']
-
-    # editing from scale 1 (anchor_end=0): no source copy
-    cfg0 = SpaceVarConfig(
-        anchor_end=0, edit_end=2, eta_schedule=(1.0,) * 7, source_rho=0.99,
-        use_soft_edit=True, use_cgma=True, cgma_lambda=0.5,
-        cgma_layer_start=0, cgma_layer_end=-1,
-        use_retain_flag=True, use_residual_gate=True, probe_editability=True,
-        cfg=4.0, tau=0.5, top_k=0, top_p=0.97, seed=0)
-    out0 = space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
-                          src_cond, tgt_cond, mask, cfg0, retain_object=True)
-    assert out0['edited'].shape == (16, 16, 3)
-    assert [s['phase'] for s in out0['scales']] == ['edit', 'edit', 'refine']
-
-    # differential mode still runs
-    cfgd = SpaceVarConfig(
-        anchor_end=0, edit_end=2, eta_schedule=(1.0,) * 7, edit_mode='differential',
-        source_rho=0.80, use_soft_edit=True, use_cgma=True, cgma_lambda=0.25,
-        cgma_start_scale=3, cgma_layer_start=0, cgma_layer_end=-1,
-        use_retain_flag=True, use_residual_gate=True, probe_editability=True,
-        conf_margin=0.0, coarse_mask_full=2, cfg=4.0, tau=0.5, top_k=0, top_p=0.97, seed=0)
-    outd = space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
-                          src_cond, tgt_cond, mask, cfgd, retain_object=True)
-    assert outd['edited'].shape == (16, 16, 3)
-
-    # component switches off
-    cfg3 = SpaceVarConfig(
-        anchor_end=1, edit_end=2, eta_schedule=(1.0,), use_cgma=False,
-        use_residual_gate=False, probe_editability=False, top_k=0, seed=0)
+    # hard edit + no residual gate
+    cfg3 = SpaceVarConfig(edit_end=2, use_soft_edit=False, use_residual_gate=False,
+                          cfg=4.0, tau=0.5, top_k=0, top_p=0.97, seed=0)
     out3 = space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
-                          src_cond, tgt_cond, mask, cfg3, retain_object=True)
+                          src_cond, tgt_cond, mask, cfg3)
     assert out3['edited'].shape == (16, 16, 3)
 
 

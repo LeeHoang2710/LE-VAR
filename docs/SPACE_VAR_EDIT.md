@@ -1,157 +1,112 @@
-# SPACE-VAR on Infinity (VAR) for PIE-Bench
+# SPACE-VAR (simple unified version) on Infinity / PIE-Bench
 
-**SPACE-VAR** = Scale-Phase Anchor-Context Editing for Visual Autoregressive Models.
+Training-free, inversion-free VAR image editing on Infinity-2B/8B. The same
+pipeline is used for every PIE-Bench case. `retain_object` is **not** used by the
+editing rule; the dataset flag is kept only for filtering/reporting.
 
-Training-free, inversion-free editor using Infinity-2B/8B and the PIE-Bench given
-edit mask. Fixed 1-based scale schedule:
+## Inputs
 
-| Phase | Scales | Mechanism |
-|---|---:|---|
-| Contextual Edit | `1..7` | CPAM/MasaCtrl-style contrast-gated mutual attention (CGMA) + soft differential edit (SDE) from source-vs-target prompt probability contrast. Default `ANCHOR_END=0`: no source copy; editing starts at scale 1 |
-| Refine | `8..13` | target-prompt CFG sampling + position-wise residual gate |
+- Source image `I_s`, source prompt `c_s`, target prompt `c_t` (brackets stripped)
+- Given PIE-Bench edit mask `M` (`1 = edit`, `0 = preserve`)
 
-Set `ANCHOR_END=3` if you want the earlier source-anchor-prefix variant (scales 1–3 copied from source, edit 4–7).
+## Fixed 1-based scale schedule
 
-All edit/refine scales are written through a mask-gated residual field, so the
-source residual outside the edit mask is preserved exactly (up to VAE decode
-boundary effects).
+| Scales | Phase | What happens |
+|---|---|---|
+| `1–7` | Edit | Target-prompt CFG + prompt-contrast editability + mask gate |
+| `8–13` | Refine | Target-prompt CFG sampling + residual gate |
+
+No scale is copied from the source. All scales use the mask-gated residual gate
+so the source residual is written outside the real mask.
+
+## Unified edit rule (scales 1–7)
+
+Three rows are run at each edit scale:
+
+| Row | Prompt | Visual prefix |
+|---|---|---|
+| `E` | target prompt | current edited prefix |
+| `U` | null prompt | current edited prefix |
+| `C` | source prompt | current edited prefix |
+
+For each token bit at scale `k`:
+
+```text
+Q_t   = P(bit=1 | target prompt row E)
+Q_s   = P(bit=1 | source prompt row C, same visual prefix)
+Q_cfg = P(bit=1 | CFG(target row E, null row U))
+
+e     = |Q_t - Q_s|                      # prompt contrast, in [0, 1], no threshold
+M_eff = 1 for scales 1–2 (1x1, 2x2 cannot spatially resolve the mask)
+       = area-pooled mask M_k for scales 3–7
+
+alpha = clamp(M_eff * e, 0, 1)
+Q_edit = (1 - alpha) * source_bit + alpha * Q_cfg
+```
+
+- If target and source prompts agree on a bit (`e ≈ 0`), the bit stays at its
+  exact source value.
+- If they disagree (`e` large) and the bit is inside the mask, `Q_edit` moves
+  toward the target CFG probability.
+- No source anchor parameter, no confidence margin, no contrast threshold.
+- Default soft edit state: `b_soft = 2*Q_edit - 1` → continuous BSQ code.
+  With `USE_SOFT_EDIT=0`, hard decision `Q_edit > 0.5` is used.
+
+## Residual gate (all scales)
+
+At the final VAE latent grid with mask gate `G`:
+
+```text
+c_out_k = c_src_k + G * (up(c_edit_k) - up(c_src_k))
+```
+
+Outside the mask, `G=0`, so the accumulated residual is exactly the source. Inside
+the mask the edit is written. Final latent = sum of all gated residuals → VAE decode.
+
+## Refine phase (scales 8–13)
+
+Target-prompt CFG sampling with `CFG=4`, `TAU=0.5`, `TOP_K=900`, `TOP_P=0.97`,
+followed by the same residual gate.
 
 ## Retain-object labels
 
-`data/PIE_Bench/retain_object.json` and `retain_object.csv` contain the
-`retain_object` flag for all 700 cases; `index.csv` has the same columns.
-
-- `true` (187 cases): same source object identity kept (pose, expression, color,
-  material, state, shape, size, local content edits).
-- `false` (513 cases): object replacement, addition, deletion, background,
-  style, or other scene/weather/lighting transformation.
-
-In the editor, `retain_object=true` lets CGMA use source context inside the mask
-for low-contrast tokens (identity preservation); `retain_object=false` disables
-inside-mask source context while still keeping source context outside the mask.
-Set `USE_RETAIN_FLAG=0` to ignore the label.
+The 700 PIE-Bench retain labels remain in `data/PIE_Bench/retain_object.json`,
+`retain_object.csv`, and `index.csv`. They are **not used** by the editor in this
+unified version; they are used for the optional `RET=true/false` filter and for
+labels on the contact sheet.
 
 ## Files
 
 | File | Purpose |
 |---|---|
-| `infinity/models/space_var_editor.py` | editor engine (`SpaceVarConfig`, `space_var_edit`) |
-| `tools/run_pie_space_var.py` | PIE-Bench runner |
+| `infinity/models/space_var_editor.py` | simple unified editor (`SpaceVarConfig`, `space_var_edit`) |
+| `tools/run_pie_space_var.py` | PIE-Bench runner + contact sheet |
 | `scripts/pie_space_var.sh` | shell wrapper / env settings |
-| `tools/test_pie_space_var.py` | CPU mock test (no weights) |
-| `tools/label_pie_retain_object.py` | regenerate retain-object labels |
-
-## Pull and setup (server)
-
-```bash
-cd /workspace/LE-VAR
-git fetch origin cpam
-git checkout cpam
-git pull origin cpam
-```
-
-Use `/venv/main` or a dedicated `/workspace/levar-venv`; do **not** install into
-`/home/ubuntu/...`. Packages/weights follow `docs/PIE_MLN_MASK.md`:
-
-```bash
-# weights expected under weights/
-#   weights/infinity_2b_reg.pth
-#   weights/infinity_vae_d32reg.pth
-#   weights/flan-t5-xl/
-```
-
-Run CPU mock tests (no weights/GPU):
-
-```bash
-python3 tools/test_pie_space_var.py
-```
+| `tools/test_pie_space_var.py` | CPU mock test |
+| `docs/SPACE_VAR_RUNBOOK.md` | setup and run commands |
 
 ## Run
 
 ```bash
-# 5 cases
-CASES=5 OUT_DIR=outputs/pie_space_var_5 bash scripts/pie_space_var.sh
-
-# 20 retain-only cases
-CASES=20 RET=true OUT_DIR=outputs/pie_space_var_ret20 bash scripts/pie_space_var.sh
-
-# all 700
-CASES=all OUT_DIR=outputs/pie_space_var_all bash scripts/pie_space_var.sh
-
-# ablation: no CGMA / no residual gate / no soft edit
-CASES=20 USE_CGMA=0 OUT_DIR=outputs/ablate_nocgma bash scripts/pie_space_var.sh
-CASES=20 USE_RESIDUAL_GATE=0 OUT_DIR=outputs/ablate_nogate bash scripts/pie_space_var.sh
-CASES=20 USE_SOFT_EDIT=0 OUT_DIR=outputs/ablate_hard bash scripts/pie_space_var.sh
+CASES=5 OUT_DIR=outputs/space_var_5 bash scripts/pie_space_var.sh
+CASES=20 RET=true OUT_DIR=outputs/space_var_ret20 bash scripts/pie_space_var.sh
+CASES=all OUT_DIR=outputs/space_var_all bash scripts/pie_space_var.sh
 ```
 
-### Environment options
+Options:
 
 | Env | Default | Meaning |
 |---|---|---|
-| `CASES` | `all` | number of cases or `all` (or `LIMIT`) |
-| `RET` | `all` | `all`, `true`, `false` retain-object filter |
+| `CASES` | `all` | number of cases or `all` |
+| `RET` | `all` | `all`, `true`, `false` (dataset filter only) |
 | `OUT_DIR` | `outputs/pie_space_var` | output directory |
-| `ANCHOR_END` | `0` | last source-anchored scale (1-based); `0` = edit from scale 1, no source copy |
-| `EDIT_END` | `7` | last differential-edit scale (1-based) |
-| `ETA_SCHEDULE` | `1.0,1.0,1.0,1.0,1.0,1.0,1.0` | per-scale edit strength over edit scales (all 1.0) |
-| `EDIT_MODE` | `target` | `target`: target-prompt CFG probability inside mask; `differential`: old anchored `Q_t − Q_s` mode |
-| `EDIT_STRENGTH` | `0.5` | blend strength toward target probability inside mask (`w = eta·M·strength`) |
-| `CONTRAST_GATE` | `0.05` | per-bit gate `min(1, |Q_t − Q_s| / gate)`; `0` disables; larger preserves more |
-| `SOURCE_RHO` | `0.80` | source-bit anchor probability (lower = stronger edit) |
-| `CONF_MARGIN` | `0.0` | disabled; set >0 to revert bits with `|Q_edit - 0.5| < margin` to source anchor |
-| `COARSE_MASK_FULL` | `2` | first N scales use full edit gate instead of area-averaged coarse mask |
-| `USE_SOFT_EDIT` | `1` | continuous expected-bit edit state |
-| `USE_CGMA` | `1` | contrast-gated mutual attention |
-| `CGMA_LAMBDA` | `0.25` | source-context mixing strength |
-| `CGMA_LAYER_START/END` | `0/-1` | 0-based block range; `-1` = last block |
-| `CGMA_ROWS` | `e` | apply CGMA to target row only or `eu` (target+null) |
-| `USE_RETAIN_FLAG` | `1` | use dataset `retain_object` flag for inside-mask CGMA |
-| `USE_RESIDUAL_GATE` | `1` | mask-gated residual writing |
-| `GATE_DILATE/BLUR` | `0/0` | mask dilation / blur at mask resolution |
-| `PROBE_EDITABILITY` | `1` | teacher-forced source-prefix contrast probe |
-| `CFG`, `TAU`, `SEED`, `TOP_K`, `TOP_P` | `4/0.5/0/900/0.97` (2B) | sampling settings |
-| `SHEET_COLS` | `2` | columns in `compare_sheet.png` (`0` disables) |
-| `SHEET_CELL_WIDTH` | `900` | width of one compare cell in pixels |
-| `SHEET_MAX_CASES` | `40` | max cases per contact-sheet image; larger runs split into `compare_sheet_001.png`, ... |
+| `USE_SOFT_EDIT` | `1` | continuous expected-bit edit state; `0` = hard threshold |
+| `USE_RESIDUAL_GATE` | `1` | source residual outside mask |
+| `GATE_DILATE/BLUR` | `0/0` | optional mask dilation / box blur |
+| `CFG`, `TAU`, `TOP_K`, `TOP_P`, `SEED` | `4/0.5/900/0.97/0` (2B) | sampling |
+| `SHEET_COLS` | `2` | columns in contact sheet (`0` disables) |
+| `SHEET_CELL_WIDTH` | `900` | width of one compare cell |
+| `SHEET_MAX_CASES` | `40` | max cases per contact-sheet image |
 
-## Outputs
-
-Per case `<out_dir>/<case_id>/`:
-
-- `edited.png` — edited image
-- `compare.png` — source | source + given mask | edited
-- `meta.json` — retain flag, prompts, config, per-scale phase info
-
-Plus one contact sheet in `OUT_DIR`:
-
-- `compare_sheet.png` — grid of all `compare.png` images from the run (labels:
-  case id, retain flag, type, instruction). If more than `SHEET_MAX_CASES` cases
-  are selected, split into `compare_sheet_001.png`, `compare_sheet_002.png`, ...
-
-## Method details
-
-For scale `k` in the edit phase (1..7 by default; 4..7 when `ANCHOR_END=3`), with shared edited prefix `Z_<k^e`:
-
-1. Run target and source prompts on the same edited prefix to get per-bit
-   probabilities `Q_k^t`, `Q_k^s`; contrast `D_k = Q_k^t - Q_k^s`.
-2. Source-bit anchor `A_k = rho` if source bit is 1 else `1-rho`.
-   Default `EDIT_MODE=target`: `Q_edit = A_k + w (Q_k^{cfg} - A_k)` with
-   `w = clip(eta_k M_k EDIT_STRENGTH · gate_k, 0, 1)` where `Q_k^{cfg}` is the target-prompt CFG bit
-   probability on the edited prefix. `EDIT_MODE=differential` uses
-   `Q_edit = clip(A_k + eta_k M_k (Q_k^t - Q_k^s), 0, 1)`.
-   Confidence margin is disabled by default (`conf_margin=0`).
-3. Soft code `c_edit = (2 Q_edit - 1)/sqrt(32)` is fed forward (no hard
-   quantization in the edit phase).
-4. CGMA: self-attention queries come from the target row; keys/values are mixed
-   with the teacher-forced source row using
-   `Gamma_k(i) = lambda [1 - M_k(i) e_k(i)]` for `retain_object=true` and
-   `lambda [1 - M_k(i)]` otherwise. `e_k` is a prompt-contrast editability map
-   from a teacher-forced source-prefix probe.
-5. Residual gate at the finest VAE grid:
-   `c_out_k = c_src_k + G * (up(c_edit_k) - up(c_src_k))`.
-
-For scales 8..13, standard target-prompt CFG sampling is used with the same
-residual gate. Final latent is the sum of gated residuals and is VAE-decoded.
-With `ANCHOR_END=0` no source residual is copied; source information enters only
-through the source-bit anchor `A_k`, CGMA source attention, and the outside-mask
-residual gate.
+Outputs per case: `edited.png`, `compare.png`, `meta.json`; plus
+`OUT_DIR/compare_sheet.png` (or split sheets for larger runs).
