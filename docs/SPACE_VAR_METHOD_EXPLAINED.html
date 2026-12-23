@@ -65,7 +65,7 @@
     <div class="arrow">→</div>
     <div class="step"><span class="k">Encode</span>Infinity BSQ VAE<br>exact source bits<br>r<sub>k</sub><sup>src</sup> for 13 scales</div>
     <div class="arrow">→</div>
-    <div class="step" style="background:#edf6f1;"><span class="k">Scales 1–7 · Edit</span>3 rows: E, U, C<br>A = source anchor<br>gate = min(1, |Q<sub>t</sub>−Q<sub>s</sub>|/0.05)<br>Q<sub>edit</sub> = A + M·0.5·gate·(Q<sub>cfg</sub>−A)</div>
+    <div class="step" style="background:#edf6f1;"><span class="k">Scales 1–7 · Edit</span>4 rows: E, U, C, S<br>CGMA source attention<br>A = source anchor<br>gate = min(1, |Q<sub>t</sub>−Q<sub>s</sub>|/0.05)<br>Q<sub>edit</sub> = A + M·0.5·gate·(Q<sub>cfg</sub>−A)</div>
     <div class="arrow">→</div>
     <div class="step" style="background:#fff3e2;"><span class="k">Scales 8–13 · Refine</span>Target CFG sampling<br>sample bits<br>residual gate outside M</div>
     <div class="arrow">→</div>
@@ -89,7 +89,7 @@
     <span class="eq">w<sub>k</sub>(i,b) = clamp( M<sub>eff</sub>(i) · 0.5 · gate, 0, 1 )</span><br>
     <span class="eq">Q<sub>k</sub><sup>edit</sup>(i,b) = A<sub>k</sub>(i,b) + w<sub>k</sub> · (Q<sub>k</sub><sup>cfg</sup>(i,b) − A<sub>k</sub>(i,b))</span>
   </div>
-  <p class="small muted">No CGMA, no probe, no retain_object branch, no confidence margin. Three simple defaults: anchor 0.80, blend 0.5, contrast gate 0.05.</p>
+  <p class="small muted">Unified CPAM/MasaCtrl source attention (CGMA) is applied on top as one rule for all cases: no retain_object branch, no probe, no confidence margin. Defaults: anchor 0.80, blend 0.5, contrast gate 0.05, CGMA λ=0.25, scales≥3, blocks≥14.</p>
 
   <div class="grid3">
     <div class="box green"><b>If prompts agree on a bit</b><br>e ≈ 0 → gate=0 → w=0 → Q<sub>edit</sub> = A (stays at source anchor). Source identity stays.</div>
@@ -110,14 +110,15 @@
     <li><b>M<sub>eff</sub></b>: scales 1–2 use M<sub>eff</sub>=1 (1×1 and 2×2 tokens cannot separate object/background); scales 3–7 use area-pooled mask at that scale. <b>G</b> is the mask at final VAE grid for the residual gate.</li>
   </ul>
 
-  <h3>Step 2 — Run three rows on edit scales 1–7</h3>
+  <h3>Step 2 — Run four rows on edit scales 1–7</h3>
   <table>
     <tr><th style="width:9%">Row</th><th style="width:24%">Prompt</th><th style="width:27%">Visual prefix</th><th>Used for</th></tr>
     <tr><td class="num">E</td><td>Target prompt c<sub>t</sub></td><td>Current edited prefix</td><td>Raw target probability Q<sub>t</sub>; with row U gives target CFG probability Q<sub>cfg</sub>.</td></tr>
     <tr><td class="num">U</td><td>Null prompt</td><td>Current edited prefix</td><td>CFG unconditional branch: <span class="mono">CFG·E + (1−CFG)·U</span>.</td></tr>
-    <tr><td class="num">C</td><td>Source prompt c<sub>s</sub></td><td>Current edited prefix</td><td>Source-prompt probability Q<sub>s</sub> on the same visual prefix. Used only for contrast e = |Q<sub>t</sub>−Q<sub>s</sub>|.</td></tr>
+    <tr><td class="num">C</td><td>Source prompt c<sub>s</sub></td><td>Current edited prefix</td><td>Source-prompt probability Q<sub>s</sub> on the same visual prefix. Used for contrast e = |Q<sub>t</sub>−Q<sub>s</sub>|.</td></tr>
+    <tr><td class="num">S</td><td>Source prompt c<sub>s</sub></td><td>Teacher-forced source prefix</td><td>Source self-attention <b>K<sub>S</sub>, V<sub>S</sub></b> for unified CPAM attention (CGMA).</td></tr>
   </table>
-  <p class="small muted">After scale 7 row C is dropped; scales 8–13 keep only rows E and U.</p>
+  <p class="small muted">After scale 7 rows C and S are dropped; scales 8–13 keep only rows E and U.</p>
 
   <h3>Step 3 — Compute Q<sub>edit</sub></h3>
   <div class="formula">
@@ -200,7 +201,7 @@ Input: source image I_s, source prompt c_s, target prompt c_t, edit mask M<br>
   <h2>retain_object = true vs false: now the SAME method</h2>
 
   <div class="box green">
-    <b>Short answer:</b> the editor no longer branches on <span class="mono">retain_object</span>. Both labels use the exact same formula, rows E/U/C, mask gate, and residual gate. The flag is kept only as dataset metadata for filtering the run (<span class="mono">RET=true/false</span>) and for contact-sheet labels.
+    <b>Short answer:</b> the editor no longer branches on <span class="mono">retain_object</span>. Both labels use the exact same formula, rows E/U/C/S (with unified CGMA), mask gate, and residual gate. The flag is kept only as dataset metadata for filtering the run (<span class="mono">RET=true/false</span>) and for contact-sheet labels.
   </div>
 
   <table>
@@ -210,7 +211,7 @@ Input: source image I_s, source prompt c_s, target prompt c_t, edit mask M<br>
     <tr><td><b>Prompt contrast e</b></td><td><span class="mono">|Q_t − Q_s|</span> on rows E and C</td><td><b>Same</b>; prompts that replace objects usually produce large contrast</td></tr>
     <tr><td><b>Source bit anchor</b></td><td>A = 0.80 if source bit=1 else 0.20</td><td><b>Same</b></td></tr>
     <tr><td><b>Mask gate M<sub>eff</sub></b></td><td>1 at scales 1–2; area mask scales 3–7</td><td><b>Same</b></td></tr>
-    <tr><td><b>CGMA / source attention</b></td><td>Removed</td><td>Removed</td></tr>
+    <tr><td><b>CGMA / source attention</b></td><td>Unified: Γ = λ(1 − M·d<sub>prev</sub>)</td><td><b>Same unified rule</b>; no retain branch</td></tr>
     <tr><td><b>Editability probe</b></td><td>Removed</td><td>Removed</td></tr>
     <tr><td><b>Soft edit state</b></td><td>Continuous 2Q−1 by default</td><td><b>Same</b></td></tr>
     <tr><td><b>Residual gate outside M</b></td><td>Source residual exactly</td><td><b>Same</b></td></tr>
@@ -239,9 +240,9 @@ Input: source image I_s, source prompt c_s, target prompt c_t, edit mask M<br>
   <h3>What changed from the previous complex version</h3>
   <table>
     <tr><th>Previous version</th><th>Simple unified version</th></tr>
-    <tr><td>Separate CGMA source attention, probe editability map, retain_object branch</td><td>Removed; one formula for all cases</td></tr>
-    <tr><td>Source anchor ρ=0.80, edit_strength=0.5, contrast_gate=0.05, confidence margin</td><td>Replaced by exact source bit + unthresholded prompt contrast e</td></tr>
-    <tr><td>4 rows (E,U,C,S) + source row K/V mixing</td><td>3 rows (E,U,C); after scale 7 only E,U</td></tr>
+    <tr><td>Separate retain_object CGMA branch + probe editability map</td><td>Removed; one unified CGMA gate for all cases</td></tr>
+    <tr><td>Old source anchor / contrast gate values</td><td>Kept simple: anchor 0.80, strength 0.5, contrast gate 0.05</td></tr>
+    <tr><td>4 rows (E,U,C,S) with CGMA source K/V mixing</td><td>Restored: full CGMA with 4 rows; after scale 7 only E,U</td></tr>
     <tr><td>retain_object changed CGMA inside mask</td><td>retain_object is not used by the method at all</td></tr>
   </table>
 </div>
@@ -267,6 +268,7 @@ Input: source image I_s, source prompt c_s, target prompt c_t, edit mask M<br>
     <tr><td><span class="mono">CASES</span></td><td><span class="mono">all</span></td><td>number of cases or all</td></tr>
     <tr><td><span class="mono">RET</span></td><td><span class="mono">all</span></td><td>all / true / false — dataset filter only</td></tr>
     <tr><td><span class="mono">SOURCE_RHO / EDIT_STRENGTH / CONTRAST_GATE</span></td><td><span class="mono">0.80 / 0.5 / 0.05</span></td><td>source anchor, target blend strength, contrast gate scale</td></tr>
+    <tr><td><span class="mono">USE_CGMA / CGMA_LAMBDA / CGMA_START_SCALE / CGMA_LAYER_START</span></td><td><span class="mono">1 / 0.25 / 3 / 14</span></td><td>unified CPAM/MasaCtrl source attention (same for all cases)</td></tr>
     <tr><td><span class="mono">USE_SOFT_EDIT</span></td><td><span class="mono">1</span></td><td>1 continuous expected-bit state; 0 hard threshold</td></tr>
     <tr><td><span class="mono">USE_RESIDUAL_GATE</span></td><td><span class="mono">1</span></td><td>source residual outside mask</td></tr>
     <tr><td><span class="mono">CFG / TAU / TOP_K / TOP_P / SEED</span></td><td><span class="mono">4 / 0.5 / 900 / 0.97 / 0</span></td><td>sampling (Infinity-2B defaults)</td></tr>
@@ -294,7 +296,8 @@ Input: source image I_s, source prompt c_s, target prompt c_t, edit mask M<br>
       <li><b>Prompt contrast gate = min(1, |Q_target_raw − Q_source_raw|/0.05)</b> decides whether a bit is editable; blend weight is 0.5 inside mask.</li>
       <li><b>Mask M</b> limits where the edit is written; scales 1–2 use full gate because of grid resolution; residual gate G forces source outside mask at every scale.</li>
       <li><b>Scales 8–13</b> refine target detail with target CFG sampling, same residual gate.</li>
-      <li><b>retain_object true/false is no longer a method branch</b>; both use this same algorithm. The flag is only dataset metadata/filter.</li>
+      <li><b>Unified CGMA (CPAM/MasaCtrl source attention)</b> mixes source K/V into target self-attention using Γ = λ(1 − M·d) for all cases; <b>retain_object true/false is not a method branch</b>.</li>
+      <li><b>retain_object</b> is only dataset metadata/filter; both labels use this same algorithm.</li>
     </ol>
   </div>
   <div class="footer-note">Code: <span class="mono">infinity/models/space_var_editor.py</span> · runner: <span class="mono">tools/run_pie_space_var.py</span> · docs: <span class="mono">docs/SPACE_VAR_RUNBOOK.md</span></div>

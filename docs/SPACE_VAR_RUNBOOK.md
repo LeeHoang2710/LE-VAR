@@ -3,7 +3,7 @@
 Branch: `cpam`  
 Dataset: original PIE-Bench, 700 cases in `data/PIE_Bench/`  
 Backbone: Infinity-2B (default) or Infinity-8B  
-Method: **simple unified SPACE-VAR** — scales 1–7 edit, scales 8–13 refine, same rule for all cases.
+Method: **SPACE-VAR with unified CPAM/MasaCtrl source attention (CGMA)** — scales 1–7 edit, scales 8–13 refine, same rule for all cases.
 
 Illustrated explainer: `docs/SPACE_VAR_METHOD_EXPLAINED.pdf` (source: `docs/SPACE_VAR_METHOD_EXPLAINED.html`).
 
@@ -114,6 +114,10 @@ SHEET_COLS=0 ...  # disable contact sheet
 | `USE_SOFT_EDIT` | `1` | continuous expected-bit edit state; `0` = hard threshold |
 | `USE_RESIDUAL_GATE` | `1` | source residual outside mask |
 | `GATE_DILATE/BLUR` | `0/0` | optional mask dilation / box blur |
+| `USE_CGMA` | `1` | CPAM/MasaCtrl source-attention mixing |
+| `CGMA_LAMBDA` | `0.25` | source-attention strength |
+| `CGMA_START_SCALE` | `3` | first scale with CGMA |
+| `CGMA_LAYER_START/END` | `14/-1` | 0-based block range |
 | `CFG` | `4` | CFG scale |
 | `TAU` | `0.5` | sampling temperature |
 | `TOP_K` | `900` | top-k |
@@ -191,6 +195,15 @@ All scales:
 
 ```text
 c_out_k = c_src_k + G * (up(c_edit_k) - up(c_src_k))
+```
+
+CGMA (CPAM/MasaCtrl source attention):
+
+```text
+d_prev = upsample(mean_b |Q_cfg - A| from previous scale)
+Gamma  = lambda * (1 - M_eff * d_prev)          # same rule for every case
+out_E  = (1 - Gamma)*Attn(q_E; K_E, V_E)
+       + Gamma*Attn(q_E; K_S, V_S)               # source row S teacher-forced
 ```
 
 `retain_object` labels are not used in the edit rule; the same pipeline is applied

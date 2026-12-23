@@ -7,6 +7,15 @@ One pipeline for all 700 cases; no retain_object branch.
   Scales 8-13 (refine): target-prompt CFG sampling.
   All scales:           residual gate writes source residual outside the edit mask.
 
+CPAM/MasaCtrl attention (CGMA):
+  A teacher-forced source row S supplies source K/V. At scales >= 3 and late
+  Transformer blocks, target-row E self-attention is mixed with source attention:
+      out_E = (1-Gamma)*Attn(q_E; K_E, V_E) + Gamma*Attn(q_E; K_S, V_S)
+      Gamma  = lambda * (1 - M_eff * d_prev)
+  where d_prev is the previous-scale per-token target shift
+  mean_b |Q_cfg - A|, upsampled to the current grid. This is one unified rule
+  for all cases (no retain_object branch).
+
 Definitions:
   * Q_target_cfg: target-prompt CFG bit probability (class 1), given the current prefix.
   * Q_target_raw / Q_source_raw: raw target/source prompt bit probabilities on the
@@ -23,9 +32,11 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import numpy as np
 import torch
 import torch.nn.functional as F
+from torch.nn.functional import scaled_dot_product_attention as slow_attn
 
+from infinity.models.basic import apply_rotary_emb
 from infinity.models.mln_mask import (
-    _block_forward, _chunks, _reset_kv_cache, _sample_bits,
+    _chunks, _reset_kv_cache, _sample_bits,
     bits_to_tokens, encode_text, pack_kv,
 )
 
@@ -40,6 +51,11 @@ class SpaceVarConfig:
     use_residual_gate: bool = True
     gate_dilate: int = 0                # pixels at mask resolution (0 = off)
     gate_blur: int = 0                  # odd box blur kernel (0 = off)
+    use_cgma: bool = True               # CPAM/MasaCtrl source-attention mixing
+    cgma_lambda: float = 0.25           # source-attention mixing strength
+    cgma_start_scale: int = 3           # 1-based first scale with CGMA
+    cgma_layer_start: int = 14          # 0-based inclusive first CGMA block
+    cgma_layer_end: int = -1            # 0-based inclusive last CGMA block; -1 = all remaining
     cfg: float = 4.0
     tau: float = 0.5
     top_k: int = 900
@@ -102,16 +118,74 @@ def _upsample_codes(codes: torch.Tensor, final_size, up_mode: str) -> torch.Tens
     return F.interpolate(codes, size=fsize, mode=up_mode)
 
 
-def _forward_scale_plain(model, stage, gss, scale_schedule, rope_grid, si, packed_ca):
+def _self_attention_mix(sa, x, scale_schedule, rope_grid, si, cgma=None):
+    """Infinity self-attention with optional CPAM/MasaCtrl source-KV mixing."""
+    if getattr(sa, 'using_flash', False):
+        raise RuntimeError('SPACE-VAR expects non-flash self-attention layout')
+    B, L, C = x.shape
+    qkv = F.linear(
+        input=x, weight=sa.mat_qkv.weight,
+        bias=torch.cat((sa.q_bias, sa.zero_k_bias, sa.v_bias)),
+    ).view(B, L, 3, sa.num_heads, sa.head_dim)
+    q, k, v = qkv.permute(2, 0, 3, 1, 4).unbind(dim=0)          # [B,H,L,c]
+    if sa.cos_attn:
+        scale_mul = sa.scale_mul_1H11.clamp_max(sa.max_scale_mul).exp()
+        q = F.normalize(q, dim=-1, eps=1e-12).mul(scale_mul).contiguous()
+        k = F.normalize(k, dim=-1, eps=1e-12).contiguous()
+        v = v.contiguous()
+    else:
+        q, k, v = q.contiguous(), k.contiguous(), v.contiguous()
+    q, k = apply_rotary_emb(q, k, scale_schedule, rope_grid,
+                            sa.pad_to_multiplier, sa.rope2d_normalized_by_hw, si)
+    if sa.caching:
+        if sa.cached_k is None:
+            sa.cached_k, sa.cached_v = k, v
+        else:
+            k = sa.cached_k = torch.cat((sa.cached_k, k), dim=2)
+            v = sa.cached_v = torch.cat((sa.cached_v, v), dim=2)
+    oup = slow_attn(query=q, key=k, value=v, scale=sa.scale,
+                    attn_mask=None, dropout_p=0)                # [B,H,L,c]
+    if cgma is not None and cgma.get('gamma') is not None:
+        gamma = cgma['gamma'].to(device=oup.device, dtype=oup.dtype).view(1, 1, L, 1).clamp(0, 1)
+        src_row = int(cgma['src_row'])
+        k_src = k[src_row:src_row + 1]
+        v_src = v[src_row:src_row + 1]
+        for r in cgma['rows']:
+            sr = slow_attn(query=q[r:r + 1], key=k_src, value=v_src, scale=sa.scale,
+                           attn_mask=None, dropout_p=0)
+            oup[r:r + 1] = (1.0 - gamma) * oup[r:r + 1] + gamma * sr
+    oup = oup.transpose(1, 2).reshape(B, L, C)
+    return sa.proj_drop(sa.proj(oup))
+
+
+def _block_forward_edit(blk, x, gss, scale_schedule, rope_grid, si, packed_ca, cgma=None):
+    with torch.autocast('cuda', enabled=False):
+        g = (blk.ada_gss + gss).float()
+        gamma1, gamma2, scale1, scale2, shift1, shift2 = g.unbind(2)
+    x_sa = blk.ln_wo_grad(x.float()) * scale1.add(1) + shift1
+    x_sa = _self_attention_mix(blk.sa, x_sa, scale_schedule, rope_grid, si, cgma)
+    x = x + blk.drop_path(x_sa.float() * gamma1)
+    xn = blk.ca_norm(x)
+    ca_out = blk.ca(xn, packed_ca).float()
+    x = x + ca_out.float() * (blk.ca_gamma if torch.is_tensor(blk.ca_gamma) else blk.ca_gamma)
+    x_ffn = blk.ln_wo_grad(x.float()) * scale2.add(1) + shift2
+    x = x + blk.drop_path(blk.ffn(x_ffn).float() * gamma2)
+    return x
+
+
+def _forward_scale_edit(model, stage, gss, scale_schedule, rope_grid, si, packed_ca,
+                        cgma_block=None):
     chunks = _chunks(model)
+    layer_idx = 0
     for chunk_idx, chunk in enumerate(chunks):
         if ((model.add_lvl_embeding_only_first_block and chunk_idx == 0)
                 or not model.add_lvl_embeding_only_first_block):
             stage = model.add_lvl_embeding(stage, si, scale_schedule, need_to_pad=0)
         for blk in chunk:
-            def ca_fn(b, xn):
-                return b.ca(xn, packed_ca).float()
-            stage = _block_forward(blk, stage, gss, scale_schedule, rope_grid, si, ca_fn)
+            cg = None if cgma_block is None else cgma_block.get(layer_idx)
+            stage = _block_forward_edit(blk, stage, gss, scale_schedule, rope_grid, si,
+                                        packed_ca, cg)
+            layer_idx += 1
     return stage
 
 
@@ -134,8 +208,12 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
     _, fh, fw = final_size
     up_mode = vae.quantizer.z_interplote_up
     rope_grid = model.rope2d_freqs_grid
+    total_blocks = len([b for ch in _chunks(model) for b in ch])
+    cgma_l0 = max(0, int(cfg.cgma_layer_start))
+    cgma_l1 = total_blocks - 1 if int(cfg.cgma_layer_end) < 0 else min(total_blocks - 1, int(cfg.cgma_layer_end))
+    cgma_layers = set(range(cgma_l0, cgma_l1 + 1)) if cgma_l1 >= cgma_l0 else set()
 
-    # Three rows during edit: E target prompt, U null prompt, C source prompt on edit prefix.
+    # Four rows during edit: E target, U null, C source-on-edit-prefix, S source-on-source-prefix.
     lt = int(tgt_text_cond[1][0])
     kv_tgt_raw = tgt_text_cond[0]
     kv_null_raw = model.cfg_uncond[:lt].to(device=device, dtype=kv_tgt_raw.dtype)
@@ -148,17 +226,18 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
     cond_src, kvp_src = encode_text(model, kv_src_raw)
     cond_tgt, cond_null, cond_src = cond_tgt.float(), cond_null.float(), cond_src.float()
     kvp_tgt, kvp_null, kvp_src = kvp_tgt.float(), kvp_null.float(), kvp_src.float()
-    cond_rows = torch.cat([cond_tgt, cond_null, cond_src], dim=0)
+    cond_rows = torch.cat([cond_tgt, cond_null, cond_src, cond_src], dim=0)
     with torch.autocast('cuda', enabled=False):
         gss = model.shared_ada_lin(cond_rows.float()).float().contiguous()
-    packed_rows = pack_kv([kvp_tgt, kvp_null, kvp_src])
+    packed_rows = pack_kv([kvp_tgt, kvp_null, kvp_src, kvp_src])
 
     _reset_kv_cache(model, True)
-    stage = cond_rows.unsqueeze(1) + model.pos_start.expand(3, 1, -1)
+    stage = cond_rows.unsqueeze(1) + model.pos_start.expand(4, 1, -1)
     summed_edit = None
     summed_src = None
     scales_info: List[dict] = []
     mask_np: Dict[int, np.ndarray] = {}
+    prev_demand = None
 
     try:
         for si, pn in enumerate(scale_schedule):
@@ -171,15 +250,29 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
             # 1x1 and 2x2 cannot separate edit/background; use a full edit gate there.
             m_eff = torch.ones_like(m_tok) if si < 2 else m_tok
 
-            stage = _forward_scale_plain(
-                model, stage, gss, scale_schedule, rope_grid, si, packed_rows)
+            in_edit = si < edit_si_end
+            cgma_block = None
+            if (cfg.use_cgma and in_edit and prev_demand is not None
+                    and (si + 1) >= int(cfg.cgma_start_scale)
+                    and cgma_layers and float(cfg.cgma_lambda) > 0):
+                d_cur = F.interpolate(
+                    prev_demand[None, None].float(), size=(pn_h, pn_w),
+                    mode='bilinear', align_corners=False)[0, 0].clamp(0.0, 1.0)
+                gamma = (float(cfg.cgma_lambda) *
+                         (1.0 - m_eff.to(d_cur.device, d_cur.dtype) * d_cur)).clamp(0.0, 1.0)
+                gamma = gamma.reshape(-1).to(device)
+                cgma_block = {li: dict(gamma=gamma, rows=[0], src_row=3)
+                              for li in cgma_layers}
+
+            stage = _forward_scale_edit(
+                model, stage, gss, scale_schedule, rope_grid, si, packed_rows,
+                cgma_block if stage.shape[0] >= 4 else None)
 
             bits_src_vae = src_bits[si].to(device).reshape(1, 1, vh, vw, -1)
             codes_src = _codes_from_bits(vae, bits_src_vae)
             up_src = _upsample_codes(codes_src, final_size, up_mode)
             summed_src = up_src if summed_src is None else summed_src + up_src
 
-            in_edit = si < edit_si_end
             info = dict(si=si, scale=si + 1, grid=[pn_h, pn_w],
                         phase='edit' if in_edit else 'refine')
             if in_edit:
@@ -214,6 +307,9 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                 codes_edit = _codes_from_bits(vae, q_vae_bits)
                 info['edit_frac'] = float(((Q_edit > 0.5).float() != src_tok).float().mean().item())
                 info['contrast_mean'] = float(e.mean().item())
+                d_tok = (q_cfg - A).abs().mean(-1)
+                info['demand_mean'] = float(d_tok.mean().item())
+                prev_demand = d_tok.reshape(pn_h, pn_w).detach()
             else:
                 logits_rows = model.get_logits(stage[:2], cond_rows[:2]).float()
                 L = int(logits_rows.shape[1])
@@ -242,7 +338,7 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
 
             if si != n - 1:
                 tok_edit = bits_to_tokens(model, summed_edit, vae_scale_schedule[si + 1], up_mode)
-                if (si == edit_si_end - 1) and (edit_si_end < n) and stage.shape[0] == 3:
+                if (si == edit_si_end - 1) and (edit_si_end < n) and stage.shape[0] == 4:
                     # edit phase finished: keep only target E and null U rows
                     for ch in _chunks(model):
                         for blk in ch:
@@ -257,7 +353,8 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                 elif gss.shape[0] == 2:
                     stage = torch.cat([tok_edit, tok_edit], dim=0)
                 else:
-                    stage = torch.cat([tok_edit, tok_edit, tok_edit], dim=0)
+                    tok_src = bits_to_tokens(model, summed_src, vae_scale_schedule[si + 1], up_mode)
+                    stage = torch.cat([tok_edit, tok_edit, tok_edit, tok_src], dim=0)
     finally:
         _reset_kv_cache(model, False)
 
