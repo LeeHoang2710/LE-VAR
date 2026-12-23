@@ -3,6 +3,8 @@
 Branch: `cpam`  
 Dataset: original PIE-Bench, 700 cases in `data/PIE_Bench/`  
 Backbone: Infinity-2B (default) or Infinity-8B  
+Step-by-step illustrated explainer: `docs/SPACE_VAR_METHOD_EXPLAINED.pdf` (source: `docs/SPACE_VAR_METHOD_EXPLAINED.html`).
+
 Method: **SPACE-VAR** — scales 1–7 contrast-gated mutual attention + soft differential edit (no source copy; editing starts at scale 1), scales 8–13 target refinement with mask-gated residual writing. Set `ANCHOR_END=3` for the old source-anchor-prefix variant.
 
 ## 1. Pull code

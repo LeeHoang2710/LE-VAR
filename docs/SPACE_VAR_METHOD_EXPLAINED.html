@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SPACE-VAR — Step-by-Step Methodology</title>
+<style>
+  @page { size: A4; margin: 10mm 11mm 11mm 11mm; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: "DejaVu Sans", "Liberation Sans", Arial, sans-serif;
+    color: #1d211f; font-size: 9.15pt; line-height: 1.32;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact;
+  }
+  .page { page-break-after: always; break-after: page; }
+  .page:last-child { page-break-after: auto; break-after: auto; }
+  h1 { font-size: 20.5pt; margin: 0 0 2.5mm; line-height: 1.12; color: #163c31; }
+  h2 { font-size: 13.4pt; margin: 0 0 2mm; color: #163c31; border-bottom: 2px solid #cfe0d7; padding-bottom: 1.5mm; }
+  h3 { font-size: 10.6pt; margin: 2.4mm 0 1mm; color: #1d5c4a; }
+  p { margin: 1mm 0; }
+  ul, ol { margin: 1mm 0 1mm 4mm; padding-left: 3.5mm; }
+  li { margin: 0.35mm 0; }
+  .lead { font-size: 10.4pt; color: #37453f; }
+  .muted { color: #68746e; }
+  .small { font-size: 8.2pt; }
+  .mono { font-family: "DejaVu Sans Mono", "Liberation Mono", monospace; font-size: 8.4pt; }
+  .page-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 1.5mm; color: #68746e; font-size: 8pt; letter-spacing: .03em; text-transform: uppercase; }
+  .box { background: #f7f5ef; border: 1px solid #ded8cb; border-radius: 2.5mm; padding: 2mm 2.6mm; margin: 1.6mm 0; }
+  .box.green { background: #edf6f1; border-color: #b9d8ca; }
+  .box.orange { background: #fff3e2; border-color: #f0c997; }
+  .box.red { background: #fbece8; border-color: #e7b7aa; }
+  .box.blue { background: #edf3fa; border-color: #b9cde3; }
+  .box h3 { margin-top: 0; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 2.2mm; }
+  .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 2.2mm; }
+  .grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2mm; }
+  table { width: 100%; border-collapse: collapse; margin: 1.4mm 0 2mm; font-size: 8.5pt; }
+  th, td { border: 1px solid #d8d3c6; padding: 1.15mm 1.5mm; text-align: left; vertical-align: top; }
+  th { background: #e6f0ea; color: #163c31; font-size: 8.4pt; }
+  td.num { text-align: center; font-weight: 600; white-space: nowrap; }
+  .pill { display: inline-block; padding: .6mm 2mm; border-radius: 99px; font-size: 8.6pt; font-weight: 700; }
+  .pill.t { background: #d9efdf; color: #14562a; }
+  .pill.f { background: #f6dfd4; color: #7c3218; }
+  .flow { display: flex; align-items: stretch; gap: 1.6mm; margin: 2mm 0; }
+  .flow .step { flex: 1; background: #ffffff; border: 1.2px solid #bfd4c8; border-radius: 2.5mm; padding: 1.8mm; font-size: 8.3pt; }
+  .flow .step .k { font-weight: 700; color: #1d5c4a; display: block; margin-bottom: 1mm; }
+  .arrow { display: flex; align-items: center; font-size: 13pt; color: #1d5c4a; font-weight: 700; }
+  .formula { background: #f3f7f4; border-left: 2.5px solid #2b7a62; padding: 1.4mm 2.2mm; margin: 1.3mm 0; font-family: "DejaVu Sans Mono", monospace; font-size: 8.2pt; }
+  .formula .eq { font-size: 9pt; color: #123c30; }
+  .tag { font-weight: 700; color: #1d5c4a; }
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 3mm; }
+  .divider { height: 1px; background: #d8d3c6; margin: 3mm 0; }
+  .cover-band { height: 4.5mm; background: #1e2a26; border-radius: 1.5mm; margin-bottom: 3mm; }
+  .cover-sub { font-size: 11pt; color: #52615a; margin: 1.5mm 0 3.5mm; }
+  .kpi { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 3mm; margin-top: 4mm; }
+  .kpi .kbox { border: 1px solid #d8d3c6; border-radius: 3mm; padding: 3mm; background: #fff; }
+  .kpi .big { font-size: 18pt; font-weight: 700; color: #1d5c4a; display: block; }
+  .footer-note { margin-top: 2mm; font-size: 7.6pt; color: #7a857f; }
+  .pagebreak { page-break-before: always; break-before: page; }
+  .tight p { margin: 1mm 0; }
+  .tight li { margin: .4mm 0; }
+</style>
+</head>
+<body>
+
+<!-- ============================== PAGE 1 ============================== -->
+<div class="page">
+  <div class="cover-band"></div>
+  <h1>SPACE-VAR<br><span style="font-size:11.8pt;color:#3a5f51;font-weight:600;">Scale-Phase Anchor-Context Editing for Visual Autoregressive Models</span></h1>
+  <div class="cover-sub">A plain-language, step-by-step explanation of the current method and the difference between <span class="pill t">retain_object = true</span> and <span class="pill f">retain_object = false</span>.</div>
+
+  <div class="box green">
+    <b>One-sentence version</b><br>
+    SPACE-VAR edits an image with Infinity (a next-scale VAR model) by using the <b>target prompt</b> to propose changes on scales 1–7, using a <b>source anchor</b> and a <b>prompt-contrast gate</b> to decide which bits may change, adding <b>source attention</b> (CGMA) for identity depending on <span class="mono">retain_object</span>, and then refining scales 8–13 while forcing the residual outside the edit mask back to the source.
+  </div>
+
+  <h2>Big picture: the 13-scale pipeline</h2>
+  <div class="flow">
+    <div class="step"><span class="k">Inputs</span>Source image<br>Source prompt<br>Target prompt<br>Given edit mask M<br><span class="mono">retain_object</span></div>
+    <div class="arrow">→</div>
+    <div class="step"><span class="k">Encode source</span>Exact source BSQ bit tokens<br>for all 13 scales</div>
+    <div class="arrow">→</div>
+    <div class="step" style="background:#edf6f1;"><span class="k">Scales 1–7 · Edit</span>Target-CFG bit probability<br>+ source anchor A<br>+ contrast gate<br>+ CGMA (depends on retain flag)</div>
+    <div class="arrow">→</div>
+    <div class="step" style="background:#fff3e2;"><span class="k">Scales 8–13 · Refine</span>Target-prompt CFG sampling<br>+ source residual gate outside M</div>
+    <div class="arrow">→</div>
+    <div class="step"><span class="k">Decode</span>VAE decoder<br>→ edited image</div>
+  </div>
+
+  <table>
+    <tr><th style="width:18%">1-based scale</th><th style="width:20%">Grid</th><th>Role in SPACE-VAR / what happens</th><th style="width:17%">Current default</th></tr>
+    <tr><td class="num">1–2</td><td class="num">1×1, 2×2</td><td><b>Global layout &amp; color.</b> Target CFG proposes the global change. Mask gate is forced to 1 (<span class="mono">COARSE_MASK_FULL=2</span>) because a 1×1/2×2 token cannot spatially separate object and background. No CGMA.</td><td>Edit, no source copy</td></tr>
+    <tr><td class="num">3</td><td class="num">4×4</td><td><b>Identity scale.</b> Still edited from target prompt. Mask gate now uses the area-pooled mask. CGMA source attention is active in late Transformer blocks.</td><td>Edit + CGMA</td></tr>
+    <tr><td class="num">4–6</td><td class="num">6×6, 8×8, 12×12</td><td><b>Identity refinement + pose/action + local attribute.</b> Target CFG + source anchor + contrast gate; CGMA active in late blocks.</td><td>Edit + CGMA</td></tr>
+    <tr><td class="num">7</td><td class="num">16×16</td><td><b>Last edit scale / transition.</b> Same edit mechanism; after scale 7 the batch drops the source-prompt rows and keeps only E/U.</td><td>Edit, eta=1</td></tr>
+    <tr><td class="num">8–13</td><td class="num">20×20 … 64×64</td><td><b>Detail refinement.</b> Standard target-prompt CFG sampling. A position-wise residual gate writes source residual outside the mask and target residual inside.</td><td>Refine + residual gate</td></tr>
+  </table>
+
+  <div class="grid3">
+    <div class="box"><h3 style="margin-top:0">Default values (current run)</h3>
+      <div class="small mono">ANCHOR_END=0<br>EDIT_END=7<br>ETA_SCHEDULE=1,1,1,1,1,1,1<br>EDIT_MODE=target<br>EDIT_STRENGTH=0.5<br>CONTRAST_GATE=0.05<br>SOURCE_RHO=0.80<br>CONF_MARGIN=0</div>
+    </div>
+    <div class="box"><h3 style="margin-top:0">Attention / preservation</h3>
+      <div class="small mono">COARSE_MASK_FULL=2<br>USE_CGMA=1<br>CGMA_LAMBDA=0.25<br>CGMA_START_SCALE=3<br>CGMA_LAYER_START=14<br>CGMA_ROWS=e<br>USE_RETAIN_FLAG=1<br>USE_RESIDUAL_GATE=1</div>
+    </div>
+    <div class="box"><h3 style="margin-top:0">Sampling / state</h3>
+      <div class="small mono">USE_SOFT_EDIT=1<br>CFG=4<br>TAU=0.5<br>TOP_K=900<br>TOP_P=0.97<br>SEED=0<br>GATE_DILATE=0<br>GATE_BLUR=0</div>
+    </div>
+  </div>
+  <div class="footer-note">Current code: branch <span class="mono">cpam</span>, commit <span class="mono">fc76806</span>. Scale numbers are 1-based throughout.</div>
+</div>
+
+<!-- ============================== PAGE 2 ============================== -->
+<div class="page">
+  <div class="page-head"><span>SPACE-VAR — Step-by-step methodology</span><span>2 / 6</span></div>
+  <h2>Step 1 — Encode the source image and prepare the mask</h2>
+  <p>The source image is passed through Infinity's BSQ VAE to obtain <b>exact source bit tokens</b> for every scale:</p>
+  <div class="formula"><span class="eq">r<sub>k</sub><sup>src</sup> ∈ {0, 1}<sup>(h<sub>k</sub>×w<sub>k</sub>) × 32</sup> &nbsp;&nbsp; and &nbsp;&nbsp; c<sub>k</sub><sup>src</sup> = BSQ(r<sub>k</sub><sup>src</sup>)</span><br>
+  For 13 scales: 1×1, 2×2, 4×4, 6×6, 8×8, 12×12, 16×16, 20×20, 24×24, 32×32, 40×40, 48×48, 64×64.</div>
+  <p>Each spatial token has 32 binary bits (Infinity-2B). The VAE decoder reconstructs an image from the sum of all scale residuals: <span class="mono">Σ<sub>k</sub> up(c<sub>k</sub>)</span>.</p>
+
+  <div class="grid2">
+    <div class="box">
+      <h3>Given PIE-Bench mask M</h3>
+      <p>The mask is transformed with the same resize + center crop as the image. <b>1 = edit region, 0 = preserve.</b></p>
+      <ul class="tight">
+        <li><b>M<sub>k</sub></b>: soft mask on scale-k token grid (area pooled, value 0…1).</li>
+        <li><b>G</b>: soft mask resampled to the final VAE latent grid; used by the residual gate.</li>
+        <li>For scales 1–2: <b>M<sub>eff</sub> = 1</b> in the edit formula (<span class="mono">COARSE_MASK_FULL=2</span>) because the coarse grid cannot separate object/background.</li>
+        <li>For scales 3–7: <b>M<sub>eff</sub> = M<sub>k</sub></b>.</li>
+      </ul>
+    </div>
+    <div class="box orange">
+      <h3>Source anchor A<sub>k</sub></h3>
+      <p>A fixed prior probability that the bit should stay at its exact source value. It is <b>not</b> a model output.</p>
+      <div class="formula"><span class="eq">A<sub>k</sub>(i,b) = 0.80 if r<sub>k</sub><sup>src</sup>(i,b)=1<br>A<sub>k</sub>(i,b) = 0.20 if r<sub>k</sub><sup>src</sup>(i,b)=0</span></div>
+      <p class="small muted">Default <span class="mono">SOURCE_RHO=0.80</span>. The anchor is the starting point before applying the target edit. It makes every bit prefer its source value unless the target evidence is strong.</p>
+    </div>
+  </div>
+
+  <h2>Step 2 — Run four text/visual rows during the edit scales</h2>
+  <p>During scales 1–7, the same Transformer forward pass contains four rows. They share the same visual prefix for <b>E</b>, <b>U</b>, and <b>C</b>; row <b>S</b> uses the teacher-forced source visual prefix.</p>
+  <table>
+    <tr><th style="width:9%">Row</th><th style="width:22%">Text prompt</th><th style="width:28%">Visual prefix</th><th>What it is used for</th></tr>
+    <tr><td class="num">E</td><td>Target prompt c<sub>t</sub></td><td>Current edited prefix</td><td>Target prediction; with <b>U</b> gives target CFG probability <b>Q<sub>k</sub><sup>cfg</sup></b>. Also <b>Q<sub>k</sub><sup>t</sup></b> before CFG.</td></tr>
+    <tr><td class="num">U</td><td>Null prompt</td><td>Current edited prefix</td><td>Unconditional branch for CFG: <span class="mono">CFG·E + (1−CFG)·U</span>.</td></tr>
+    <tr><td class="num">C</td><td>Source prompt c<sub>s</sub></td><td>Current edited prefix</td><td>Source-prompt probability <b>Q<sub>k</sub><sup>s</sup></b> on the <b>same visual prefix</b> as E. Used to compute prompt contrast <span class="mono">D<sub>k</sub> = Q<sub>k</sub><sup>t</sup> − Q<sub>k</sub><sup>s</sup></span>.</td></tr>
+    <tr><td class="num">S</td><td>Source prompt c<sub>s</sub></td><td>Teacher-forced <b>source</b> prefix</td><td>Source keys/values <b>K<sub>S</sub>, V<sub>S</sub></b> for CGMA source attention. Not used for Q<sub>edit</sub>.</td></tr>
+  </table>
+
+  <div class="box blue">
+    <b>Why C and S are separate rows</b><br>
+    <b>C</b> answers: “With the <i>same current edited visual context</i>, how does the source prompt predict this bit?” That makes <span class="mono">D = Q<sub>t</sub> − Q<sub>s</sub></span> a clean prompt-induced change signal. <b>S</b> answers a different question: “What does the source image look like under the source prompt?” Its K/V are used only for source-context attention inside CGMA.
+  </div>
+
+  <div class="formula">
+    <span class="eq">logits<sub>cfg</sub> = 4 · (z<sub>E</sub> / 0.5) + (1 − 4) · (z<sub>U</sub> / 0.5)</span><br>
+    Q<sub>k</sub><sup>cfg</sup>(i,b) = P(bit=1 | logits<sub>cfg</sub>) &nbsp;&nbsp; (softmax over the two bit classes 0/1)<br>
+    Q<sub>k</sub><sup>t</sup>(i,b) = P(bit=1 | z<sub>E</sub>) &nbsp;&nbsp;&nbsp;&nbsp; Q<sub>k</sub><sup>s</sup>(i,b) = P(bit=1 | z<sub>C</sub>)<br>
+    D<sub>k</sub>(i,b) = Q<sub>k</sub><sup>t</sup>(i,b) − Q<sub>k</sub><sup>s</sup>(i,b)
+  </div>
+  <p class="small muted">Rows E, C, S use their own prompt embeddings in SOS, AdaLN, cross-attention, and head AdaLN. After scale 7, rows C and S are dropped; only E and U continue through scales 8–13.</p>
+</div>
+
+<!-- ============================== PAGE 3 ============================== -->
+<div class="page">
+  <div class="page-head"><span>SPACE-VAR — Step-by-step methodology</span><span>3 / 6</span></div>
+  <h2>Step 3 — Compute the edited bit probability on scales 1–7</h2>
+  <p>For every spatial token <span class="mono">i</span> and bit <span class="mono">b</span> at scale <span class="mono">k</span>, SPACE-VAR computes a probability that the bit should become 1.</p>
+
+  <div class="formula">
+    <span class="eq">g<sub>k</sub>(i,b) = clip( |D<sub>k</sub>(i,b)| / 0.05 , 0 , 1 )</span> &nbsp;&nbsp; <span class="muted"># prompt-contrast gate</span><br>
+    <span class="eq">w<sub>k</sub>(i) = clip( η<sub>k</sub> · M<sub>eff</sub>(i) · EDIT_STRENGTH · g<sub>k</sub>(i,b) , 0 , 1 )</span> &nbsp;&nbsp; <span class="muted"># edit weight</span><br>
+    <span class="eq">Q<sub>k</sub><sup>edit</sup>(i,b) = A<sub>k</sub>(i,b) + w<sub>k</sub>(i,b) · ( Q<sub>k</sub><sup>cfg</sup>(i,b) − A<sub>k</sub>(i,b) )</span>
+  </div>
+  <ul class="tight">
+    <li><b>η<sub>k</sub></b>: per-scale schedule. Current default = 1.0 for every scale 1–7.</li>
+    <li><b>EDIT_STRENGTH = 0.5</b>: global blend strength toward the target probability.</li>
+    <li><b>CONTRAST_GATE = 0.05</b>: if |D| ≥ 0.05, gate = 1; if D = 0, gate = 0. This stops target CFG from changing bits on which source and target prompts agree.</li>
+    <li><b>CONF_MARGIN = 0</b>: confidence margin is disabled.</li>
+  </ul>
+
+  <h3>What the formula means in words</h3>
+  <div class="grid2">
+    <div class="box green">
+      <b>Inside mask, prompts disagree</b><br>
+      M<sub>eff</sub>=1, |D|≥0.05 → w=0.5. The output moves halfway from source anchor A toward target CFG probability Q<sup>cfg</sup>.
+    </div>
+    <div class="box">
+      <b>Inside mask, prompts agree</b><br>
+      D≈0 → g≈0 → w≈0 → Q<sup>edit</sup>≈A. The bit stays at source even if target CFG sampled something different.
+    </div>
+    <div class="box">
+      <b>Outside mask (scales 3–7)</b><br>
+      M<sub>eff</sub>=0 → w=0 → Q<sup>edit</sup>=A. Source bit is protected; the residual gate also enforces source outside mask.
+    </div>
+    <div class="box orange">
+      <b>Coarse scales 1–2</b><br>
+      M<sub>eff</sub>=1 regardless of local mask area, so target CFG can change global layout/color. The final-grid mask G still restores background pixels outside the real mask.
+    </div>
+  </div>
+
+  <h3>Worked numeric example</h3>
+  <table>
+    <tr><th>Step</th><th>Example bit: source bit = 0, inside mask, prompts disagree</th><th>Example bit: source bit = 0, prompts agree</th></tr>
+    <tr><td>Source anchor A</td><td>0.20</td><td>0.20</td></tr>
+    <tr><td>Target raw Q<sub>t</sub></td><td>0.20</td><td>0.20</td></tr>
+    <tr><td>Source raw Q<sub>s</sub></td><td>0.10 → D = 0.10</td><td>0.20 → D = 0.00</td></tr>
+    <tr><td>Contrast gate g</td><td>min(1, 0.10/0.05) = 1.00</td><td>0.00</td></tr>
+    <tr><td>Weight w (eta=1, M=1, strength=.5)</td><td>0.50</td><td>0.00</td></tr>
+    <tr><td>Target CFG Q<sup>cfg</sup></td><td>0.90</td><td>0.90</td></tr>
+    <tr><td><b>Q<sup>edit</sup></b></td><td><b>0.20 + 0.50·(0.90−0.20) = 0.55 → bit leans to 1</b></td><td><b>0.20 → bit stays 0</b></td></tr>
+  </table>
+
+  <h3>From probability to a code: soft edit state</h3>
+  <div class="formula">
+    b<sup>soft</sup> = 2 · Q<sup>edit</sup> − 1 ∈ [−1, +1]<br>
+    c<sub>k</sub><sup>edit</sup> = BSQ(b<sup>soft</sup>) &nbsp;&nbsp; (continuous residual code; no hard sampling at scales 1–7 by default)
+  </div>
+  <p>With <span class="mono">USE_SOFT_EDIT=1</span> the continuous expected signed bit is fed to the next scale. With <span class="mono">USE_SOFT_EDIT=0</span>, the code instead uses the hard decision <span class="mono">(Q<sup>edit</sup> &gt; 0.5)</span>.</p>
+
+  <h3>Residual gate: write source outside mask</h3>
+  <div class="formula"><span class="eq">c<sub>k</sub><sup>out</sup> = c<sub>k</sub><sup>src</sup> + G ⊙ ( up(c<sub>k</sub><sup>edit</sup>) − up(c<sub>k</sub><sup>src</sup>) )</span></div>
+  <p><b>G=0 outside the given mask and G=1 inside.</b> The edited running sum is the accumulation of these gated residuals. This is why the final image outside the real mask comes from source, while the edit is written only inside the mask.</p>
+</div>
+
+<!-- ============================== PAGE 4 ============================== -->
+<div class="page">
+  <div class="page-head"><span>SPACE-VAR — Step-by-step methodology</span><span>4 / 6</span></div>
+  <h2>Step 4 — CGMA: Contrast-Gated Mutual Attention</h2>
+  <p>CGMA is the part adapted from CPAM/MasaCtrl. It adds <b>source self-attention context</b> back into the target row during the edit scales. It is not applied at every layer, and it behaves differently depending on <span class="mono">retain_object</span>.</p>
+
+  <div class="grid3">
+    <div class="box green"><b>Where</b><br>Scales ≥ 3<br>Late blocks: 14…31 (of 32)<br>Target row E only (<span class="mono">CGMA_ROWS=e</span>)</div>
+    <div class="box orange"><b>Strength</b><br><span class="mono">CGMA_LAMBDA=0.25</span><br>Scales 1–2 have <b>no CGMA</b> (target-free global layout/color).</div>
+    <div class="box blue"><b>What is mixed</b><br>Query q<sub>E</sub> from edit row E.<br>Own K/V from edit row E.<br>Source K/V from teacher-forced row S.</div>
+  </div>
+
+  <h3>The mixing formula</h3>
+  <div class="formula"><span class="eq">out<sub>E</sub> = (1 − Γ<sub>k</sub>(i)) · Attn(q<sub>E</sub> ; K<sub>E</sub>, V<sub>E</sub>) + Γ<sub>k</sub>(i) · Attn(q<sub>E</sub> ; K<sub>S</sub>, V<sub>S</sub>)</span></div>
+  <p>Γ is a per-token source-context weight in [0, 1] computed <b>before</b> the attention at that scale/layer. It depends on <span class="mono">retain_object</span> — see next page for the exact difference.</p>
+
+  <h3>Where does e<sub>k</sub>(i) come from?</h3>
+  <p>When <span class="mono">retain_object=true</span> and <span class="mono">PROBE_EDITABILITY=1</span>, SPACE-VAR runs a small teacher-forced probe on the <b>source prefix</b>:</p>
+  <ol class="tight">
+    <li>Run source prompt and target prompt on the same teacher-forced source visual prefix, through edit scales 1–7.</li>
+    <li>At each scale, compute per-bit probability difference between target and source prompts, average over bits per token → raw contrast map.</li>
+    <li>Normalize inside the mask: divide by the maximum inside the mask, zero outside → <span class="mono">e<sub>k</sub>(i) ∈ [0,1]</span>.</li>
+  </ol>
+  <div class="formula"><span class="eq">e<sub>k</sub>(i) = normalize<sub>inside mask</sub>( mean<sub>bits</sub> | P<sub>tgt</sub>(bit=1) − P<sub>src</sub>(bit=1) | )</span></div>
+  <p><b>e high</b> means the target and source prompts disagree strongly at this token: editing likely needed. <b>e low</b> means prompts agree: source identity/detail should be preserved.</p>
+
+  <h3>How Γ is computed</h3>
+  <div class="grid2">
+    <div class="box green">
+      <b>If retain_object = true</b>
+      <div class="formula"><span class="eq">Γ<sub>k</sub>(i) = 0.25 · (1 − M<sub>eff</sub>(i) · e<sub>k</sub>(i))</span></div>
+      <ul class="tight">
+        <li>Low e<sub>k</sub> (prompts agree) → Γ near 0.25 → source attention is mixed in → identity preserved.</li>
+        <li>High e<sub>k</sub> (prompts disagree) → Γ near 0 → target branch free to change.</li>
+        <li>Outside mask M=0 → Γ=0.25 → source context on.</li>
+      </ul>
+    </div>
+    <div class="box red">
+      <b>If retain_object = false</b>
+      <div class="formula"><span class="eq">Γ<sub>k</sub>(i) = 0.25 · (1 − M<sub>eff</sub>(i))</span></div>
+      <ul class="tight">
+        <li>Inside mask M=1 → Γ = 0 → <b>no source attention inside mask</b>; target is free to replace/add/delete.</li>
+        <li>Outside mask M=0 → Γ=0.25 → source context outside mask is still on.</li>
+        <li>Does not use e<sub>k</sub> at all; no probe needed.</li>
+      </ul>
+    </div>
+  </div>
+  <p class="small muted">CGMA is applied only in scales 3–7, blocks 14–31, row E. It does not affect scales 8–13 (refinement uses target CFG + residual gate).</p>
+</div>
+
+<!-- ============================== PAGE 5 ============================== -->
+<div class="page">
+  <div class="page-head"><span>SPACE-VAR — retain_object = true vs false</span><span>5 / 6</span></div>
+  <h2>retain_object = true vs false — the exact difference</h2>
+  <div class="box orange">
+    <b>Meaning of the flag</b><br>
+    <span class="pill t">true</span> = the target keeps the source object/subject identity; edits may change pose/action, expression, color, material, shape, size, or local content of the <b>same</b> object.<br>
+    <span class="pill f">false</span> = the edit replaces an object with a different identity, adds a new object, deletes an object, or performs a background/scene/weather/lighting/global style transformation.
+    <div class="small muted" style="margin-top:1.5mm;">Labels for all 700 PIE-Bench cases: 187 true / 513 false. Files: <span class="mono">data/PIE_Bench/retain_object.json</span>, <span class="mono">retain_object.csv</span>, columns in <span class="mono">index.csv</span>.</div>
+  </div>
+
+  <table>
+    <tr><th style="width:30%">Component</th><th style="width:35%">retain_object = true</th><th style="width:35%">retain_object = false</th></tr>
+    <tr><td><b>Semantic intent</b></td><td>Keep the same object identity while changing pose/attribute/state.</td><td>Replace, add, delete, or transform scene/background/style.</td></tr>
+    <tr><td><b>Target CFG Q<sub>k</sub><sup>cfg</sup></b></td><td>Same: target prompt CFG probability inside mask.</td><td>Same</td></tr>
+    <tr><td><b>Source anchor A<sub>k</sub></b></td><td>Same: ρ=0.80 / 0.20 from source bits.</td><td>Same</td></tr>
+    <tr><td><b>Edit strength / contrast gate</b></td><td>Same: <span class="mono">EDIT_STRENGTH=0.5</span>, <span class="mono">CONTRAST_GATE=0.05</span>.</td><td>Same</td></tr>
+    <tr><td><b>Mask gate &amp; residual gate</b></td><td>Same: M<sub>eff</sub> scales 1–7; <span class="mono">c_out = c_src + G(c_edit−c_src)</span>.</td><td>Same</td></tr>
+    <tr><td><b>CGMA inside mask</b></td><td><b>Gated by prompt agreement</b>:<br><span class="mono">Γ = 0.25·(1 − M_eff·e_k)</span><br>Low editability tokens receive source attention; high editability tokens stay free.</td><td><b>Disabled inside mask</b>:<br><span class="mono">Γ = 0.25·(1 − M_eff)</span><br>At M_eff=1, Γ=0: no source attention inside the edit mask.</td></tr>
+    <tr><td><b>CGMA outside mask</b></td><td>On (<span class="mono">Γ=0.25</span> when M=0)</td><td>On (<span class="mono">Γ=0.25</span> when M=0)</td></tr>
+    <tr><td><b>Editability probe e<sub>k</sub></b></td><td>Used to compute Γ.</td><td>Not used; skipped (faster).</td></tr>
+    <tr><td><b>CGMA location</b></td><td>Scales ≥ 3, blocks 14–31, row E only.</td><td>Same location, but inside-mask Γ is zero.</td></tr>
+  </table>
+
+  <div class="box red">
+    <b>Important:</b> in the current code, <span class="mono">retain_object</span> <b>does not change</b> the edit formula <span class="mono">Q_edit</span>, the target CFG strength, <span class="mono">EDIT_STRENGTH</span>, <span class="mono">CONTRAST_GATE</span>, <span class="mono">SOURCE_RHO</span>, the mask gate, or the residual gate. Its <b>only</b> direct effect is the CGMA source-attention weight inside the mask (plus whether the editability probe runs). <span class="mono">USE_RETAIN_FLAG=0</span> forces the true-style Γ (probe-gated) for every case.
+  </div>
+
+  <h3>Three case walk-throughs</h3>
+  <div class="grid3">
+    <div class="box green">
+      <b>Rose red → blue</b><br><span class="pill t">retain=true</span><br>
+      Target CFG strongly proposes blue bits; contrast gate permits those bits; mask=rose. CGMA uses source context where prompts agree (petal shape/identity) and relaxes where prompts disagree (color). Residual gate keeps dark background outside rose mask. → coherent blue rose.
+    </div>
+    <div class="box blue">
+      <b>Cat → dog</b><br><span class="pill f">retain=false</span><br>
+      Inside mask Γ=0, so target is free to replace cat with dog; outside mask Γ=0.25 and residual gate preserves background. Source anchor still biases bits but target can flip where contrast/CFG is strong.
+    </div>
+    <div class="box red">
+      <b>Sculpture perspective (full mask)</b><br><span class="pill t">retain=true</span><br>
+      Mask is 100% of image, so residual gate cannot protect any region. CGMA is only λ=0.25 in late blocks and only where e is low; target CFG still changes many identity bits. → identity drift is a known current failure mode.
+    </div>
+  </div>
+</div>
+
+<!-- ============================== PAGE 6 ============================== -->
+<div class="page">
+  <div class="page-head"><span>SPACE-VAR — summary and failure analysis</span><span>6 / 6</span></div>
+  <h2>Step 5 — Refinement scales 8–13 and final decode</h2>
+  <div class="grid2">
+    <div>
+      <ul class="tight">
+        <li>After scale 7, rows C and S are dropped. Only rows E (target prompt) and U (null prompt) remain.</li>
+        <li>At each scale 8–13, sample target bits with CFG:
+          <div class="formula" style="margin:1.5mm 0"><span class="eq">z<sup>cfg</sup> = 4·z<sub>E</sub>/0.5 + (1−4)·z<sub>U</sub>/0.5</span></div>
+          then top-k=900, top-p=0.97, temperature=0.5, seed=0.
+        </li>
+        <li>Apply the same residual gate with final-grid mask G: source outside mask, target inside mask.</li>
+        <li>Accumulate all residual scales, VAE decode → edited image.</li>
+      </ul>
+    </div>
+    <div class="box">
+      <b>Final output per case</b>
+      <div class="small mono">edited.png<br>compare.png<br>meta.json (config + per-scale info)</div>
+      <p class="small">And in the output directory:</p>
+      <div class="small mono">compare_sheet.png<br>compare_sheet_001.png …</div>
+      <p class="small muted">Contact sheet labels: case id | retain flag | type | editing instruction.</p>
+    </div>
+  </div>
+
+  <h2>What currently works, fails, and how to tune</h2>
+  <table>
+    <tr><th style="width:22%">Observed behavior</th><th style="width:38%">Why it happens in the current method</th><th>Lever(s)</th></tr>
+    <tr><td><b>Good edits</b>: cake shape, cat orange→black, bird→red, horse gray→white, rose→blue, flowers pink→red, ship blue, cat on rocks</td><td>Target CFG strong enough on changed bits; contrast gate permits; residual gate preserves local background.</td><td>Keep <span class="mono">EDIT_STRENGTH=0.5</span>, <span class="mono">CONTRAST_GATE=0.05</span></td></tr>
+    <tr><td><b>Over-edit / identity drift</b>: sculpture perspective (full mask), car shiny (71.8% mask), Santa angry, horse golden, bike (54.7% mask)</td><td>Large/full mask leaves no background area for residual gate; <span class="mono">retain_object</span> only changes weak CGMA (late blocks, λ=0.25), not edit strength or anchor. Target CFG can change identity bits.</td><td>Lower <span class="mono">EDIT_STRENGTH</span> (0.35–0.4); raise <span class="mono">CONTRAST_GATE</span> (0.08–0.12); increase <span class="mono">CGMA_LAMBDA</span> for retain=true or add scale-3 identity protection (not implemented yet).</td></tr>
+    <tr><td><b>Under-edit</b>: wolf→white, girl eyes→blue, hands raising, dog mouth, parrots kiss, cat hands down, cat eyes close</td><td>Target CFG probability may not be extreme enough after anchor+strength; contrast gate with 0.05 can still attenuate; soft expected-bit state may blur small edits.</td><td>Raise <span class="mono">EDIT_STRENGTH</span> (0.6); lower <span class="mono">CONTRAST_GATE</span> (0.03 or 0); try <span class="mono">USE_SOFT_EDIT=0</span>; lower <span class="mono">SOURCE_RHO</span> (0.7).</td></tr>
+    <tr><td><b>Background changes inside large mask</b></td><td>Mask itself covers background; residual gate preserves outside mask only. Source/target prompt agreement gate is bit-level but fixed threshold.</td><td>Adaptive/scale-normalized contrast gate; semantic word/region mask; stronger source context for retain=true.</td></tr>
+  </table>
+
+  <div class="grid2">
+    <div class="box green">
+      <h3 style="margin-top:0">Mental model to remember</h3>
+      <ol class="tight">
+        <li><b>Source anchor A</b> says “keep source bit”.</li>
+        <li><b>Target CFG Q<sup>cfg</sup></b> says “what target prompt wants”.</li>
+        <li><b>Prompt contrast gate g</b> says “do source and target prompts even disagree on this bit?”.</li>
+        <li><b>Edit weight w</b> blends: <span class="mono">Q = A + w(Q<sup>cfg</sup>−A)</span>.</li>
+        <li><b>CGMA Γ</b> adds source attention back, depending on <span class="mono">retain_object</span> and editability e.</li>
+        <li><b>Residual gate G</b> forces source residual outside the mask.</li>
+        <li>Scales 8–13 refine target detail, same residual gate.</li>
+      </ol>
+    </div>
+    <div class="box orange">
+      <h3 style="margin-top:0">Current run command</h3>
+      <div class="mono small">CASES=20 RET=true \<br>&nbsp;&nbsp;OUT_DIR=outputs/space_var_ret20 \<br>&nbsp;&nbsp;OVERWRITE=1 \<br>&nbsp;&nbsp;bash scripts/pie_space_var.sh</div>
+      <p class="small" style="margin-top:2mm">Useful tuning commands:</p>
+      <div class="mono small">EDIT_STRENGTH=0.4 CONTRAST_GATE=0.08 ...<br>EDIT_STRENGTH=0.6 CONTRAST_GATE=0.03 ...<br>USE_SOFT_EDIT=0 ...<br>USE_RETAIN_FLAG=0 ...</div>
+    </div>
+  </div>
+  <div class="footer-note">Source code: <span class="mono">infinity/models/space_var_editor.py</span> · runner: <span class="mono">tools/run_pie_space_var.py</span> · config docs: <span class="mono">docs/SPACE_VAR_RUNBOOK.md</span></div>
+</div>
+
+</body>
+</html>
