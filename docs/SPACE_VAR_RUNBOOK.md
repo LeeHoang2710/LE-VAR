@@ -134,7 +134,45 @@ SHEET_COLS=0 ...  # disable contact sheet
   compare_sheet.png  # grid of compare.png for selected cases
 ```
 
-## 9. Method formula
+## 9. Quantitative evaluation (PIE-Bench metrics)
+
+Install evaluation packages once in the server venv (not `/home/ubuntu`):
+
+```bash
+source "${VENV:-/venv/main}/bin/activate"
+python3 -m pip install torchmetrics lpips scikit-image
+```
+
+Run all official-style PIE-Bench metrics on all outputs:
+
+```bash
+cd /workspace/LE-VAR
+OUT_DIR=outputs/space_var_all bash scripts/eval_pie_space_var.sh
+```
+
+Outputs:
+
+```text
+outputs/space_var_all/eval/
+  per_case_metrics.csv
+  metrics.json
+  metrics.md          # our metrics + comparison with published VAR papers
+```
+
+Official-style metrics computed: `structure_distance`, `psnr_unedit_part`,
+`lpips_unedit_part`, `mse_unedit_part`, `ssim_unedit_part`,
+`clip_similarity_source_image`, `clip_similarity_target_image`,
+`clip_similarity_target_image_edit_part`.
+
+Notes:
+- Edited outputs are resized to source resolution (512×512) for evaluation.
+- Mask decoding follows PnPInversion (`mask_decode` with border forced to 1).
+- Full-image masks give `nan` for `*_unedit_part` and are skipped in the mean;
+  background metrics are averaged over local-mask cases.
+- `structure_distance` uses DINO ViT-B/8 via `torch.hub`; if it cannot download,
+  use `SKIP_STRUCTURE_DISTANCE=1`.
+
+## 10. Method formula
 
 Scales 1–7:
 
