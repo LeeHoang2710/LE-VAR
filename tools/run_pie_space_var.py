@@ -43,6 +43,9 @@ def build_parser():
     p.add_argument('--overwrite', type=int, default=0)
     p.add_argument('--retain_filter', type=str, default='all',
                    choices=['all', 'true', 'false'])
+    p.add_argument('--source_rho', type=float, default=0.80)
+    p.add_argument('--edit_strength', type=float, default=0.5)
+    p.add_argument('--contrast_gate', type=float, default=0.05)
     p.add_argument('--use_soft_edit', type=int, default=1)
     p.add_argument('--use_residual_gate', type=int, default=1)
     p.add_argument('--gate_dilate', type=int, default=0)
@@ -221,6 +224,9 @@ def main():
 
     cfg = SpaceVarConfig(
         edit_end=7,
+        source_rho=float(args.source_rho),
+        edit_strength=float(args.edit_strength),
+        contrast_gate=float(args.contrast_gate),
         use_soft_edit=bool(args.use_soft_edit),
         use_residual_gate=bool(args.use_residual_gate),
         gate_dilate=int(args.gate_dilate), gate_blur=int(args.gate_blur),
@@ -292,6 +298,9 @@ def main():
                         editing_instruction=row.get('editing_instruction', ''),
                         editing_type_id=str(row.get('editing_type_id', '')),
                         config=dict(edit_end=cfg.edit_end,
+                                    source_rho=cfg.source_rho,
+                                    edit_strength=cfg.edit_strength,
+                                    contrast_gate=cfg.contrast_gate,
                                     use_soft_edit=cfg.use_soft_edit,
                                     use_residual_gate=cfg.use_residual_gate,
                                     gate_dilate=cfg.gate_dilate,

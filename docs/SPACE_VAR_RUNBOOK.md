@@ -108,6 +108,9 @@ SHEET_COLS=0 ...  # disable contact sheet
 | `CASES` | `all` | number of cases or `all` |
 | `RET` | `all` | `all` / `true` / `false` dataset filter only |
 | `OUT_DIR` | `outputs/pie_space_var` | output directory |
+| `SOURCE_RHO` | `0.80` | source-bit anchor probability |
+| `EDIT_STRENGTH` | `0.5` | blend strength toward target CFG |
+| `CONTRAST_GATE` | `0.05` | prompt-contrast gate scale (`0` disables) |
 | `USE_SOFT_EDIT` | `1` | continuous expected-bit edit state; `0` = hard threshold |
 | `USE_RESIDUAL_GATE` | `1` | source residual outside mask |
 | `GATE_DILATE/BLUR` | `0/0` | optional mask dilation / box blur |
@@ -136,9 +139,12 @@ SHEET_COLS=0 ...  # disable contact sheet
 Scales 1–7:
 
 ```text
-e = |Q_target_raw - Q_source_raw|        # per-bit prompt contrast, no threshold
-alpha = clamp(M_eff * e, 0, 1)           # M_eff=1 for scales 1-2, mask area later
-Q_edit = (1 - alpha) * source_bit + alpha * Q_target_cfg
+e     = |Q_target_raw - Q_source_raw|
+A     = 0.80 if source_bit=1 else 0.20
+gate  = min(1, e / 0.05)
+M_eff = 1 for scales 1-2; area mask for scales 3-7
+w      = clamp(M_eff * 0.5 * gate, 0, 1)
+Q_edit = A + w * (Q_target_cfg - A)
 ```
 
 Scales 8–13: target-prompt CFG sampling.

@@ -36,19 +36,21 @@ Q_t   = P(bit=1 | target prompt row E)
 Q_s   = P(bit=1 | source prompt row C, same visual prefix)
 Q_cfg = P(bit=1 | CFG(target row E, null row U))
 
-e     = |Q_t - Q_s|                      # prompt contrast, in [0, 1], no threshold
+e     = |Q_t - Q_s|                      # prompt contrast, in [0, 1]
+A     = 0.80 if source_bit=1 else 0.20   # source-bit anchor
+gate  = min(1, e / 0.05)                 # contrast gate (0 disables)
 M_eff = 1 for scales 1–2 (1x1, 2x2 cannot spatially resolve the mask)
        = area-pooled mask M_k for scales 3–7
 
-alpha = clamp(M_eff * e, 0, 1)
-Q_edit = (1 - alpha) * source_bit + alpha * Q_cfg
+w      = clamp(M_eff * 0.5 * gate, 0, 1)
+Q_edit = A + w * (Q_cfg - A)
 ```
 
-- If target and source prompts agree on a bit (`e ≈ 0`), the bit stays at its
-  exact source value.
-- If they disagree (`e` large) and the bit is inside the mask, `Q_edit` moves
-  toward the target CFG probability.
-- No source anchor parameter, no confidence margin, no contrast threshold.
+- If target and source prompts agree on a bit (`e ≈ 0`), gate=0 → `Q_edit = A`
+  (source anchor stays).
+- If they disagree (`e` large) and the bit is inside the mask, gate=1 → `Q_edit`
+  moves halfway from source anchor `A` toward target CFG probability `Q_cfg`.
+- No CGMA, no retain branch, no confidence margin.
 - Default soft edit state: `b_soft = 2*Q_edit - 1` → continuous BSQ code.
   With `USE_SOFT_EDIT=0`, hard decision `Q_edit > 0.5` is used.
 
@@ -100,6 +102,9 @@ Options:
 | `CASES` | `all` | number of cases or `all` |
 | `RET` | `all` | `all`, `true`, `false` (dataset filter only) |
 | `OUT_DIR` | `outputs/pie_space_var` | output directory |
+| `SOURCE_RHO` | `0.80` | source-bit anchor probability |
+| `EDIT_STRENGTH` | `0.5` | blend strength toward target CFG |
+| `CONTRAST_GATE` | `0.05` | per-bit prompt-contrast gate scale (`0` disables) |
 | `USE_SOFT_EDIT` | `1` | continuous expected-bit edit state; `0` = hard threshold |
 | `USE_RESIDUAL_GATE` | `1` | source residual outside mask |
 | `GATE_DILATE/BLUR` | `0/0` | optional mask dilation / box blur |

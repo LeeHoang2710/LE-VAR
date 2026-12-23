@@ -2,16 +2,16 @@
 
 One pipeline for all 700 cases; no retain_object branch.
 
-  Scales 1-7  (edit):   Q_edit = (1 - M*e) * source_bit + (M*e) * Q_target_cfg
-                         where e = |Q_target_raw - Q_source_raw| is prompt contrast.
+  Scales 1-7  (edit):   Q_edit = A + M * 0.5 * gate * (Q_target_cfg - A)
+                         A = 0.8/0.2 source anchor; gate = min(1, |Q_t-Q_s|/0.05).
   Scales 8-13 (refine): target-prompt CFG sampling.
   All scales:           residual gate writes source residual outside the edit mask.
 
 Definitions:
   * Q_target_cfg: target-prompt CFG bit probability (class 1), given the current prefix.
   * Q_target_raw / Q_source_raw: raw target/source prompt bit probabilities on the
-    same edited prefix. Their absolute difference e is the per-bit editability.
-  * source_bit: exact source VAE bit (0 or 1).
+    same edited prefix. Their absolute difference e is the per-bit prompt contrast.
+  * A: source-bit anchor probability (0.8 if source bit 1, 0.2 if 0).
   * M: mask gate. Scales 1-2 (1x1, 2x2) use M=1 because a coarse token cannot
     spatially separate object/background; scales 3-7 use the area-pooled mask.
   * Continuous soft edit is used by default: 2*Q_edit-1 -> BSQ continuous code.
@@ -33,6 +33,9 @@ from infinity.models.mln_mask import (
 @dataclass
 class SpaceVarConfig:
     edit_end: int = 7                   # 1-based last edit scale; scales edit_end+1..K refine
+    source_rho: float = 0.80            # source-bit anchor probability
+    edit_strength: float = 0.5          # blend strength toward target CFG inside mask
+    contrast_gate: float = 0.05         # per-bit prompt-contrast gate scale (0 disables)
     use_soft_edit: bool = True          # continuous expected-bit edit state
     use_residual_gate: bool = True
     gate_dilate: int = 0                # pixels at mask resolution (0 = off)
@@ -194,10 +197,17 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                     raise RuntimeError('source/token bit layout mismatch')
                 src_tok = src_tok.reshape(q_t.shape)
 
-                # Per-bit prompt contrast e in [0,1], no threshold.
+                # Source anchor A: fixed prior at the exact source bit.
+                rho = float(cfg.source_rho)
+                A = torch.where(src_tok > 0.5,
+                                torch.full_like(q_t, rho),
+                                torch.full_like(q_t, 1.0 - rho))
+                # Prompt contrast gate: shared bits stay source; changed bits edit.
                 e = (q_t - q_s).abs()
-                alpha = (m_eff.to(e.device, e.dtype).reshape(-1, 1) * e).clamp(0.0, 1.0)
-                Q_edit = (1.0 - alpha) * src_tok + alpha * q_cfg
+                gate = (e / float(cfg.contrast_gate)).clamp(0.0, 1.0) if float(cfg.contrast_gate) > 0 else 1.0
+                m_flat = m_eff.to(e.device, e.dtype).reshape(-1, 1)
+                w = (m_flat * float(cfg.edit_strength) * gate).clamp(0.0, 1.0)
+                Q_edit = A + w * (q_cfg - A)
                 if not cfg.use_soft_edit:
                     Q_edit = (Q_edit > 0.5).float()
                 q_vae_bits = _token_probs_to_vae_bits(Q_edit, model, pn_h, pn_w)

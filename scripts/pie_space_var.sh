@@ -2,8 +2,8 @@
 # SPACE-VAR editing on PIE-Bench with Infinity-2B/8B.
 #
 # Simple unified SPACE-VAR schedule (same for retain_object true and false):
-#   scales 1-7: edit  Q_edit = (1 - M*e)*source_bit + (M*e)*Q_target_cfg,
-#               where e = |Q_target_raw - Q_source_raw|
+#   scales 1-7: edit  Q_edit = A + M*0.5*gate*(Q_target_cfg - A),
+#               A = 0.8/0.2 source anchor; gate = min(1, |Q_t-Q_s|/0.05)
 #   scales 8-13: target-prompt CFG refinement
 #   all scales: mask-gated residual writing (source outside edit mask)
 # After each run a compare_sheet.png contact sheet of the selected cases is written.
@@ -111,6 +111,9 @@ esac
   --ids "${IDS:-}" \
   --overwrite "${OVERWRITE:-0}" \
   --retain_filter "${RET_VAL}" \
+  --source_rho "${SOURCE_RHO:-0.80}" \
+  --edit_strength "${EDIT_STRENGTH:-0.5}" \
+  --contrast_gate "${CONTRAST_GATE:-0.05}" \
   --use_soft_edit "${USE_SOFT_EDIT:-1}" \
   --use_residual_gate "${USE_RESIDUAL_GATE:-1}" \
   --gate_dilate "${GATE_DILATE:-0}" \

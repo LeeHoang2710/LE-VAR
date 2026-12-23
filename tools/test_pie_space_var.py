@@ -125,6 +125,7 @@ def test_space_var_mock():
 
     # default edit_end=7; on 4 scales everything is edit
     cfg = SpaceVarConfig(use_soft_edit=True, use_residual_gate=True,
+                         source_rho=0.8, edit_strength=0.5, contrast_gate=0.05,
                          cfg=4.0, tau=0.5, top_k=0, top_p=0.97, seed=0)
     out = space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                          src_cond, tgt_cond, mask, cfg)

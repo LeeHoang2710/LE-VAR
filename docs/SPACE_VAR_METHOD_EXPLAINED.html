@@ -65,7 +65,7 @@
     <div class="arrow">→</div>
     <div class="step"><span class="k">Encode</span>Infinity BSQ VAE<br>exact source bits<br>r<sub>k</sub><sup>src</sup> for 13 scales</div>
     <div class="arrow">→</div>
-    <div class="step" style="background:#edf6f1;"><span class="k">Scales 1–7 · Edit</span>3 rows: E, U, C<br>e = |Q<sub>t</sub> − Q<sub>s</sub>|<br>Q<sub>edit</sub> = (1−M·e)·src + (M·e)·Q<sub>cfg</sub></div>
+    <div class="step" style="background:#edf6f1;"><span class="k">Scales 1–7 · Edit</span>3 rows: E, U, C<br>A = source anchor<br>gate = min(1, |Q<sub>t</sub>−Q<sub>s</sub>|/0.05)<br>Q<sub>edit</sub> = A + M·0.5·gate·(Q<sub>cfg</sub>−A)</div>
     <div class="arrow">→</div>
     <div class="step" style="background:#fff3e2;"><span class="k">Scales 8–13 · Refine</span>Target CFG sampling<br>sample bits<br>residual gate outside M</div>
     <div class="arrow">→</div>
@@ -84,16 +84,17 @@
 
   <h2>The one edit formula</h2>
   <div class="formula">
-    <span class="eq">e<sub>k</sub>(i,b) = | Q<sub>k</sub><sup>t</sup>(i,b) − Q<sub>k</sub><sup>s</sup>(i,b) |</span><br>
-    <span class="eq">α<sub>k</sub>(i,b) = clamp( M<sub>eff</sub>(i) · e<sub>k</sub>(i,b), 0, 1 )</span><br>
-    <span class="eq">Q<sub>k</sub><sup>edit</sup>(i,b) = (1 − α) · r<sub>k</sub><sup>src</sup>(i,b) + α · Q<sub>k</sub><sup>cfg</sup>(i,b)</span>
+    <span class="eq">A<sub>k</sub>(i,b) = 0.80 if source bit=1 else 0.20</span><br>
+    <span class="eq">e<sub>k</sub>(i,b) = | Q<sub>k</sub><sup>t</sup>(i,b) − Q<sub>k</sub><sup>s</sup>(i,b) | , &nbsp; gate = min(1, e<sub>k</sub> / 0.05)</span><br>
+    <span class="eq">w<sub>k</sub>(i,b) = clamp( M<sub>eff</sub>(i) · 0.5 · gate, 0, 1 )</span><br>
+    <span class="eq">Q<sub>k</sub><sup>edit</sup>(i,b) = A<sub>k</sub>(i,b) + w<sub>k</sub> · (Q<sub>k</sub><sup>cfg</sup>(i,b) − A<sub>k</sub>(i,b))</span>
   </div>
-  <p class="small muted">No source anchor ρ, no confidence margin, no contrast threshold, no CGMA, no retain_object branch. This is the entire edit rule.</p>
+  <p class="small muted">No CGMA, no probe, no retain_object branch, no confidence margin. Three simple defaults: anchor 0.80, blend 0.5, contrast gate 0.05.</p>
 
   <div class="grid3">
-    <div class="box green"><b>If prompts agree on a bit</b><br>e ≈ 0 → α ≈ 0 → Q<sub>edit</sub> = exact source bit. Source identity and background details stay.</div>
-    <div class="box orange"><b>If prompts disagree</b><br>e large and inside mask → α ≈ 1 → Q<sub>edit</sub> = target CFG probability. Bit moves to target.</div>
-    <div class="box"><b>Outside mask</b><br>M<sub>eff</sub>=0 → α=0 → Q<sub>edit</sub>=source bit. Residual gate also forces source.</div>
+    <div class="box green"><b>If prompts agree on a bit</b><br>e ≈ 0 → gate=0 → w=0 → Q<sub>edit</sub> = A (stays at source anchor). Source identity stays.</div>
+    <div class="box orange"><b>If prompts disagree</b><br>e ≥ 0.05 and inside mask → gate=1 → w=0.5 → Q<sub>edit</sub> moves halfway from A toward target CFG.</div>
+    <div class="box"><b>Outside mask</b><br>M<sub>eff</sub>=0 → w=0 → Q<sub>edit</sub>=A. Residual gate also forces source residual.</div>
   </div>
 </div>
 
@@ -122,9 +123,10 @@
   <div class="formula">
     logits<sub>cfg</sub> = 4 · (z<sub>E</sub> / 0.5) + (1 − 4) · (z<sub>U</sub> / 0.5)<br>
     Q<sub>t</sub> = softmax(z<sub>E</sub>)[class 1], &nbsp; Q<sub>s</sub> = softmax(z<sub>C</sub>)[class 1], &nbsp; Q<sub>cfg</sub> = softmax(logits<sub>cfg</sub>)[class 1]<br>
-    e = |Q<sub>t</sub> − Q<sub>s</sub>|<br>
-    α = clamp(M<sub>eff</sub> · e, 0, 1)<br>
-    <span class="eq">Q<sub>edit</sub> = (1 − α) · r<sup>src</sup> + α · Q<sub>cfg</sub></span>
+    e = |Q<sub>t</sub> − Q<sub>s</sub>| ; &nbsp; gate = min(1, e / 0.05)<br>
+    A = 0.80 if source bit=1 else 0.20<br>
+    w = clamp(M<sub>eff</sub> · 0.5 · gate, 0, 1)<br>
+    <span class="eq">Q<sub>edit</sub> = A + w · (Q<sub>cfg</sub> − A)</span>
   </div>
 
   <h3>Worked example (one token, one bit)</h3>
@@ -133,13 +135,14 @@
     <tr><td>Source bit r<sup>src</sup></td><td>0</td><td>0</td></tr>
     <tr><td>Raw target probability Q<sub>t</sub></td><td>0.20</td><td>0.20</td></tr>
     <tr><td>Raw source probability Q<sub>s</sub></td><td>0.20</td><td>0.05</td></tr>
+    <tr><td>Source anchor A</td><td>0.20</td><td>0.20</td></tr>
     <tr><td>Contrast e = |Q<sub>t</sub>−Q<sub>s</sub>|</td><td>0.00</td><td>0.15</td></tr>
-    <tr><td>Mask M<sub>eff</sub></td><td>1</td><td>1</td></tr>
-    <tr><td>α = clamp(M·e,0,1)</td><td>0.00</td><td>0.15</td></tr>
+    <tr><td>Gate = min(1, e/0.05)</td><td>0.00</td><td>1.00</td></tr>
+    <tr><td>Weight w = clamp(1·0.5·gate,0,1)</td><td>0.00</td><td>0.50</td></tr>
     <tr><td>Target CFG Q<sub>cfg</sub></td><td>0.90</td><td>0.90</td></tr>
-    <tr><td><b>Q<sub>edit</sub></b></td><td><b>1·0 + 0·0.9 = 0.00 (stays source 0)</b></td><td><b>0.85·0 + 0.15·0.9 = 0.135 (mostly source; weak change)</b></td></tr>
+    <tr><td><b>Q<sub>edit</sub></b></td><td><b>0.20 + 0·(0.7) = 0.20 (stays source 0)</b></td><td><b>0.20 + 0.5·(0.7) = 0.55 → bit flips to 1</b></td></tr>
   </table>
-  <p class="small muted">If contrast is larger, e.g. Q<sub>t</sub>=0.8, Q<sub>s</sub>=0.1 → e=0.7 → α=0.7; with Q<sub>cfg</sub>=0.9, Q<sub>edit</sub>=0.63 &gt; 0.5: bit flips toward target. The size of contrast automatically controls edit strength.</p>
+  <p class="small muted">When target and source prompts disagree enough (e ≥ 0.05), the target CFG can move the bit across the threshold; when they agree, the source anchor is kept.</p>
 
 </div>
 
@@ -178,9 +181,10 @@ Input: source image I_s, source prompt c_s, target prompt c_t, edit mask M<br>
 &nbsp;&nbsp;&nbsp;run rows E (target), U (null), C (source) on current edited prefix<br>
 &nbsp;&nbsp;&nbsp;Q_t = target row prob(bit=1); Q_s = source row prob(bit=1)<br>
 &nbsp;&nbsp;&nbsp;Q_cfg = CFG(E,U) prob(bit=1)<br>
-&nbsp;&nbsp;&nbsp;e = |Q_t - Q_s|<br>
-&nbsp;&nbsp;&nbsp;alpha = clamp(M_eff * e, 0, 1)<br>
-&nbsp;&nbsp;&nbsp;Q_edit = (1 - alpha) * r_k^src + alpha * Q_cfg<br>
+&nbsp;&nbsp;&nbsp;e = |Q_t - Q_s| ; gate = min(1, e / 0.05)<br>
+&nbsp;&nbsp;&nbsp;A = 0.80 if r_k^src=1 else 0.20<br>
+&nbsp;&nbsp;&nbsp;w = clamp(M_eff * 0.5 * gate, 0, 1)<br>
+&nbsp;&nbsp;&nbsp;Q_edit = A + w * (Q_cfg - A)<br>
 &nbsp;&nbsp;&nbsp;b_soft = 2*Q_edit - 1 → BSQ continuous code<br>
 &nbsp;&nbsp;&nbsp;residual gate: c_out = c_src + G*(up(c_edit) - up(c_src)); accumulate<br>
 4. For scale k = 8..13:<br>
@@ -202,9 +206,9 @@ Input: source image I_s, source prompt c_s, target prompt c_t, edit mask M<br>
   <table>
     <tr><th style="width:34%">Component</th><th style="width:33%">retain_object = true</th><th style="width:33%">retain_object = false</th></tr>
     <tr><td><b>Meaning in dataset</b></td><td>Same object identity kept; pose/attribute/state may change.</td><td>Replace / add / delete / background / style / scene change.</td></tr>
-    <tr><td><b>Edit formula</b></td><td><span class="mono">Q_edit = (1−M·e)·src + (M·e)·Q_cfg</span></td><td><b>Same formula</b></td></tr>
+    <tr><td><b>Edit formula</b></td><td><span class="mono">Q_edit = A + M·0.5·gate·(Q_cfg−A)</span></td><td><b>Same formula</b></td></tr>
     <tr><td><b>Prompt contrast e</b></td><td><span class="mono">|Q_t − Q_s|</span> on rows E and C</td><td><b>Same</b>; prompts that replace objects usually produce large contrast</td></tr>
-    <tr><td><b>Source bit anchor</b></td><td>Exact source bit (weight 1−M·e)</td><td><b>Same</b>; contrast automatically lowers source weight where prompts differ</td></tr>
+    <tr><td><b>Source bit anchor</b></td><td>A = 0.80 if source bit=1 else 0.20</td><td><b>Same</b></td></tr>
     <tr><td><b>Mask gate M<sub>eff</sub></b></td><td>1 at scales 1–2; area mask scales 3–7</td><td><b>Same</b></td></tr>
     <tr><td><b>CGMA / source attention</b></td><td>Removed</td><td>Removed</td></tr>
     <tr><td><b>Editability probe</b></td><td>Removed</td><td>Removed</td></tr>
@@ -262,6 +266,7 @@ Input: source image I_s, source prompt c_s, target prompt c_t, edit mask M<br>
     <tr><th>Env</th><th>Default</th><th>Meaning</th></tr>
     <tr><td><span class="mono">CASES</span></td><td><span class="mono">all</span></td><td>number of cases or all</td></tr>
     <tr><td><span class="mono">RET</span></td><td><span class="mono">all</span></td><td>all / true / false — dataset filter only</td></tr>
+    <tr><td><span class="mono">SOURCE_RHO / EDIT_STRENGTH / CONTRAST_GATE</span></td><td><span class="mono">0.80 / 0.5 / 0.05</span></td><td>source anchor, target blend strength, contrast gate scale</td></tr>
     <tr><td><span class="mono">USE_SOFT_EDIT</span></td><td><span class="mono">1</span></td><td>1 continuous expected-bit state; 0 hard threshold</td></tr>
     <tr><td><span class="mono">USE_RESIDUAL_GATE</span></td><td><span class="mono">1</span></td><td>source residual outside mask</td></tr>
     <tr><td><span class="mono">CFG / TAU / TOP_K / TOP_P / SEED</span></td><td><span class="mono">4 / 0.5 / 900 / 0.97 / 0</span></td><td>sampling (Infinity-2B defaults)</td></tr>
@@ -284,9 +289,9 @@ Input: source image I_s, source prompt c_s, target prompt c_t, edit mask M<br>
   <h2>Summary you need to remember</h2>
   <div class="box green">
     <ol class="tight">
-      <li><b>Source bits</b> are the fallback for every bit.</li>
-      <li><b>Target CFG probability</b> is the proposed new value for every bit.</li>
-      <li><b>Prompt contrast e = |Q_target_raw − Q_source_raw|</b> decides how much each bit moves from source to target, automatically and without thresholds.</li>
+      <li><b>Source anchor A = 0.8/0.2</b> is the fallback for every bit.</li>
+      <li><b>Target CFG probability</b> proposes the new value.</li>
+      <li><b>Prompt contrast gate = min(1, |Q_target_raw − Q_source_raw|/0.05)</b> decides whether a bit is editable; blend weight is 0.5 inside mask.</li>
       <li><b>Mask M</b> limits where the edit is written; scales 1–2 use full gate because of grid resolution; residual gate G forces source outside mask at every scale.</li>
       <li><b>Scales 8–13</b> refine target detail with target CFG sampling, same residual gate.</li>
       <li><b>retain_object true/false is no longer a method branch</b>; both use this same algorithm. The flag is only dataset metadata/filter.</li>
