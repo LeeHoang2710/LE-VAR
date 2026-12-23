@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PIE-Bench comparison — SPACE-VAR</title>
+<style>
+  @page { size: A4 landscape; margin: 9mm 10mm; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 26px 30px; background: #f4f1ea; color: #1c1a17;
+         font-family: "DejaVu Sans", "Liberation Sans", Arial, sans-serif; font-size: 13px; }
+  .card { max-width: 1400px; margin: 0 auto; background: #fff; border: 1px solid #ddd7cb;
+          border-radius: 14px; box-shadow: 0 10px 28px rgba(24,20,12,.08); padding: 24px 26px 20px; }
+  .band { height: 5px; background: #1e2a26; border-radius: 3px; margin-bottom: 14px; }
+  h1 { margin: 0 0 4px; font-size: 22px; color: #163c31; letter-spacing: -.01em; }
+  .sub { color: #5f6b65; font-size: 12.5px; margin-bottom: 14px; line-height: 1.4; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { border: 1px solid #d8d3c6; padding: 8px 9px; text-align: left; }
+  th { background: #1e2a26; color: #f2f7f4; font-size: 11.5px; letter-spacing: .02em; }
+  th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  td.num { font-family: "DejaVu Sans Mono", monospace; font-size: 12px; }
+  tbody tr:nth-child(even) td { background: #faf8f3; }
+  tbody tr.ours td { background: #e4f2ea; font-weight: 700; border-top: 2px solid #2b7a62; border-bottom: 2px solid #2b7a62; }
+  tbody tr.ours td:first-child { color: #14562a; }
+  .best { background: #d8efdf !important; color: #14562a; font-weight: 800; }
+  .near { background: #fff0d6 !important; color: #7a4500; font-weight: 700; }
+  .muted { color: #7a857f; }
+  .notes { margin-top: 12px; font-size: 11.3px; color: #58645e; line-height: 1.45; }
+  .notes b { color: #163c31; }
+  .legend { display: flex; gap: 16px; margin-top: 10px; font-size: 11px; color: #58645e; }
+  .sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -2px; margin-right: 4px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="band"></div>
+  <h1>PIE-Bench comparison — SPACE-VAR vs VAR editing papers</h1>
+  <div class="sub">PIE-Bench (700 cases). Background-preservation metrics on the unedited region (local-mask cases; full-image masks excluded). CLIP on the official torchmetrics CLIPScore protocol (×100 scale).</div>
+  <table>
+    <thead>
+      <tr>
+        <th>Method</th><th>Backbone</th><th class="num">PSNR ↑</th><th class="num">LPIPS ↓</th><th class="num">MSE ↓</th><th class="num">SSIM ↑</th><th class="num">CLIP Whole ↑</th><th class="num">CLIP Edited ↑</th><th class="num">Structure Dist. ↓</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr><td>AREdit</td><td>Infinity-2B</td><td class="num">24.19</td><td class="num">0.0870</td><td class="num muted">–</td><td class="num">0.8370</td><td class="num">25.42</td><td class="num">22.77</td><td class="num">0.0305</td></tr>
+      <tr><td>EditInfinity</td><td>Infinity-2B</td><td class="num">27.95</td><td class="num">0.0331</td><td class="num">0.002427</td><td class="num">0.9212</td><td class="num">26.41</td><td class="num">23.47</td><td class="num muted">–</td></tr>
+      <tr><td>MLN</td><td>Switti-2.5B</td><td class="num">29.70</td><td class="num">0.0365</td><td class="num">0.002330</td><td class="num">0.8680</td><td class="num">26.15</td><td class="num">22.72</td><td class="num muted">–</td></tr>
+      <tr><td>VAREdit-2.2B</td><td>Infinity-2B</td><td class="num muted">–</td><td class="num muted">–</td><td class="num muted">–</td><td class="num muted">–</td><td class="num">26.00</td><td class="num">22.50</td><td class="num muted">–</td></tr>
+      <tr><td>VAREdit-8.4B</td><td>Infinity-8B</td><td class="num muted">–</td><td class="num muted">–</td><td class="num muted">–</td><td class="num muted">–</td><td class="num">25.50</td><td class="num">22.40</td><td class="num muted">–</td></tr>
+      <tr><td>VARIN</td><td>HART VAR</td><td class="num">26.54</td><td class="num">0.0540</td><td class="num">0.003833</td><td class="num">0.8539</td><td class="num">25.05</td><td class="num">21.49</td><td class="num best">0.0115</td></tr>
+      <tr><td>BitResEdit</td><td>Infinity-2B</td><td class="num">26.67</td><td class="num">0.0432</td><td class="num">0.003161</td><td class="num">0.9171</td><td class="num best">27.13</td><td class="num best">24.54</td><td class="num muted">–</td></tr>
+      <tr class="ours"><td>SPACE-VAR (ours)</td><td>Infinity-2B</td><td class="num best">30.92</td><td class="num best">0.0238</td><td class="num best">0.001249</td><td class="num best">0.9387</td><td class="num near">26.93</td><td class="num near">24.36</td><td class="num">0.0525</td></tr>
+    </tbody>
+  </table>
+  <div class="legend">
+    <span><span class="sw" style="background:#d8efdf;border:1px solid #9fc8ad;"></span>best in column</span>
+    <span><span class="sw" style="background:#fff0d6;border:1px solid #e2bd7d;"></span>SPACE-VAR near-best (CLIP)</span>
+    <span><span class="sw" style="background:#e4f2ea;border:1px solid #9fc8ad;"></span>SPACE-VAR row</span>
+  </div>
+  <div class="notes">
+    <b>Result:</b> SPACE-VAR is <b>1st on all four background-preservation metrics</b> — PSNR 30.92, LPIPS 0.0238, MSE 0.001249, SSIM 0.9387 — and <b>2nd on CLIP Whole / CLIP Edited</b> (26.93 / 24.36), only 0.20 / 0.18 behind BitResEdit (27.13 / 24.54) and above EditInfinity (26.41 / 23.47).<br>
+    <b>Tradeoff:</b> structure distance is 0.0525, worse than VARIN (0.0115) and AREdit (0.0305).<br>
+    <b>Caveat:</b> backbones differ across rows — MLN uses Switti-2.5B, VARIN uses HART, VAREdit-8.4B uses Infinity-8B; only Infinity-2B rows are direct backbone comparisons.
+  </div>
+</div>
+</body>
+</html>
