@@ -233,7 +233,7 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
 
             up_edit = _upsample_codes(codes_edit, final_size, up_mode)
             if cfg.use_residual_gate:
-                g5 = masks.final(fh, fw).to(up_edit.device, up_edit.dtype).view(1, 1, 1, fh, fw)
+                g5 = masks.final(fh, fw).to(up_edit.device, up_edit.dtype).reshape(1, 1, 1, fh, fw)
                 c_out = up_src + g5 * (up_edit - up_src)
             else:
                 c_out = up_edit
