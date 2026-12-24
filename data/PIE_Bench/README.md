@@ -86,3 +86,29 @@ CPAM/IMBA convention:
 
 `index.csv` also contains the `retain_object` and `retain_reason` columns.
 Re-generate with `python3 tools/label_pie_retain_object.py`.
+
+
+## Semantic group splits (`groups.json`, `groups.csv`)
+
+The 700 cases are grouped into related edit types by `tools/group_pie_cases.py`.
+
+Fine groups (7):
+
+| Group | Cases | PIE types |
+|---|---:|---|
+| `object_existence` | 240 | change_object (1), add_object (2), delete_object (3) |
+| `pose_action` | 40 | change_pose (5) |
+| `attribute_appearance` | 80 | change_color (6), change_material (7) |
+| `local_content` | 40 | change_content (4) |
+| `background_scene` | 80 | change_background (8) |
+| `global_style` | 80 | change_style (9) |
+| `random_mixed` | 140 | random (0) |
+
+Macro groups (4):
+
+| Group | Cases | PIE types |
+|---|---:|---|
+| `structural_edit` | 280 | change_object + add_object + delete_object + change_pose |
+| `attribute_edit` | 120 | change_content + change_color + change_material |
+| `global_edit` | 160 | change_background + change_style |
+| `random_mixed` | 140 | random |

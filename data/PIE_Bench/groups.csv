@@ -1,0 +1,701 @@
+id,editing_type_id,category,group,macro_group,retain_object,editing_instruction
+000000000000,0,random,random_mixed,random_mixed,true,Make the frame of the bike rusty
+000000000001,0,random,random_mixed,random_mixed,true,Change the cake shape to square
+000000000002,0,random,random_mixed,random_mixed,false,Change the animal from a cat to a dog
+000000000003,0,random,random_mixed,random_mixed,false,Change the animal from a cat to a dog
+000000000004,0,random,random_mixed,random_mixed,false,Change the cat from a real one to a silver sculpture
+000000000005,0,random,random_mixed,random_mixed,true,Change the color of the cat from orange to black
+000000000006,0,random,random_mixed,random_mixed,false,Change the drawing on the coffee from tulip to lion
+000000000007,0,random,random_mixed,random_mixed,true,Change the german shepherd dog's mouth from closed to opened
+000000000008,0,random,random_mixed,random_mixed,false,Delete the flower in the puppy's mouth
+000000000009,0,random,random_mixed,random_mixed,false,Change the animal from a dog to a lion
+000000000010,0,random,random_mixed,random_mixed,false,Replace the goat with a horse
+000000000011,0,random,random_mixed,random_mixed,true,Change the color of the bird to red
+000000000012,0,random,random_mixed,random_mixed,false,Change meat balls to meat sushi
+000000000013,0,random,random_mixed,random_mixed,false,Replace the dumplings with sushi
+000000000014,0,random,random_mixed,random_mixed,true,Turn the man's hands from hanhanging down to rasing
+000000000015,0,random,random_mixed,random_mixed,false,Change the fruits to pizza
+000000000016,0,random,random_mixed,random_mixed,false,Change the steak to salmon
+000000000017,0,random,random_mixed,random_mixed,true,Change the perspective of this sculpture from the front to the side
+000000000018,0,random,random_mixed,random_mixed,false,Change the torch to a flower
+000000000019,0,random,random_mixed,random_mixed,false,Change the animal from tiger to cat
+000000000020,0,random,random_mixed,random_mixed,false,Turn the real birds to origami birds
+000000000021,0,random,random_mixed,random_mixed,true,Make the parrots kiss each other
+000000000022,0,random,random_mixed,random_mixed,false,Replace the surfboards with flowers
+000000000023,0,random,random_mixed,random_mixed,true,Change the horse color from gray to white
+000000000024,0,random,random_mixed,random_mixed,true,Change the color of the horse from white to golden
+000000000025,0,random,random_mixed,random_mixed,false,change the woman to a storm-trooper
+000000000026,0,random,random_mixed,random_mixed,false,Turn the real bird to crochet bird
+000000000027,0,random,random_mixed,random_mixed,true,Change the cat's eyes from open to close
+000000000028,0,random,random_mixed,random_mixed,false,Add an oil painting effect to the white flowers on a tree branch
+000000000029,0,random,random_mixed,random_mixed,false,Replace the kitten with a duck
+000000000030,0,random,random_mixed,random_mixed,false,Replace the stream with a road
+000000000031,0,random,random_mixed,random_mixed,true,Change the color of the rose from red to blue
+000000000032,0,random,random_mixed,random_mixed,true,Change the color of the flowers from pink to red
+000000000033,0,random,random_mixed,random_mixed,false,Change the gender of the person walking their dog
+000000000034,0,random,random_mixed,random_mixed,false,Add a sketch painting effect of the picture of the mother duck and her babies
+000000000035,0,random,random_mixed,random_mixed,false,Transform the photograph into a painting
+000000000036,0,random,random_mixed,random_mixed,false,Change smoke to fire
+000000000037,0,random,random_mixed,random_mixed,false,Delete flowers on grass
+000000000038,0,random,random_mixed,random_mixed,true,Change the color of the little girl's eyes to blue
+000000000039,0,random,random_mixed,random_mixed,false,Change background from the dirt to sea
+000000000040,0,random,random_mixed,random_mixed,true,Make the cat's hands down
+000000000041,0,random,random_mixed,random_mixed,false,Add a castle in the aurora
+000000000042,0,random,random_mixed,random_mixed,true,Change the color of the wolf to white
+000000000043,0,random,random_mixed,random_mixed,true,Make thr cargo ship smaller and blue
+000000000044,0,random,random_mixed,random_mixed,true,Change the cat sitting location to rocks
+000000000045,0,random,random_mixed,random_mixed,true,Change the expression on Santa's face from laughing to angry
+000000000046,0,random,random_mixed,random_mixed,false,Turn the painting into a photo
+000000000047,0,random,random_mixed,random_mixed,true,Make the car shiny
+000000000048,0,random,random_mixed,random_mixed,false,Make the sky dark
+000000000049,0,random,random_mixed,random_mixed,true,Change the color of the chair to blue
+000000000050,0,random,random_mixed,random_mixed,false,Change the clods to a eggs
+000000000051,0,random,random_mixed,random_mixed,false,Remove the pink and white flowers
+000000000052,0,random,random_mixed,random_mixed,false,Change the bird logo to x logo
+000000000053,0,random,random_mixed,random_mixed,false,Change the grass to ground
+000000000054,0,random,random_mixed,random_mixed,false,Change the bed to a table
+000000000055,0,random,random_mixed,random_mixed,false,Change the weather from snow to rain
+000000000056,0,random,random_mixed,random_mixed,false,Replace the meerkat with a lion
+000000000057,0,random,random_mixed,random_mixed,false,Turn this cartoon into a photo  
+000000000058,0,random,random_mixed,random_mixed,true,Change the color of the tulips to yellow
+000000000059,0,random,random_mixed,random_mixed,true,Make the cartoon goat face backward
+000000000060,0,random,random_mixed,random_mixed,true,Change the color of the apple from yellow to red
+000000000061,0,random,random_mixed,random_mixed,false,Change the season from autumn to spring
+000000000062,0,random,random_mixed,random_mixed,false,Change the animal in the image from rabbit to cat
+000000000063,0,random,random_mixed,random_mixed,true,Change the blooming flowers to wilted flowers
+000000000064,0,random,random_mixed,random_mixed,false,Add a lion which is rided by the woman
+000000000065,0,random,random_mixed,random_mixed,false,Remove the moss from the branch
+000000000066,0,random,random_mixed,random_mixed,false,Transform this picture into a digital art painting
+000000000067,0,random,random_mixed,random_mixed,false,Change the jacket to a blouse
+000000000068,0,random,random_mixed,random_mixed,false,Change the horses to unicorns
+000000000069,0,random,random_mixed,random_mixed,false,Change the sea to a forest
+000000000070,0,random,random_mixed,random_mixed,false,Change the weather to sunny
+000000000071,0,random,random_mixed,random_mixed,true,Change the pattern on the apple from faces to hands
+000000000072,0,random,random_mixed,random_mixed,true,Change the glass cups to wooden
+000000000073,0,random,random_mixed,random_mixed,false,Change the weather from spring to autumn
+000000000074,0,random,random_mixed,random_mixed,false,Remove the clouds
+000000000075,0,random,random_mixed,random_mixed,false,Change the flowers to monster
+000000000076,0,random,random_mixed,random_mixed,false,Change the smoke to flower
+000000000077,0,random,random_mixed,random_mixed,false,Replace the cabin with a car
+000000000078,0,random,random_mixed,random_mixed,false,Replace the stars with clouds in the sky
+000000000079,0,random,random_mixed,random_mixed,false,Change the town into a city
+000000000080,0,random,random_mixed,random_mixed,false,Replace the cat with fox
+000000000081,0,random,random_mixed,random_mixed,false,Remove the mushrooms from the branch
+000000000082,0,random,random_mixed,random_mixed,true,Change the color of the heart from red to pink
+000000000083,0,random,random_mixed,random_mixed,true,Add red color to the lights
+000000000084,0,random,random_mixed,random_mixed,true,Change the colors of the toy gnomes
+000000000085,0,random,random_mixed,random_mixed,false,Change the outline from a wolf to a person
+000000000086,0,random,random_mixed,random_mixed,false,Change the kind of the tree from almond to violet
+000000000087,0,random,random_mixed,random_mixed,false,Replace the horse with a dragon
+000000000088,0,random,random_mixed,random_mixed,false,Replace the lemon slices with apple slices
+000000000089,0,random,random_mixed,random_mixed,true,Change the color of the berries to purple
+000000000090,0,random,random_mixed,random_mixed,false,Add a dress to the woman
+000000000091,0,random,random_mixed,random_mixed,false,Change pizza to noodles
+000000000092,0,random,random_mixed,random_mixed,true,Change the surface from wood to glass
+000000000093,0,random,random_mixed,random_mixed,false,Replace collie dog with garfield cat
+000000000094,0,random,random_mixed,random_mixed,true,Turn the color of the blanket from red to blue
+000000000095,0,random,random_mixed,random_mixed,false,Make the fairy hold a crystal ball
+000000000096,0,random,random_mixed,random_mixed,false,Make the photo of bride and groom colorful and beautiful
+000000000097,0,random,random_mixed,random_mixed,true,Change the table material from wood to plastic
+000000000098,0,random,random_mixed,random_mixed,false,Change the background from sky to green grass
+000000000099,0,random,random_mixed,random_mixed,false,Change the woman's holding object from a pink flower to a teddy bear
+000000000100,0,random,random_mixed,random_mixed,false,Change the environment from a field to a forest
+000000000101,0,random,random_mixed,random_mixed,false,Replace the poppies with tulips
+000000000102,0,random,random_mixed,random_mixed,true,Change the rail to wood
+000000000103,0,random,random_mixed,random_mixed,false,Replace the abstract painting with a digital painting
+000000000104,0,random,random_mixed,random_mixed,false,Change the flowers to snakes
+000000000105,0,random,random_mixed,random_mixed,true,Change the cat's eye color from yellow to green
+000000000106,0,random,random_mixed,random_mixed,true,Change the color of the mushroom from red to blue
+000000000107,0,random,random_mixed,random_mixed,false,Replace the bird with a wodden one
+000000000108,0,random,random_mixed,random_mixed,false,Turn the picture into a watercolor painting
+000000000109,0,random,random_mixed,random_mixed,true,Change the roof into a tile one
+000000000110,0,random,random_mixed,random_mixed,true,Add the age of the woman
+000000000111,0,random,random_mixed,random_mixed,false,Replace the cat with a dog
+000000000112,0,random,random_mixed,random_mixed,true,Change the ducks from rubber ones to plush ones
+000000000113,0,random,random_mixed,random_mixed,false,Replace the dogs with rabbits
+000000000114,0,random,random_mixed,random_mixed,false,Colorize this black and white photo
+000000000115,0,random,random_mixed,random_mixed,false,Change the ducks to birds
+000000000116,0,random,random_mixed,random_mixed,false,Change the teacup to a glass
+000000000117,0,random,random_mixed,random_mixed,true,Change the flower's color from pink to blue and the center from yellow to red
+000000000118,0,random,random_mixed,random_mixed,false,Change the field to a forest
+000000000119,0,random,random_mixed,random_mixed,false,Change the background to a ghost
+000000000120,0,random,random_mixed,random_mixed,true,Change the color of the woman's hair from brown to blue
+000000000121,0,random,random_mixed,random_mixed,false,Change the medium from watercolor to oil painting
+000000000122,0,random,random_mixed,random_mixed,false,Replace snow with leaves
+000000000123,0,random,random_mixed,random_mixed,true,Change the buddha statue from gold to stone
+000000000124,0,random,random_mixed,random_mixed,false,Change the state of the sky to sunset
+000000000125,0,random,random_mixed,random_mixed,true,Change the flower color from purple to blue
+000000000126,0,random,random_mixed,random_mixed,false,change to an oil painting style
+000000000127,0,random,random_mixed,random_mixed,false,Make the weather sunny
+000000000128,0,random,random_mixed,random_mixed,false,change the style from cartoon to watercolor
+000000000129,0,random,random_mixed,random_mixed,true,Change the color of the makeup to blue
+000000000130,0,random,random_mixed,random_mixed,false,Change the figure's standing surface to a cloud
+000000000131,0,random,random_mixed,random_mixed,true,Put the swan's head in the water
+000000000132,0,random,random_mixed,random_mixed,false,Change the clothing from shirt to dress
+000000000133,0,random,random_mixed,random_mixed,false,Change the background color to red
+000000000134,0,random,random_mixed,random_mixed,true,Change the color of the bird to red and white
+000000000135,0,random,random_mixed,random_mixed,false,Change the rocks to a boat
+000000000136,0,random,random_mixed,random_mixed,true,Change the color of the bird from yellow to blue
+000000000137,0,random,random_mixed,random_mixed,false,Change the weather condition from snowy to raining
+000000000138,0,random,random_mixed,random_mixed,false,Add a hat to the cat
+000000000139,0,random,random_mixed,random_mixed,false,Change the rock to a shark
+111000000000,1,change_object,object_existence,structural_edit,false,change the fishes to sharks
+111000000001,1,change_object,object_existence,structural_edit,false,Change the animal from a cat to a tiger
+111000000002,1,change_object,object_existence,structural_edit,false,Change the duck to a marmot
+111000000003,1,change_object,object_existence,structural_edit,false,Change the bunny to a pig
+111000000004,1,change_object,object_existence,structural_edit,false,Change the pattern on the body of the owl from a heart to a circle
+111000000005,1,change_object,object_existence,structural_edit,false,Replace the dog with a monkey
+111000000006,1,change_object,object_existence,structural_edit,false,Change the animal on the roof from a cat to a dog
+111000000007,1,change_object,object_existence,structural_edit,false,Replace the cat with a bear
+111000000008,1,change_object,object_existence,structural_edit,false,Change the monkey to man
+111000000009,1,change_object,object_existence,structural_edit,false,Change the subject from a rat to a pig
+112000000000,1,change_object,object_existence,structural_edit,false,Change the woman's dress to a shirt
+112000000001,1,change_object,object_existence,structural_edit,false,Replace the garland with a hat
+112000000002,1,change_object,object_existence,structural_edit,false,Replace the boy with a girl
+112000000003,1,change_object,object_existence,structural_edit,false,Change the phone to a coffee
+112000000004,1,change_object,object_existence,structural_edit,false,Add a rock for the cartoon girl
+112000000005,1,change_object,object_existence,structural_edit,false,Change the light source to the moon
+112000000006,1,change_object,object_existence,structural_edit,false,Replace the laptop with a notebook
+112000000007,1,change_object,object_existence,structural_edit,false,replace the flowers with a crown
+112000000008,1,change_object,object_existence,structural_edit,false,Change the beach to grass in the painting
+112000000009,1,change_object,object_existence,structural_edit,false,Change the angel to a demon
+113000000000,1,change_object,object_existence,structural_edit,false,change the fruit to candy
+113000000001,1,change_object,object_existence,structural_edit,false,Replace the pepper with an apple
+113000000002,1,change_object,object_existence,structural_edit,false,Replace the vase with a plant
+113000000003,1,change_object,object_existence,structural_edit,false,Change the cake to an icecream
+113000000004,1,change_object,object_existence,structural_edit,false,Change the animal in the fish bowl from fish to frog
+113000000005,1,change_object,object_existence,structural_edit,false,Change the chair to a table
+113000000006,1,change_object,object_existence,structural_edit,false,Change the photo on the wall to a painting
+113000000007,1,change_object,object_existence,structural_edit,false,Change the plant to a flower
+113000000008,1,change_object,object_existence,structural_edit,false,Replace teacup with cake
+113000000009,1,change_object,object_existence,structural_edit,false,Replace the pears with bananas
+114000000000,1,change_object,object_existence,structural_edit,false,Replace the moon with an astronaut
+114000000001,1,change_object,object_existence,structural_edit,false,Change the animal from bear to rabbit
+114000000002,1,change_object,object_existence,structural_edit,false,Change the castle to gaint
+114000000003,1,change_object,object_existence,structural_edit,false,Replace the car with a motorcycle
+114000000004,1,change_object,object_existence,structural_edit,false,Replace the mountain reflection with a ship reflection in the water
+114000000005,1,change_object,object_existence,structural_edit,false,Change the house to a monster
+114000000006,1,change_object,object_existence,structural_edit,false,Replace the lake with magma
+114000000007,1,change_object,object_existence,structural_edit,false,Replace the spaceship with an eagle
+114000000008,1,change_object,object_existence,structural_edit,false,Change the cars to rockets
+114000000009,1,change_object,object_existence,structural_edit,false,Make the waterfall look like a star river
+121000000000,1,change_object,object_existence,structural_edit,false,change the balck and white cat to a pink yarn ball
+121000000001,1,change_object,object_existence,structural_edit,false,change the cat to tiger
+121000000002,1,change_object,object_existence,structural_edit,false,change the horse to zebra
+121000000003,1,change_object,object_existence,structural_edit,false,Change the animal from bulldog to rat
+121000000004,1,change_object,object_existence,structural_edit,false,Change the bird to a butterfly
+121000000005,1,change_object,object_existence,structural_edit,false,Change the animal from squirrel to rabbit
+121000000006,1,change_object,object_existence,structural_edit,false,Change the dog to a wolf
+121000000007,1,change_object,object_existence,structural_edit,false,Replace the cat with a panda
+121000000008,1,change_object,object_existence,structural_edit,false,Replace the butterfly with a parrot
+121000000009,1,change_object,object_existence,structural_edit,false,Change the bird to a leopard
+122000000000,1,change_object,object_existence,structural_edit,false,change the couples to robots
+122000000001,1,change_object,object_existence,structural_edit,false,change the spider man to robot
+122000000002,1,change_object,object_existence,structural_edit,false,Change the camera to a phone
+122000000003,1,change_object,object_existence,structural_edit,false,Change the book to a laptop
+122000000004,1,change_object,object_existence,structural_edit,false,Change the car to a wall
+122000000005,1,change_object,object_existence,structural_edit,false,Change the bench to a sofa
+122000000006,1,change_object,object_existence,structural_edit,false,Turn th guitar into a piano
+122000000007,1,change_object,object_existence,structural_edit,false,Change the folding chair to a blue rock
+122000000008,1,change_object,object_existence,structural_edit,false,Change the woman to a man
+122000000009,1,change_object,object_existence,structural_edit,false,Change the lamp to cake on the table
+123000000000,1,change_object,object_existence,structural_edit,false,change the green napkin to dilicious pizza
+123000000001,1,change_object,object_existence,structural_edit,false,change the chair to a dresser
+123000000002,1,change_object,object_existence,structural_edit,false,change the book to a painting
+123000000003,1,change_object,object_existence,structural_edit,false,Replace the bath tub with a wash basin
+123000000004,1,change_object,object_existence,structural_edit,false,Change the pendant to a purse
+123000000005,1,change_object,object_existence,structural_edit,false,Replace the bread with meat
+123000000006,1,change_object,object_existence,structural_edit,false,Replace the notebook with a calendar
+123000000007,1,change_object,object_existence,structural_edit,false,Change the sofa to a bed
+123000000008,1,change_object,object_existence,structural_edit,false,Replace the flowers with a dog
+123000000009,1,change_object,object_existence,structural_edit,false,Replace the cup with a candle
+124000000000,1,change_object,object_existence,structural_edit,false,Replace cars with boats
+124000000001,1,change_object,object_existence,structural_edit,false,Replace the boat with a blanket
+124000000002,1,change_object,object_existence,structural_edit,false,Change the windmill to a castle
+124000000003,1,change_object,object_existence,structural_edit,false,Change the animal swimming in the pond from a tiger to a dog
+124000000004,1,change_object,object_existence,structural_edit,false,Change the potted plant to a sitted man
+124000000005,1,change_object,object_existence,structural_edit,false,Change the sun to the moon
+124000000006,1,change_object,object_existence,structural_edit,false,Change the object the woman is jumping over to a zombie
+124000000007,1,change_object,object_existence,structural_edit,false,Change the rocks to cakes
+124000000008,1,change_object,object_existence,structural_edit,false,Replace the red star with a red heart
+124000000009,1,change_object,object_existence,structural_edit,false,Change the drink to wine
+211000000000,2,add_object,object_existence,structural_edit,false,Add flowers to the dog's mouth
+211000000001,2,add_object,object_existence,structural_edit,false,Add a gold chain and a star to the cat's head
+211000000002,2,add_object,object_existence,structural_edit,false,Add leaves to the bee illustration
+211000000003,2,add_object,object_existence,structural_edit,false,Add a hurbat to the small dog's armor
+211000000004,2,add_object,object_existence,structural_edit,false,Add a cat to the zebra painting
+211000000005,2,add_object,object_existence,structural_edit,false,Add a dress to the rabbit
+211000000006,2,add_object,object_existence,structural_edit,false,Add flowers around the sheep
+211000000007,2,add_object,object_existence,structural_edit,false,Add pens to the squirrel's paws
+211000000008,2,add_object,object_existence,structural_edit,false,Add small eyes to the rabbit
+211000000009,2,add_object,object_existence,structural_edit,false,Add a cat to the man's hands
+212000000000,2,add_object,object_existence,structural_edit,false,Add hat to Mozart in portrait
+212000000001,2,add_object,object_existence,structural_edit,false,Add a tattoo to the man
+212000000002,2,add_object,object_existence,structural_edit,false,Add a graffiti to the girl's face
+212000000003,2,add_object,object_existence,structural_edit,false,Add flowers to the woman's hair
+212000000004,2,add_object,object_existence,structural_edit,false,Add a tiger to the female character's outfit
+212000000005,2,add_object,object_existence,structural_edit,false,Add earrings to the woman
+212000000006,2,add_object,object_existence,structural_edit,false,Add a flying butterfly
+212000000007,2,add_object,object_existence,structural_edit,false,Add snakes around the woman
+212000000008,2,add_object,object_existence,structural_edit,false,Add a bird around the cartoon man
+212000000009,2,add_object,object_existence,structural_edit,false,Add closed eyes to the black skin man's face
+213000000000,2,add_object,object_existence,structural_edit,false,Add hearts to the pink background
+213000000001,2,add_object,object_existence,structural_edit,false,Add a pen to the table
+213000000002,2,add_object,object_existence,structural_edit,false,Add kids in the paper art
+213000000003,2,add_object,object_existence,structural_edit,false,Add a cup of coffee on the map
+213000000004,2,add_object,object_existence,structural_edit,false,Add jewellery to the desk
+213000000005,2,add_object,object_existence,structural_edit,false,Add a girl to the couch with the teddy bear
+213000000006,2,add_object,object_existence,structural_edit,false,Add flowers to the hat
+213000000007,2,add_object,object_existence,structural_edit,false,Add books to the table
+213000000008,2,add_object,object_existence,structural_edit,false,Add hat to the table with flowers.
+213000000009,2,add_object,object_existence,structural_edit,false,Add ghosts surrounding the teapot
+214000000000,2,add_object,object_existence,structural_edit,false,Add angels to the painting of the waterfall in the mountains
+214000000001,2,add_object,object_existence,structural_edit,false,Add deer in the forest
+214000000002,2,add_object,object_existence,structural_edit,false,Add clouds in the sky to the sunset scene
+214000000003,2,add_object,object_existence,structural_edit,false,Add horses under the statue
+214000000004,2,add_object,object_existence,structural_edit,false,Add a car in front od these two people
+214000000005,2,add_object,object_existence,structural_edit,false,Add a wizard to the witcher
+214000000006,2,add_object,object_existence,structural_edit,false,Add a man on the elephant's back
+214000000007,2,add_object,object_existence,structural_edit,false,add a girl to the image
+214000000008,2,add_object,object_existence,structural_edit,false,Add a robot boat
+214000000009,2,add_object,object_existence,structural_edit,false,change man to bird
+221000000000,2,add_object,object_existence,structural_edit,false,put a red dog collar on the dog's neck
+221000000001,2,add_object,object_existence,structural_edit,false,add a dog bone on the grass
+221000000002,2,add_object,object_existence,structural_edit,false,make the cat wear a hat
+221000000003,2,add_object,object_existence,structural_edit,false,Add another small brown bird
+221000000004,2,add_object,object_existence,structural_edit,false,Add a mouse for the cat
+221000000005,2,add_object,object_existence,structural_edit,false,Add fishes jumping out of the water
+221000000006,2,add_object,object_existence,structural_edit,false,Add a bird on the tree with the koala
+221000000007,2,add_object,object_existence,structural_edit,false,Add some babies of the swan
+221000000008,2,add_object,object_existence,structural_edit,false,Make the red squirrel reading a book
+221000000009,2,add_object,object_existence,structural_edit,false,Make the forest rainy
+222000000000,2,add_object,object_existence,structural_edit,false,Add the painting a golden style
+222000000001,2,add_object,object_existence,structural_edit,false,Add a dress to the woman in the coat
+222000000002,2,add_object,object_existence,structural_edit,false,Add Aliens in the scene
+222000000003,2,add_object,object_existence,structural_edit,false,Add a backpack to the woman
+222000000004,2,add_object,object_existence,structural_edit,false,Add a tennis racket to the woman
+222000000005,2,add_object,object_existence,structural_edit,false,Add a turban to the man
+222000000006,2,add_object,object_existence,structural_edit,false,Change the jacket's color to black
+222000000007,2,add_object,object_existence,structural_edit,false,Add paintings to the wall
+222000000008,2,add_object,object_existence,structural_edit,false,Add an exaggerated hair band to the woman
+222000000009,2,add_object,object_existence,structural_edit,false,Add a hinged necklace to the farmer
+223000000000,2,add_object,object_existence,structural_edit,false,add a painting of a heart on the wall
+223000000001,2,add_object,object_existence,structural_edit,false,Add a cucumber on the table
+223000000002,2,add_object,object_existence,structural_edit,false,Add strawberries
+223000000003,2,add_object,object_existence,structural_edit,false,Add a cat to the picture
+223000000004,2,add_object,object_existence,structural_edit,false,Add a chessboard to the background
+223000000005,2,add_object,object_existence,structural_edit,false,Add a glass of water
+223000000006,2,add_object,object_existence,structural_edit,false,Add glasses to the desk
+223000000007,2,add_object,object_existence,structural_edit,false,Add a bird to the image
+223000000008,2,add_object,object_existence,structural_edit,false,Add a lemon to the bowl of strawberries and blueberries
+223000000009,2,add_object,object_existence,structural_edit,false,Add people to the conference room
+224000000000,2,add_object,object_existence,structural_edit,false,add blooming flowers on the tree
+224000000001,2,add_object,object_existence,structural_edit,false,add a rock on the ground
+224000000002,2,add_object,object_existence,structural_edit,false,add flowers on the grass
+224000000003,2,add_object,object_existence,structural_edit,false,add rocks on the grass
+224000000004,2,add_object,object_existence,structural_edit,false,add balloons
+224000000005,2,add_object,object_existence,structural_edit,false,add a cockroach
+224000000006,2,add_object,object_existence,structural_edit,false,Add a surfer and sharks to the beach
+224000000007,2,add_object,object_existence,structural_edit,false,Add stars to the sky
+224000000008,2,add_object,object_existence,structural_edit,false,Add a boy sitting on the bridge
+224000000009,2,add_object,object_existence,structural_edit,false,Add a goat eating grass to the scene
+311000000000,3,delete_object,object_existence,structural_edit,false,Remove yellow flowers from the branch
+311000000001,3,delete_object,object_existence,structural_edit,false,Remove the headphones from the cat
+311000000002,3,delete_object,object_existence,structural_edit,false,Remove the laptop from the table
+311000000003,3,delete_object,object_existence,structural_edit,false,Remove the three painted eggs
+311000000004,3,delete_object,object_existence,structural_edit,false,Remove the plane flying overhead
+311000000005,3,delete_object,object_existence,structural_edit,false,Remove the pie
+311000000006,3,delete_object,object_existence,structural_edit,false,Remove the sun
+311000000007,3,delete_object,object_existence,structural_edit,false,Remove the trees from the hill
+311000000008,3,delete_object,object_existence,structural_edit,false,Remove the dandelions from field
+311000000009,3,delete_object,object_existence,structural_edit,false,Remove one bear
+312000000000,3,delete_object,object_existence,structural_edit,false,Remove balloons in the field
+312000000001,3,delete_object,object_existence,structural_edit,false,Remove castles
+312000000002,3,delete_object,object_existence,structural_edit,false,remove the backpack
+312000000003,3,delete_object,object_existence,structural_edit,false,Remove the bat from the scene
+312000000004,3,delete_object,object_existence,structural_edit,false,remove the campfire
+312000000005,3,delete_object,object_existence,structural_edit,false,remove the cat
+312000000006,3,delete_object,object_existence,structural_edit,false,remove wings from the woman
+312000000007,3,delete_object,object_existence,structural_edit,false,Remove sun from the background
+312000000008,3,delete_object,object_existence,structural_edit,false,Remove the sunglasses from the woman
+312000000009,3,delete_object,object_existence,structural_edit,false,Remove the tie from the cartoon boy
+313000000000,3,delete_object,object_existence,structural_edit,false,Remove the faces from the plants
+313000000001,3,delete_object,object_existence,structural_edit,false,Remove the bulb
+313000000002,3,delete_object,object_existence,structural_edit,false,Remove the lit candle from the cupcake
+313000000003,3,delete_object,object_existence,structural_edit,false,Remove the tables
+313000000004,3,delete_object,object_existence,structural_edit,false,There is only a plant
+313000000005,3,delete_object,object_existence,structural_edit,false,Remove the blue painting
+313000000006,3,delete_object,object_existence,structural_edit,false,Remove the chair
+313000000007,3,delete_object,object_existence,structural_edit,false,remove the flower
+313000000008,3,delete_object,object_existence,structural_edit,false,Remove the kiwi
+313000000009,3,delete_object,object_existence,structural_edit,false,Remove the rose
+314000000000,3,delete_object,object_existence,structural_edit,false,Remove the lightning
+314000000001,3,delete_object,object_existence,structural_edit,false,Remove the red tree
+314000000002,3,delete_object,object_existence,structural_edit,false,Remove the moon in the background
+314000000003,3,delete_object,object_existence,structural_edit,false,Remove the umbrellas from the image.
+314000000004,3,delete_object,object_existence,structural_edit,false,remove the beautiful sunset
+314000000005,3,delete_object,object_existence,structural_edit,false,Remove the water
+314000000006,3,delete_object,object_existence,structural_edit,false,Remove the moon
+314000000007,3,delete_object,object_existence,structural_edit,false,Remove the dog from the painting
+314000000008,3,delete_object,object_existence,structural_edit,false,Remove the bottle
+314000000009,3,delete_object,object_existence,structural_edit,false,Remove the bus
+321000000000,3,delete_object,object_existence,structural_edit,false,Remove the bee flying over the flowering tree branch
+321000000001,3,delete_object,object_existence,structural_edit,false,Remove the butterfly
+321000000002,3,delete_object,object_existence,structural_edit,false,Remove grass from the field
+321000000003,3,delete_object,object_existence,structural_edit,false,remove the balls from the kitten's playtime
+321000000004,3,delete_object,object_existence,structural_edit,false,Remove the dog
+321000000005,3,delete_object,object_existence,structural_edit,false,Remove the elephant walking on the beach
+321000000006,3,delete_object,object_existence,structural_edit,false,Remove the seal pup from the beach
+321000000007,3,delete_object,object_existence,structural_edit,false,Remove the husky dog
+321000000008,3,delete_object,object_existence,structural_edit,false,Remove the dog
+321000000009,3,delete_object,object_existence,structural_edit,false,Remove the leaf
+322000000000,3,delete_object,object_existence,structural_edit,false,Remove the cell phone
+322000000001,3,delete_object,object_existence,structural_edit,false,Remove the pink flowers
+322000000002,3,delete_object,object_existence,structural_edit,false,Remove the coconut from the woman's hand
+322000000003,3,delete_object,object_existence,structural_edit,false,Remove the flowers from the woman's head
+322000000004,3,delete_object,object_existence,structural_edit,false,Remove the glasses from the woman
+322000000005,3,delete_object,object_existence,structural_edit,false,Remove the bottles of water
+322000000006,3,delete_object,object_existence,structural_edit,false,remove the rainbow flag from the woman
+322000000007,3,delete_object,object_existence,structural_edit,false,Remove the lamp on the table
+322000000008,3,delete_object,object_existence,structural_edit,false,Remove the backpack
+322000000009,3,delete_object,object_existence,structural_edit,false,Remove flowers from the woman in a traditional chinese dress
+323000000000,3,delete_object,object_existence,structural_edit,false,Remove the coffee beans
+323000000001,3,delete_object,object_existence,structural_edit,false,Remove mint leaves
+323000000002,3,delete_object,object_existence,structural_edit,false,Remove olives from the table
+323000000003,3,delete_object,object_existence,structural_edit,false,Remove the pear from the wooden table
+323000000004,3,delete_object,object_existence,structural_edit,false,Remove the words and graph
+323000000005,3,delete_object,object_existence,structural_edit,false,Reduce the number of eggs to three
+323000000006,3,delete_object,object_existence,structural_edit,false,Edit the image to remove two purple flowers
+323000000007,3,delete_object,object_existence,structural_edit,false,Remove the broccoli
+323000000008,3,delete_object,object_existence,structural_edit,false,Remove the leaf design from the top of the coffee cups
+323000000009,3,delete_object,object_existence,structural_edit,false,remove the cup
+324000000000,3,delete_object,object_existence,structural_edit,false,remove the pink lotus flower
+324000000001,3,delete_object,object_existence,structural_edit,false,Remove the clouds from the sky
+324000000002,3,delete_object,object_existence,structural_edit,false,Remove the paraglider flying over the mountain
+324000000003,3,delete_object,object_existence,structural_edit,false,Remove the small mushroom from the pine branch
+324000000004,3,delete_object,object_existence,structural_edit,false,Remove the rainbow over the ocean
+324000000005,3,delete_object,object_existence,structural_edit,false,Remove the bright moon
+324000000006,3,delete_object,object_existence,structural_edit,false,Removed the seagull from the dock at sunset
+324000000007,3,delete_object,object_existence,structural_edit,false,Remove the trees
+324000000008,3,delete_object,object_existence,structural_edit,false,Remove the boats
+324000000009,3,delete_object,object_existence,structural_edit,false,Remove the church in the countryside
+411000000000,4,change_content,local_content,attribute_edit,true,Decrease the size of the fox's eyes.
+411000000001,4,change_content,local_content,attribute_edit,true,Make the parrot's wings fold in
+411000000002,4,change_content,local_content,attribute_edit,false,Change the cloak to cloak
+411000000003,4,change_content,local_content,attribute_edit,true,Change the wolf from furry to bald
+411000000004,4,change_content,local_content,attribute_edit,false,Change the type of dog in the painting to be poodle
+412000000000,4,change_content,local_content,attribute_edit,true,change the woman's hair from long to short
+412000000001,4,change_content,local_content,attribute_edit,true,change the paint color to drab
+412000000002,4,change_content,local_content,attribute_edit,true,Change the woman's hair to straight instead of curly
+412000000003,4,change_content,local_content,attribute_edit,false,Replace silhouette image of man with clear image
+412000000004,4,change_content,local_content,attribute_edit,true,Change the woman from calm to laughing
+413000000000,4,change_content,local_content,attribute_edit,true,reduce the milk to half-cup
+413000000001,4,change_content,local_content,attribute_edit,true,Shorten the length of the plant
+413000000002,4,change_content,local_content,attribute_edit,false,Extinguish the fire to the scene
+413000000003,4,change_content,local_content,attribute_edit,false,Change the type of cookies from Christmas to Wedding
+413000000004,4,change_content,local_content,attribute_edit,true,Change the piano from prehistoric old to brand new
+414000000000,4,change_content,local_content,attribute_edit,true,change the river from sparkling to blood
+414000000001,4,change_content,local_content,attribute_edit,false,Make the night sky cloudy
+414000000002,4,change_content,local_content,attribute_edit,false,Change the reticular lights to sparkles
+414000000003,4,change_content,local_content,attribute_edit,false,Change the time to daytime
+414000000004,4,change_content,local_content,attribute_edit,true,Change the size of the mushrooms in the painting from huge to small
+421000000000,4,change_content,local_content,attribute_edit,true,add leopard color to the dog
+421000000001,4,change_content,local_content,attribute_edit,true,open the panda bear's mouth
+421000000002,4,change_content,local_content,attribute_edit,false,Change the horse to a unicorn
+421000000003,4,change_content,local_content,attribute_edit,true,Change the cat's fur from long to short
+421000000004,4,change_content,local_content,attribute_edit,true,Replace the markings with spots
+422000000000,4,change_content,local_content,attribute_edit,true,change the tie to style with black and yellow stripes
+422000000001,4,change_content,local_content,attribute_edit,true,Change the woman's hair from long to short
+422000000002,4,change_content,local_content,attribute_edit,true,Change the woman's gaze to be looking forward
+422000000003,4,change_content,local_content,attribute_edit,true,Make the young boy cry sadly
+422000000004,4,change_content,local_content,attribute_edit,true,Make the man angry
+423000000000,4,change_content,local_content,attribute_edit,true,make the carpet floral
+423000000001,4,change_content,local_content,attribute_edit,false,Change the mug to a glass
+423000000002,4,change_content,local_content,attribute_edit,true,Change the shape of the cake from round to star
+423000000003,4,change_content,local_content,attribute_edit,true,Make the bedroom mussy
+423000000004,4,change_content,local_content,attribute_edit,true,Make the table and chairs cluttered
+424000000000,4,change_content,local_content,attribute_edit,false,Change dimly illuminated to sunlit illuminated
+424000000001,4,change_content,local_content,attribute_edit,false,Make the sea rough
+424000000002,4,change_content,local_content,attribute_edit,true,Change the color of the car from white to stripe
+424000000003,4,change_content,local_content,attribute_edit,false,Change the position of the setting sun from over to underneath
+424000000004,4,change_content,local_content,attribute_edit,true,Change the rose from blooming to dead
+511000000000,5,change_pose,pose_action,structural_edit,true,Change the cartoon dog's posture from laying down to jumping up
+511000000001,5,change_pose,pose_action,structural_edit,true,Change the Pixel Robot Dog's position from standing to sitting
+511000000002,5,change_pose,pose_action,structural_edit,true,Change the position of the cartoon bear from sitting to standing
+511000000003,5,change_pose,pose_action,structural_edit,true,Change the position of the hummingbird's wings to be folded
+511000000004,5,change_pose,pose_action,structural_edit,true,Change the panda bear's posture from sitting to standing
+512000000000,5,change_pose,pose_action,structural_edit,true,Change the position of the woman's arms from up to down
+512000000001,5,change_pose,pose_action,structural_edit,true,Change the woman from walking to running
+512000000002,5,change_pose,pose_action,structural_edit,true,Change the woman's action from hugging to fondling the horse
+512000000003,5,change_pose,pose_action,structural_edit,true,Change the direction of the girl to be walking to towards the camera
+512000000004,5,change_pose,pose_action,structural_edit,true,Make girl's hands down
+513000000000,5,change_pose,pose_action,structural_edit,true,Change the position of the chair to face backwards
+513000000001,5,change_pose,pose_action,structural_edit,true,Change the lid from being closed to being opened
+513000000002,5,change_pose,pose_action,structural_edit,true,Make the painting an upside down one
+513000000003,5,change_pose,pose_action,structural_edit,true,Change the number of coffee cups to indicate 6 o'clock
+513000000004,5,change_pose,pose_action,structural_edit,true,Replace the high-heeled shoes with flat shoes
+514000000000,5,change_pose,pose_action,structural_edit,true,Make the shot of the pirate ship a close-up one
+514000000001,5,change_pose,pose_action,structural_edit,true,Raise the full moon higher
+514000000002,5,change_pose,pose_action,structural_edit,true,Make the path curving in the garden
+514000000003,5,change_pose,pose_action,structural_edit,true,Twist the house's shape
+514000000004,5,change_pose,pose_action,structural_edit,true,Change to an overhead shot to the illustration of the lake with trees and mountains
+521000000000,5,change_pose,pose_action,structural_edit,true,make the dog look at camera
+521000000001,5,change_pose,pose_action,structural_edit,true,Change the greyhound's movement from running to jumping
+521000000002,5,change_pose,pose_action,structural_edit,true,Change the direction of the fallow deer's head to face forwards
+521000000003,5,change_pose,pose_action,structural_edit,true,Make the fox's head down
+521000000004,5,change_pose,pose_action,structural_edit,true,change the pigeon from sitting to standing
+522000000000,5,change_pose,pose_action,structural_edit,true,make the man's arms cross
+522000000001,5,change_pose,pose_action,structural_edit,true,Make the girl look at the camera
+522000000002,5,change_pose,pose_action,structural_edit,true,make the boy's hands up
+522000000003,5,change_pose,pose_action,structural_edit,true,Make the woman's arm being crossed
+522000000004,5,change_pose,pose_action,structural_edit,true,make the woman looking at the right side
+523000000000,5,change_pose,pose_action,structural_edit,true,turn into the aerial photography view point
+523000000001,5,change_pose,pose_action,structural_edit,true,move the red pepper under the towel
+523000000002,5,change_pose,pose_action,structural_edit,true,Move lime slices to the left of the margarita glass
+523000000003,5,change_pose,pose_action,structural_edit,true,change the wooden crate shape to round
+523000000004,5,change_pose,pose_action,structural_edit,true,Change the orientation of the camera to flatwise
+524000000000,5,change_pose,pose_action,structural_edit,true,Smooth out the cave edges
+524000000001,5,change_pose,pose_action,structural_edit,true,Make the tree being fallen
+524000000002,5,change_pose,pose_action,structural_edit,true,Turn the dead tree into a blooming tree
+524000000003,5,change_pose,pose_action,structural_edit,true,make the white flowers fade
+524000000004,5,change_pose,pose_action,structural_edit,true,Turn the easter bag upside down
+611000000000,6,change_color,attribute_appearance,attribute_edit,true,Change the raven from black to white
+611000000001,6,change_color,attribute_appearance,attribute_edit,true,Change the raven from pink to green
+611000000002,6,change_color,attribute_appearance,attribute_edit,true,Change the bear's color from brown to black
+611000000003,6,change_color,attribute_appearance,attribute_edit,true,Change the color of the bunny to pink
+611000000004,6,change_color,attribute_appearance,attribute_edit,true,Change the color of the mouse from white to purple
+612000000000,6,change_color,attribute_appearance,attribute_edit,true,make the drawing of the woman colorful
+612000000001,6,change_color,attribute_appearance,attribute_edit,true,Change the woman's hat to green
+612000000002,6,change_color,attribute_appearance,attribute_edit,true,make the circle cyan
+612000000003,6,change_color,attribute_appearance,attribute_edit,true,Change the color of the umbrella from pink to yellow
+612000000004,6,change_color,attribute_appearance,attribute_edit,true,Change the color of the lipstick to purple
+613000000000,6,change_color,attribute_appearance,attribute_edit,true,Change the color of the flowers to blue
+613000000001,6,change_color,attribute_appearance,attribute_edit,true,Change the color of the curtain from red to yellow
+613000000002,6,change_color,attribute_appearance,attribute_edit,true,Make the background bright rather than dark
+613000000003,6,change_color,attribute_appearance,attribute_edit,true,Make the wall red
+613000000004,6,change_color,attribute_appearance,attribute_edit,true,Change the color of the lilas to orange
+614000000000,6,change_color,attribute_appearance,attribute_edit,true,Change the color of the seagull from white to red
+614000000001,6,change_color,attribute_appearance,attribute_edit,true,Change the color of the roses from red to purple
+614000000002,6,change_color,attribute_appearance,attribute_edit,true,Change the color of the rocks to white
+614000000003,6,change_color,attribute_appearance,attribute_edit,true,Change the trees' color from red to pink
+614000000004,6,change_color,attribute_appearance,attribute_edit,true,Change the color of the Christmas tree to green
+621000000000,6,change_color,attribute_appearance,attribute_edit,true,Change the lamb's color from white to blue
+621000000001,6,change_color,attribute_appearance,attribute_edit,true,Change the colors of the french bulldog to blue and red
+621000000002,6,change_color,attribute_appearance,attribute_edit,true,Change the bird's color to green
+621000000003,6,change_color,attribute_appearance,attribute_edit,true,Change the color of the lizard to brown
+621000000004,6,change_color,attribute_appearance,attribute_edit,true,Change the kitten's color to yellow
+622000000000,6,change_color,attribute_appearance,attribute_edit,true,change the shirt to yellow
+622000000001,6,change_color,attribute_appearance,attribute_edit,true,Change the woman's dress color to red
+622000000002,6,change_color,attribute_appearance,attribute_edit,true,Change the color of the shirt from white to blue
+622000000003,6,change_color,attribute_appearance,attribute_edit,true,Make the veil golden
+622000000004,6,change_color,attribute_appearance,attribute_edit,true,Change the woman's hair color to silver
+623000000000,6,change_color,attribute_appearance,attribute_edit,true,Change the color of the tea cup to white
+623000000001,6,change_color,attribute_appearance,attribute_edit,true,Change the color of the lavender to purple
+623000000002,6,change_color,attribute_appearance,attribute_edit,true,Change the lipstick from red to green
+623000000003,6,change_color,attribute_appearance,attribute_edit,true,Change the marble background color from white to silver
+623000000004,6,change_color,attribute_appearance,attribute_edit,true,Change the color of the tea icecream from green to red
+624000000000,6,change_color,attribute_appearance,attribute_edit,true,Change the color of the sunflower to green
+624000000001,6,change_color,attribute_appearance,attribute_edit,true,Change the color of the butterflies to green
+624000000002,6,change_color,attribute_appearance,attribute_edit,true,Change the sky's color to gray
+624000000003,6,change_color,attribute_appearance,attribute_edit,true,Change the cabin's color to golden
+624000000004,6,change_color,attribute_appearance,attribute_edit,true,Change the yellow buildings' color to reseda
+711000000000,7,change_material,attribute_appearance,attribute_edit,true,Add knitted material and make the bear a toy
+711000000001,7,change_material,attribute_appearance,attribute_edit,true,Change the bird to be wooden
+711000000002,7,change_material,attribute_appearance,attribute_edit,true,Make the butterfly plastic
+711000000003,7,change_material,attribute_appearance,attribute_edit,true,Transform the deer into an iron sculpture
+711000000004,7,change_material,attribute_appearance,attribute_edit,true,turn the kitten into a sculpture.
+712000000000,7,change_material,attribute_appearance,attribute_edit,false,Change the woman to a chintzy doll
+712000000001,7,change_material,attribute_appearance,attribute_edit,false,Change the man to a robot
+712000000002,7,change_material,attribute_appearance,attribute_edit,true,Change the woman to a golden sculpture
+712000000003,7,change_material,attribute_appearance,attribute_edit,true,Add wooden puppet characteristics to the boys
+712000000004,7,change_material,attribute_appearance,attribute_edit,true,Add a garage kits style to the cartoon couple
+713000000000,7,change_material,attribute_appearance,attribute_edit,true,Make the chairs plastic
+713000000001,7,change_material,attribute_appearance,attribute_edit,true,Replace the lamp with a crystal lamp
+713000000002,7,change_material,attribute_appearance,attribute_edit,true,Change the sofa to ferruginous sofa
+713000000003,7,change_material,attribute_appearance,attribute_edit,true,make the couch cottony
+713000000004,7,change_material,attribute_appearance,attribute_edit,true,Change the cabinets to be wooden
+714000000000,7,change_material,attribute_appearance,attribute_edit,true,Make the red leaf made of jewels
+714000000001,7,change_material,attribute_appearance,attribute_edit,true,Make the house made of stone
+714000000002,7,change_material,attribute_appearance,attribute_edit,true,Change the lantern to a wool lantern
+714000000003,7,change_material,attribute_appearance,attribute_edit,true,Make the moon golden
+714000000004,7,change_material,attribute_appearance,attribute_edit,true,Make the basket coppery
+721000000000,7,change_material,attribute_appearance,attribute_edit,true,change the horse to a bronze horse
+721000000001,7,change_material,attribute_appearance,attribute_edit,true,change the robin to a silver robin sculpture
+721000000002,7,change_material,attribute_appearance,attribute_edit,true,Make the ladybug fabric
+721000000003,7,change_material,attribute_appearance,attribute_edit,true,Make the lion to become a gridline lion
+721000000004,7,change_material,attribute_appearance,attribute_edit,true,make the white cat made of gem
+722000000000,7,change_material,attribute_appearance,attribute_edit,false,change the shirt to sweater
+722000000001,7,change_material,attribute_appearance,attribute_edit,true,change the man to a sculpture
+722000000002,7,change_material,attribute_appearance,attribute_edit,false,Make the woman an iron robot
+722000000003,7,change_material,attribute_appearance,attribute_edit,true,Change the woman to a wax statue
+722000000004,7,change_material,attribute_appearance,attribute_edit,true,Make the gown crystal
+723000000000,7,change_material,attribute_appearance,attribute_edit,true,change the material of the chair to straw
+723000000001,7,change_material,attribute_appearance,attribute_edit,false,Add a plastic bowl to the table
+723000000002,7,change_material,attribute_appearance,attribute_edit,false,Add a Chinese ceramic element to the coffee cup
+723000000003,7,change_material,attribute_appearance,attribute_edit,false,Replace the chocolate cake with an icecream cake
+723000000004,7,change_material,attribute_appearance,attribute_edit,true,make the camera a wooden toy
+724000000000,7,change_material,attribute_appearance,attribute_edit,true,Make the snowdrops plastic
+724000000001,7,change_material,attribute_appearance,attribute_edit,true,Change the flowers to sugars
+724000000002,7,change_material,attribute_appearance,attribute_edit,false,add flowers to the road
+724000000003,7,change_material,attribute_appearance,attribute_edit,true,Dry the rose
+724000000004,7,change_material,attribute_appearance,attribute_edit,true,make plant made of crepe paper
+811000000000,8,change_background,background_scene,global_edit,false,Add a forest
+811000000001,8,change_background,background_scene,global_edit,false,Make the background dark
+811000000002,8,change_background,background_scene,global_edit,false,Turn the mud into grass
+811000000003,8,change_background,background_scene,global_edit,false,Add a blue background to the digital painting
+811000000004,8,change_background,background_scene,global_edit,false,Change the background color to red
+811000000005,8,change_background,background_scene,global_edit,false,Add a cave to the owl illustration
+811000000006,8,change_background,background_scene,global_edit,false,change the background to rocky
+811000000007,8,change_background,background_scene,global_edit,false,Add a blue background to the cat with paint on its head
+811000000008,8,change_background,background_scene,global_edit,false,Change the background to rainy
+811000000009,8,change_background,background_scene,global_edit,false,Change the background color from yellow to red
+812000000000,8,change_background,background_scene,global_edit,false,Change trees to mountains
+812000000001,8,change_background,background_scene,global_edit,false,Add an army in the background of the painting
+812000000002,8,change_background,background_scene,global_edit,false,Add a beautiful house in front of the girl
+812000000003,8,change_background,background_scene,global_edit,false,Add chaotic office environment
+812000000004,8,change_background,background_scene,global_edit,false,Change location of the angel from a field to a river
+812000000005,8,change_background,background_scene,global_edit,false,Change the forest to a wizard house
+812000000006,8,change_background,background_scene,global_edit,false,Add stars to the background
+812000000007,8,change_background,background_scene,global_edit,false,Make the tunnel bright
+812000000008,8,change_background,background_scene,global_edit,false,Change the space to the desert
+812000000009,8,change_background,background_scene,global_edit,false,Add field to the painting
+813000000000,8,change_background,background_scene,global_edit,false,Change the fireplace to garden
+813000000001,8,change_background,background_scene,global_edit,false,Replace the fire with lanterns
+813000000002,8,change_background,background_scene,global_edit,false,Add a flower wall to the luxury bedroom interior
+813000000003,8,change_background,background_scene,global_edit,false,Change the background color from brown into red
+813000000004,8,change_background,background_scene,global_edit,false,Replace the floral pattern with a spot pattern
+813000000005,8,change_background,background_scene,global_edit,false,Replace the background of a room with a garden
+813000000006,8,change_background,background_scene,global_edit,false,replace painting with photo
+813000000007,8,change_background,background_scene,global_edit,false,Change the walls to marble ones
+813000000008,8,change_background,background_scene,global_edit,false,Replace the beach with a garden
+813000000009,8,change_background,background_scene,global_edit,false,Change the room to a forest.
+814000000000,8,change_background,background_scene,global_edit,false,Change the sea from calm to surfy
+814000000001,8,change_background,background_scene,global_edit,false,Add monsters and dragons above the mountain
+814000000002,8,change_background,background_scene,global_edit,false,Change the sky to blue
+814000000003,8,change_background,background_scene,global_edit,false,Change the setting from the woods to the city
+814000000004,8,change_background,background_scene,global_edit,false,Change the painting from planets and stars to cats and dogs
+814000000005,8,change_background,background_scene,global_edit,false,Add a blue background to the Taj Mahal.
+814000000006,8,change_background,background_scene,global_edit,false,Add a yellow background to the great wave off kanagawa
+814000000007,8,change_background,background_scene,global_edit,false,Change the painting of the sun to the moon
+814000000008,8,change_background,background_scene,global_edit,false,Change the hill to a sea
+814000000009,8,change_background,background_scene,global_edit,false,Replace the stars with the polar light in the sky
+821000000000,8,change_background,background_scene,global_edit,false,Add a red background
+821000000001,8,change_background,background_scene,global_edit,false,Change the snow to grass
+821000000002,8,change_background,background_scene,global_edit,false,change the sky to be rainy
+821000000003,8,change_background,background_scene,global_edit,false,Change the background color to purple
+821000000004,8,change_background,background_scene,global_edit,false,Change the location of the tiger from a mountain to a zoo
+821000000005,8,change_background,background_scene,global_edit,false,Change the location of the fox from the snow to a bed
+821000000006,8,change_background,background_scene,global_edit,false,Change the perch for the kingfisher from a branch to a rock
+821000000007,8,change_background,background_scene,global_edit,false,Change the location of the duck to grass
+821000000008,8,change_background,background_scene,global_edit,false,Change the grass to water
+821000000009,8,change_background,background_scene,global_edit,false,Change the positioning of cat from ground to cattery
+822000000000,8,change_background,background_scene,global_edit,false,Add a blue background to the young woman
+822000000001,8,change_background,background_scene,global_edit,false,Add fire in the background
+822000000002,8,change_background,background_scene,global_edit,false,Change the location of the woman to NewYork.
+822000000003,8,change_background,background_scene,global_edit,false,Change the street to a forest
+822000000004,8,change_background,background_scene,global_edit,false,Add a beach background to the image
+822000000005,8,change_background,background_scene,global_edit,false,Substitute the mountain with a garden
+822000000006,8,change_background,background_scene,global_edit,false,Change trees to elves
+822000000007,8,change_background,background_scene,global_edit,false,Change the wall to a park
+822000000008,8,change_background,background_scene,global_edit,false,Change the background to flowers
+822000000009,8,change_background,background_scene,global_edit,false,Change the path from snow covered to leaves covered
+823000000000,8,change_background,background_scene,global_edit,false,Change the background to green
+823000000001,8,change_background,background_scene,global_edit,false,Change the table to a picnic blanket
+823000000002,8,change_background,background_scene,global_edit,false,Change the location of the cut apple from a table to grass
+823000000003,8,change_background,background_scene,global_edit,false,Replace map with carpet
+823000000004,8,change_background,background_scene,global_edit,false,Change the surface where the wine glasses are sitting from white table to black
+823000000005,8,change_background,background_scene,global_edit,false,Change to white background
+823000000006,8,change_background,background_scene,global_edit,false,Change the room to a garden
+823000000007,8,change_background,background_scene,global_edit,false,Add a blue background to the vase
+823000000008,8,change_background,background_scene,global_edit,false,Change the wall to a forest
+823000000009,8,change_background,background_scene,global_edit,false,Add a clean background
+824000000000,8,change_background,background_scene,global_edit,false,Replace the trees with a city
+824000000001,8,change_background,background_scene,global_edit,false,change the background from mountains to sea
+824000000002,8,change_background,background_scene,global_edit,false,Change the sky from sunny to cloudy
+824000000003,8,change_background,background_scene,global_edit,false,Change the location from ruins to a beach
+824000000004,8,change_background,background_scene,global_edit,false,Change the road to a snow covered one
+824000000005,8,change_background,background_scene,global_edit,false,Change the sky to galaxy
+824000000006,8,change_background,background_scene,global_edit,false,Change the weather to a foggy day
+824000000007,8,change_background,background_scene,global_edit,false,Change the rice field to a wonder land
+824000000008,8,change_background,background_scene,global_edit,false,Change the mountains to cities
+824000000009,8,change_background,background_scene,global_edit,false,change the moss to rocks
+911000000000,9,change_style,global_style,global_edit,false,change the style of the image to photo
+911000000001,9,change_style,global_style,global_edit,false,change the image from illustration to photo
+911000000002,9,change_style,global_style,global_edit,false,change the image to kids crayon drawing style
+911000000003,9,change_style,global_style,global_edit,false,change the image to a wall mural
+911000000004,9,change_style,global_style,global_edit,false,Change the image to an oil painting
+911000000005,9,change_style,global_style,global_edit,false,Replace the watercolor painting with a digital art
+911000000006,9,change_style,global_style,global_edit,false,Change to an anime illustration
+911000000007,9,change_style,global_style,global_edit,false,Change the cartoon to watercolor
+911000000008,9,change_style,global_style,global_edit,false,change the image to a brush painting
+911000000009,9,change_style,global_style,global_edit,false,change the image to a photo
+912000000000,9,change_style,global_style,global_edit,false,Turn the woman into a cartoon character
+912000000001,9,change_style,global_style,global_edit,false,Change to a pixel art style
+912000000002,9,change_style,global_style,global_edit,false,Change to Chinese watercolor style
+912000000003,9,change_style,global_style,global_edit,false,Change to a kids crayon drawing
+912000000004,9,change_style,global_style,global_edit,false,Change to a wall mural
+912000000005,9,change_style,global_style,global_edit,false,Transform the image into an oil painting
+912000000006,9,change_style,global_style,global_edit,false,Change to a black and white sketch
+912000000007,9,change_style,global_style,global_edit,false,Change to a pen and ink sketch
+912000000008,9,change_style,global_style,global_edit,false,Change to a stained glass window
+912000000009,9,change_style,global_style,global_edit,false,Transform the woman into a cartoon
+913000000000,9,change_style,global_style,global_edit,false,Add anime style to the bird
+913000000001,9,change_style,global_style,global_edit,false,Add a digital art style to the retro living room
+913000000002,9,change_style,global_style,global_edit,false,Add a pixel art style to the Christmas living room
+913000000003,9,change_style,global_style,global_edit,false,Add a watercolor effect to the living room
+913000000004,9,change_style,global_style,global_edit,false,Add Chinese watercolor style to the empty room
+913000000005,9,change_style,global_style,global_edit,false,Add a black and white ink painting style to the empty room
+913000000006,9,change_style,global_style,global_edit,false,Add a brush painting style to the desk
+913000000007,9,change_style,global_style,global_edit,false,Change the image to a photo
+913000000008,9,change_style,global_style,global_edit,false,Add an oil painting effect to the room
+913000000009,9,change_style,global_style,global_edit,false,Add a watercolor effect to the living room
+914000000000,9,change_style,global_style,global_edit,false,Add a digital art effect to the house
+914000000001,9,change_style,global_style,global_edit,false,Add a watercolor effect to the village
+914000000002,9,change_style,global_style,global_edit,false,Transform halloween night into a realistic photo
+914000000003,9,change_style,global_style,global_edit,false,Add a digital art effect to the castle at sunset
+914000000004,9,change_style,global_style,global_edit,false,Change the image to a watercolor
+914000000005,9,change_style,global_style,global_edit,false,Change to a black and white ink painting
+914000000006,9,change_style,global_style,global_edit,false,Change the anime painting to a kids crayon drawing
+914000000007,9,change_style,global_style,global_edit,false,Turn the man into a black and white sketch
+914000000008,9,change_style,global_style,global_edit,false,Add an oil painting effect to the planet earth
+914000000009,9,change_style,global_style,global_edit,false,Change the image to a digital art painting
+921000000000,9,change_style,global_style,global_edit,false,Paint the cat in sketch.
+921000000001,9,change_style,global_style,global_edit,false,add digital art effect to the rat
+921000000002,9,change_style,global_style,global_edit,false,Add cartoon effect to the kitten
+921000000003,9,change_style,global_style,global_edit,false,Add a stained glass window effect to the image
+921000000004,9,change_style,global_style,global_edit,false,Change the image to a pen and ink sketch
+921000000005,9,change_style,global_style,global_edit,false,Make the cat's image an oil painting
+921000000006,9,change_style,global_style,global_edit,false,Add a wall mural effect to a small bird
+921000000007,9,change_style,global_style,global_edit,false,Add a kids crayon drawing effect to a gray cat
+921000000008,9,change_style,global_style,global_edit,false,Add a watercolor effect to the white horse
+921000000009,9,change_style,global_style,global_edit,false,Add digital art effect to the cat and flowers
+922000000000,9,change_style,global_style,global_edit,false,Transform the woman into pixel art
+922000000001,9,change_style,global_style,global_edit,false,Add a stained glass window style to two young children holding hands
+922000000002,9,change_style,global_style,global_edit,false,Create an oil painting of the little girl playing a musical instrument
+922000000003,9,change_style,global_style,global_edit,false,change the image with a kids crayon drawing style
+922000000004,9,change_style,global_style,global_edit,false,Transform the image into a kids drawing
+922000000005,9,change_style,global_style,global_edit,false,change the image to a digital art version
+922000000006,9,change_style,global_style,global_edit,false,Turn the woman into a cartoon
+922000000007,9,change_style,global_style,global_edit,false,Turn the image into an oil painting
+922000000008,9,change_style,global_style,global_edit,false,Paint the woman in watercolor
+922000000009,9,change_style,global_style,global_edit,false,Make the young girl a black and white sketch
+923000000000,9,change_style,global_style,global_edit,false,Add pixel art style to the shelf
+923000000001,9,change_style,global_style,global_edit,false,Add a brush painting style to the image
+923000000002,9,change_style,global_style,global_edit,false,Change the photo to an oil painting
+923000000003,9,change_style,global_style,global_edit,false,Change the image to a wall mural
+923000000004,9,change_style,global_style,global_edit,false,Add an anime style to the chair and table
+923000000005,9,change_style,global_style,global_edit,false,Add a pen and ink sketch style to the modern bedroom
+923000000006,9,change_style,global_style,global_edit,false,Add a stained glass window style to the table
+923000000007,9,change_style,global_style,global_edit,false,Add an chinese painting style to the white desk
+923000000008,9,change_style,global_style,global_edit,false,Transform into digital art
+923000000009,9,change_style,global_style,global_edit,false,Add a watercolor effect to the image
+924000000000,9,change_style,global_style,global_edit,false,Add a Chinese watercolor effect
+924000000001,9,change_style,global_style,global_edit,false,Change to an oil painting
+924000000002,9,change_style,global_style,global_edit,false,Add cartoon effect
+924000000003,9,change_style,global_style,global_edit,false,Add a pen and ink sketch effect
+924000000004,9,change_style,global_style,global_edit,false,Add a stained glass window effect
+924000000005,9,change_style,global_style,global_edit,false,Create digital art style
+924000000006,9,change_style,global_style,global_edit,false,Turn the image into a watercolor painting
+924000000007,9,change_style,global_style,global_edit,false,Change the image to an digital art
+924000000008,9,change_style,global_style,global_edit,false,Change the image to a wall mural
+924000000009,9,change_style,global_style,global_edit,false,Change the image to stained glass window style
