@@ -139,246 +139,246 @@ id,editing_type_id,category,group,macro_group,retain_object,editing_instruction
 000000000137,0,random,random_mixed,random_mixed,false,Change the weather condition from snowy to raining
 000000000138,0,random,random_mixed,random_mixed,false,Add a hat to the cat
 000000000139,0,random,random_mixed,random_mixed,false,Change the rock to a shark
-111000000000,1,change_object,object_existence,object_edit,false,change the fishes to sharks
-111000000001,1,change_object,object_existence,object_edit,false,Change the animal from a cat to a tiger
-111000000002,1,change_object,object_existence,object_edit,false,Change the duck to a marmot
-111000000003,1,change_object,object_existence,object_edit,false,Change the bunny to a pig
-111000000004,1,change_object,object_existence,object_edit,false,Change the pattern on the body of the owl from a heart to a circle
-111000000005,1,change_object,object_existence,object_edit,false,Replace the dog with a monkey
-111000000006,1,change_object,object_existence,object_edit,false,Change the animal on the roof from a cat to a dog
-111000000007,1,change_object,object_existence,object_edit,false,Replace the cat with a bear
-111000000008,1,change_object,object_existence,object_edit,false,Change the monkey to man
-111000000009,1,change_object,object_existence,object_edit,false,Change the subject from a rat to a pig
-112000000000,1,change_object,object_existence,object_edit,false,Change the woman's dress to a shirt
-112000000001,1,change_object,object_existence,object_edit,false,Replace the garland with a hat
-112000000002,1,change_object,object_existence,object_edit,false,Replace the boy with a girl
-112000000003,1,change_object,object_existence,object_edit,false,Change the phone to a coffee
-112000000004,1,change_object,object_existence,object_edit,false,Add a rock for the cartoon girl
-112000000005,1,change_object,object_existence,object_edit,false,Change the light source to the moon
-112000000006,1,change_object,object_existence,object_edit,false,Replace the laptop with a notebook
-112000000007,1,change_object,object_existence,object_edit,false,replace the flowers with a crown
-112000000008,1,change_object,object_existence,object_edit,false,Change the beach to grass in the painting
-112000000009,1,change_object,object_existence,object_edit,false,Change the angel to a demon
-113000000000,1,change_object,object_existence,object_edit,false,change the fruit to candy
-113000000001,1,change_object,object_existence,object_edit,false,Replace the pepper with an apple
-113000000002,1,change_object,object_existence,object_edit,false,Replace the vase with a plant
-113000000003,1,change_object,object_existence,object_edit,false,Change the cake to an icecream
-113000000004,1,change_object,object_existence,object_edit,false,Change the animal in the fish bowl from fish to frog
-113000000005,1,change_object,object_existence,object_edit,false,Change the chair to a table
-113000000006,1,change_object,object_existence,object_edit,false,Change the photo on the wall to a painting
-113000000007,1,change_object,object_existence,object_edit,false,Change the plant to a flower
-113000000008,1,change_object,object_existence,object_edit,false,Replace teacup with cake
-113000000009,1,change_object,object_existence,object_edit,false,Replace the pears with bananas
-114000000000,1,change_object,object_existence,object_edit,false,Replace the moon with an astronaut
-114000000001,1,change_object,object_existence,object_edit,false,Change the animal from bear to rabbit
-114000000002,1,change_object,object_existence,object_edit,false,Change the castle to gaint
-114000000003,1,change_object,object_existence,object_edit,false,Replace the car with a motorcycle
-114000000004,1,change_object,object_existence,object_edit,false,Replace the mountain reflection with a ship reflection in the water
-114000000005,1,change_object,object_existence,object_edit,false,Change the house to a monster
-114000000006,1,change_object,object_existence,object_edit,false,Replace the lake with magma
-114000000007,1,change_object,object_existence,object_edit,false,Replace the spaceship with an eagle
-114000000008,1,change_object,object_existence,object_edit,false,Change the cars to rockets
-114000000009,1,change_object,object_existence,object_edit,false,Make the waterfall look like a star river
-121000000000,1,change_object,object_existence,object_edit,false,change the balck and white cat to a pink yarn ball
-121000000001,1,change_object,object_existence,object_edit,false,change the cat to tiger
-121000000002,1,change_object,object_existence,object_edit,false,change the horse to zebra
-121000000003,1,change_object,object_existence,object_edit,false,Change the animal from bulldog to rat
-121000000004,1,change_object,object_existence,object_edit,false,Change the bird to a butterfly
-121000000005,1,change_object,object_existence,object_edit,false,Change the animal from squirrel to rabbit
-121000000006,1,change_object,object_existence,object_edit,false,Change the dog to a wolf
-121000000007,1,change_object,object_existence,object_edit,false,Replace the cat with a panda
-121000000008,1,change_object,object_existence,object_edit,false,Replace the butterfly with a parrot
-121000000009,1,change_object,object_existence,object_edit,false,Change the bird to a leopard
-122000000000,1,change_object,object_existence,object_edit,false,change the couples to robots
-122000000001,1,change_object,object_existence,object_edit,false,change the spider man to robot
-122000000002,1,change_object,object_existence,object_edit,false,Change the camera to a phone
-122000000003,1,change_object,object_existence,object_edit,false,Change the book to a laptop
-122000000004,1,change_object,object_existence,object_edit,false,Change the car to a wall
-122000000005,1,change_object,object_existence,object_edit,false,Change the bench to a sofa
-122000000006,1,change_object,object_existence,object_edit,false,Turn th guitar into a piano
-122000000007,1,change_object,object_existence,object_edit,false,Change the folding chair to a blue rock
-122000000008,1,change_object,object_existence,object_edit,false,Change the woman to a man
-122000000009,1,change_object,object_existence,object_edit,false,Change the lamp to cake on the table
-123000000000,1,change_object,object_existence,object_edit,false,change the green napkin to dilicious pizza
-123000000001,1,change_object,object_existence,object_edit,false,change the chair to a dresser
-123000000002,1,change_object,object_existence,object_edit,false,change the book to a painting
-123000000003,1,change_object,object_existence,object_edit,false,Replace the bath tub with a wash basin
-123000000004,1,change_object,object_existence,object_edit,false,Change the pendant to a purse
-123000000005,1,change_object,object_existence,object_edit,false,Replace the bread with meat
-123000000006,1,change_object,object_existence,object_edit,false,Replace the notebook with a calendar
-123000000007,1,change_object,object_existence,object_edit,false,Change the sofa to a bed
-123000000008,1,change_object,object_existence,object_edit,false,Replace the flowers with a dog
-123000000009,1,change_object,object_existence,object_edit,false,Replace the cup with a candle
-124000000000,1,change_object,object_existence,object_edit,false,Replace cars with boats
-124000000001,1,change_object,object_existence,object_edit,false,Replace the boat with a blanket
-124000000002,1,change_object,object_existence,object_edit,false,Change the windmill to a castle
-124000000003,1,change_object,object_existence,object_edit,false,Change the animal swimming in the pond from a tiger to a dog
-124000000004,1,change_object,object_existence,object_edit,false,Change the potted plant to a sitted man
-124000000005,1,change_object,object_existence,object_edit,false,Change the sun to the moon
-124000000006,1,change_object,object_existence,object_edit,false,Change the object the woman is jumping over to a zombie
-124000000007,1,change_object,object_existence,object_edit,false,Change the rocks to cakes
-124000000008,1,change_object,object_existence,object_edit,false,Replace the red star with a red heart
-124000000009,1,change_object,object_existence,object_edit,false,Change the drink to wine
-211000000000,2,add_object,object_existence,object_edit,false,Add flowers to the dog's mouth
-211000000001,2,add_object,object_existence,object_edit,false,Add a gold chain and a star to the cat's head
-211000000002,2,add_object,object_existence,object_edit,false,Add leaves to the bee illustration
-211000000003,2,add_object,object_existence,object_edit,false,Add a hurbat to the small dog's armor
-211000000004,2,add_object,object_existence,object_edit,false,Add a cat to the zebra painting
-211000000005,2,add_object,object_existence,object_edit,false,Add a dress to the rabbit
-211000000006,2,add_object,object_existence,object_edit,false,Add flowers around the sheep
-211000000007,2,add_object,object_existence,object_edit,false,Add pens to the squirrel's paws
-211000000008,2,add_object,object_existence,object_edit,false,Add small eyes to the rabbit
-211000000009,2,add_object,object_existence,object_edit,false,Add a cat to the man's hands
-212000000000,2,add_object,object_existence,object_edit,false,Add hat to Mozart in portrait
-212000000001,2,add_object,object_existence,object_edit,false,Add a tattoo to the man
-212000000002,2,add_object,object_existence,object_edit,false,Add a graffiti to the girl's face
-212000000003,2,add_object,object_existence,object_edit,false,Add flowers to the woman's hair
-212000000004,2,add_object,object_existence,object_edit,false,Add a tiger to the female character's outfit
-212000000005,2,add_object,object_existence,object_edit,false,Add earrings to the woman
-212000000006,2,add_object,object_existence,object_edit,false,Add a flying butterfly
-212000000007,2,add_object,object_existence,object_edit,false,Add snakes around the woman
-212000000008,2,add_object,object_existence,object_edit,false,Add a bird around the cartoon man
-212000000009,2,add_object,object_existence,object_edit,false,Add closed eyes to the black skin man's face
-213000000000,2,add_object,object_existence,object_edit,false,Add hearts to the pink background
-213000000001,2,add_object,object_existence,object_edit,false,Add a pen to the table
-213000000002,2,add_object,object_existence,object_edit,false,Add kids in the paper art
-213000000003,2,add_object,object_existence,object_edit,false,Add a cup of coffee on the map
-213000000004,2,add_object,object_existence,object_edit,false,Add jewellery to the desk
-213000000005,2,add_object,object_existence,object_edit,false,Add a girl to the couch with the teddy bear
-213000000006,2,add_object,object_existence,object_edit,false,Add flowers to the hat
-213000000007,2,add_object,object_existence,object_edit,false,Add books to the table
-213000000008,2,add_object,object_existence,object_edit,false,Add hat to the table with flowers.
-213000000009,2,add_object,object_existence,object_edit,false,Add ghosts surrounding the teapot
-214000000000,2,add_object,object_existence,object_edit,false,Add angels to the painting of the waterfall in the mountains
-214000000001,2,add_object,object_existence,object_edit,false,Add deer in the forest
-214000000002,2,add_object,object_existence,object_edit,false,Add clouds in the sky to the sunset scene
-214000000003,2,add_object,object_existence,object_edit,false,Add horses under the statue
-214000000004,2,add_object,object_existence,object_edit,false,Add a car in front od these two people
-214000000005,2,add_object,object_existence,object_edit,false,Add a wizard to the witcher
-214000000006,2,add_object,object_existence,object_edit,false,Add a man on the elephant's back
-214000000007,2,add_object,object_existence,object_edit,false,add a girl to the image
-214000000008,2,add_object,object_existence,object_edit,false,Add a robot boat
-214000000009,2,add_object,object_existence,object_edit,false,change man to bird
-221000000000,2,add_object,object_existence,object_edit,false,put a red dog collar on the dog's neck
-221000000001,2,add_object,object_existence,object_edit,false,add a dog bone on the grass
-221000000002,2,add_object,object_existence,object_edit,false,make the cat wear a hat
-221000000003,2,add_object,object_existence,object_edit,false,Add another small brown bird
-221000000004,2,add_object,object_existence,object_edit,false,Add a mouse for the cat
-221000000005,2,add_object,object_existence,object_edit,false,Add fishes jumping out of the water
-221000000006,2,add_object,object_existence,object_edit,false,Add a bird on the tree with the koala
-221000000007,2,add_object,object_existence,object_edit,false,Add some babies of the swan
-221000000008,2,add_object,object_existence,object_edit,false,Make the red squirrel reading a book
-221000000009,2,add_object,object_existence,object_edit,false,Make the forest rainy
-222000000000,2,add_object,object_existence,object_edit,false,Add the painting a golden style
-222000000001,2,add_object,object_existence,object_edit,false,Add a dress to the woman in the coat
-222000000002,2,add_object,object_existence,object_edit,false,Add Aliens in the scene
-222000000003,2,add_object,object_existence,object_edit,false,Add a backpack to the woman
-222000000004,2,add_object,object_existence,object_edit,false,Add a tennis racket to the woman
-222000000005,2,add_object,object_existence,object_edit,false,Add a turban to the man
-222000000006,2,add_object,object_existence,object_edit,false,Change the jacket's color to black
-222000000007,2,add_object,object_existence,object_edit,false,Add paintings to the wall
-222000000008,2,add_object,object_existence,object_edit,false,Add an exaggerated hair band to the woman
-222000000009,2,add_object,object_existence,object_edit,false,Add a hinged necklace to the farmer
-223000000000,2,add_object,object_existence,object_edit,false,add a painting of a heart on the wall
-223000000001,2,add_object,object_existence,object_edit,false,Add a cucumber on the table
-223000000002,2,add_object,object_existence,object_edit,false,Add strawberries
-223000000003,2,add_object,object_existence,object_edit,false,Add a cat to the picture
-223000000004,2,add_object,object_existence,object_edit,false,Add a chessboard to the background
-223000000005,2,add_object,object_existence,object_edit,false,Add a glass of water
-223000000006,2,add_object,object_existence,object_edit,false,Add glasses to the desk
-223000000007,2,add_object,object_existence,object_edit,false,Add a bird to the image
-223000000008,2,add_object,object_existence,object_edit,false,Add a lemon to the bowl of strawberries and blueberries
-223000000009,2,add_object,object_existence,object_edit,false,Add people to the conference room
-224000000000,2,add_object,object_existence,object_edit,false,add blooming flowers on the tree
-224000000001,2,add_object,object_existence,object_edit,false,add a rock on the ground
-224000000002,2,add_object,object_existence,object_edit,false,add flowers on the grass
-224000000003,2,add_object,object_existence,object_edit,false,add rocks on the grass
-224000000004,2,add_object,object_existence,object_edit,false,add balloons
-224000000005,2,add_object,object_existence,object_edit,false,add a cockroach
-224000000006,2,add_object,object_existence,object_edit,false,Add a surfer and sharks to the beach
-224000000007,2,add_object,object_existence,object_edit,false,Add stars to the sky
-224000000008,2,add_object,object_existence,object_edit,false,Add a boy sitting on the bridge
-224000000009,2,add_object,object_existence,object_edit,false,Add a goat eating grass to the scene
-311000000000,3,delete_object,object_existence,object_edit,false,Remove yellow flowers from the branch
-311000000001,3,delete_object,object_existence,object_edit,false,Remove the headphones from the cat
-311000000002,3,delete_object,object_existence,object_edit,false,Remove the laptop from the table
-311000000003,3,delete_object,object_existence,object_edit,false,Remove the three painted eggs
-311000000004,3,delete_object,object_existence,object_edit,false,Remove the plane flying overhead
-311000000005,3,delete_object,object_existence,object_edit,false,Remove the pie
-311000000006,3,delete_object,object_existence,object_edit,false,Remove the sun
-311000000007,3,delete_object,object_existence,object_edit,false,Remove the trees from the hill
-311000000008,3,delete_object,object_existence,object_edit,false,Remove the dandelions from field
-311000000009,3,delete_object,object_existence,object_edit,false,Remove one bear
-312000000000,3,delete_object,object_existence,object_edit,false,Remove balloons in the field
-312000000001,3,delete_object,object_existence,object_edit,false,Remove castles
-312000000002,3,delete_object,object_existence,object_edit,false,remove the backpack
-312000000003,3,delete_object,object_existence,object_edit,false,Remove the bat from the scene
-312000000004,3,delete_object,object_existence,object_edit,false,remove the campfire
-312000000005,3,delete_object,object_existence,object_edit,false,remove the cat
-312000000006,3,delete_object,object_existence,object_edit,false,remove wings from the woman
-312000000007,3,delete_object,object_existence,object_edit,false,Remove sun from the background
-312000000008,3,delete_object,object_existence,object_edit,false,Remove the sunglasses from the woman
-312000000009,3,delete_object,object_existence,object_edit,false,Remove the tie from the cartoon boy
-313000000000,3,delete_object,object_existence,object_edit,false,Remove the faces from the plants
-313000000001,3,delete_object,object_existence,object_edit,false,Remove the bulb
-313000000002,3,delete_object,object_existence,object_edit,false,Remove the lit candle from the cupcake
-313000000003,3,delete_object,object_existence,object_edit,false,Remove the tables
-313000000004,3,delete_object,object_existence,object_edit,false,There is only a plant
-313000000005,3,delete_object,object_existence,object_edit,false,Remove the blue painting
-313000000006,3,delete_object,object_existence,object_edit,false,Remove the chair
-313000000007,3,delete_object,object_existence,object_edit,false,remove the flower
-313000000008,3,delete_object,object_existence,object_edit,false,Remove the kiwi
-313000000009,3,delete_object,object_existence,object_edit,false,Remove the rose
-314000000000,3,delete_object,object_existence,object_edit,false,Remove the lightning
-314000000001,3,delete_object,object_existence,object_edit,false,Remove the red tree
-314000000002,3,delete_object,object_existence,object_edit,false,Remove the moon in the background
-314000000003,3,delete_object,object_existence,object_edit,false,Remove the umbrellas from the image.
-314000000004,3,delete_object,object_existence,object_edit,false,remove the beautiful sunset
-314000000005,3,delete_object,object_existence,object_edit,false,Remove the water
-314000000006,3,delete_object,object_existence,object_edit,false,Remove the moon
-314000000007,3,delete_object,object_existence,object_edit,false,Remove the dog from the painting
-314000000008,3,delete_object,object_existence,object_edit,false,Remove the bottle
-314000000009,3,delete_object,object_existence,object_edit,false,Remove the bus
-321000000000,3,delete_object,object_existence,object_edit,false,Remove the bee flying over the flowering tree branch
-321000000001,3,delete_object,object_existence,object_edit,false,Remove the butterfly
-321000000002,3,delete_object,object_existence,object_edit,false,Remove grass from the field
-321000000003,3,delete_object,object_existence,object_edit,false,remove the balls from the kitten's playtime
-321000000004,3,delete_object,object_existence,object_edit,false,Remove the dog
-321000000005,3,delete_object,object_existence,object_edit,false,Remove the elephant walking on the beach
-321000000006,3,delete_object,object_existence,object_edit,false,Remove the seal pup from the beach
-321000000007,3,delete_object,object_existence,object_edit,false,Remove the husky dog
-321000000008,3,delete_object,object_existence,object_edit,false,Remove the dog
-321000000009,3,delete_object,object_existence,object_edit,false,Remove the leaf
-322000000000,3,delete_object,object_existence,object_edit,false,Remove the cell phone
-322000000001,3,delete_object,object_existence,object_edit,false,Remove the pink flowers
-322000000002,3,delete_object,object_existence,object_edit,false,Remove the coconut from the woman's hand
-322000000003,3,delete_object,object_existence,object_edit,false,Remove the flowers from the woman's head
-322000000004,3,delete_object,object_existence,object_edit,false,Remove the glasses from the woman
-322000000005,3,delete_object,object_existence,object_edit,false,Remove the bottles of water
-322000000006,3,delete_object,object_existence,object_edit,false,remove the rainbow flag from the woman
-322000000007,3,delete_object,object_existence,object_edit,false,Remove the lamp on the table
-322000000008,3,delete_object,object_existence,object_edit,false,Remove the backpack
-322000000009,3,delete_object,object_existence,object_edit,false,Remove flowers from the woman in a traditional chinese dress
-323000000000,3,delete_object,object_existence,object_edit,false,Remove the coffee beans
-323000000001,3,delete_object,object_existence,object_edit,false,Remove mint leaves
-323000000002,3,delete_object,object_existence,object_edit,false,Remove olives from the table
-323000000003,3,delete_object,object_existence,object_edit,false,Remove the pear from the wooden table
-323000000004,3,delete_object,object_existence,object_edit,false,Remove the words and graph
-323000000005,3,delete_object,object_existence,object_edit,false,Reduce the number of eggs to three
-323000000006,3,delete_object,object_existence,object_edit,false,Edit the image to remove two purple flowers
-323000000007,3,delete_object,object_existence,object_edit,false,Remove the broccoli
-323000000008,3,delete_object,object_existence,object_edit,false,Remove the leaf design from the top of the coffee cups
-323000000009,3,delete_object,object_existence,object_edit,false,remove the cup
-324000000000,3,delete_object,object_existence,object_edit,false,remove the pink lotus flower
-324000000001,3,delete_object,object_existence,object_edit,false,Remove the clouds from the sky
-324000000002,3,delete_object,object_existence,object_edit,false,Remove the paraglider flying over the mountain
-324000000003,3,delete_object,object_existence,object_edit,false,Remove the small mushroom from the pine branch
-324000000004,3,delete_object,object_existence,object_edit,false,Remove the rainbow over the ocean
-324000000005,3,delete_object,object_existence,object_edit,false,Remove the bright moon
-324000000006,3,delete_object,object_existence,object_edit,false,Removed the seagull from the dock at sunset
-324000000007,3,delete_object,object_existence,object_edit,false,Remove the trees
-324000000008,3,delete_object,object_existence,object_edit,false,Remove the boats
-324000000009,3,delete_object,object_existence,object_edit,false,Remove the church in the countryside
+111000000000,1,change_object,object_existence,structural_edit,false,change the fishes to sharks
+111000000001,1,change_object,object_existence,structural_edit,false,Change the animal from a cat to a tiger
+111000000002,1,change_object,object_existence,structural_edit,false,Change the duck to a marmot
+111000000003,1,change_object,object_existence,structural_edit,false,Change the bunny to a pig
+111000000004,1,change_object,object_existence,structural_edit,false,Change the pattern on the body of the owl from a heart to a circle
+111000000005,1,change_object,object_existence,structural_edit,false,Replace the dog with a monkey
+111000000006,1,change_object,object_existence,structural_edit,false,Change the animal on the roof from a cat to a dog
+111000000007,1,change_object,object_existence,structural_edit,false,Replace the cat with a bear
+111000000008,1,change_object,object_existence,structural_edit,false,Change the monkey to man
+111000000009,1,change_object,object_existence,structural_edit,false,Change the subject from a rat to a pig
+112000000000,1,change_object,object_existence,structural_edit,false,Change the woman's dress to a shirt
+112000000001,1,change_object,object_existence,structural_edit,false,Replace the garland with a hat
+112000000002,1,change_object,object_existence,structural_edit,false,Replace the boy with a girl
+112000000003,1,change_object,object_existence,structural_edit,false,Change the phone to a coffee
+112000000004,1,change_object,object_existence,structural_edit,false,Add a rock for the cartoon girl
+112000000005,1,change_object,object_existence,structural_edit,false,Change the light source to the moon
+112000000006,1,change_object,object_existence,structural_edit,false,Replace the laptop with a notebook
+112000000007,1,change_object,object_existence,structural_edit,false,replace the flowers with a crown
+112000000008,1,change_object,object_existence,structural_edit,false,Change the beach to grass in the painting
+112000000009,1,change_object,object_existence,structural_edit,false,Change the angel to a demon
+113000000000,1,change_object,object_existence,structural_edit,false,change the fruit to candy
+113000000001,1,change_object,object_existence,structural_edit,false,Replace the pepper with an apple
+113000000002,1,change_object,object_existence,structural_edit,false,Replace the vase with a plant
+113000000003,1,change_object,object_existence,structural_edit,false,Change the cake to an icecream
+113000000004,1,change_object,object_existence,structural_edit,false,Change the animal in the fish bowl from fish to frog
+113000000005,1,change_object,object_existence,structural_edit,false,Change the chair to a table
+113000000006,1,change_object,object_existence,structural_edit,false,Change the photo on the wall to a painting
+113000000007,1,change_object,object_existence,structural_edit,false,Change the plant to a flower
+113000000008,1,change_object,object_existence,structural_edit,false,Replace teacup with cake
+113000000009,1,change_object,object_existence,structural_edit,false,Replace the pears with bananas
+114000000000,1,change_object,object_existence,structural_edit,false,Replace the moon with an astronaut
+114000000001,1,change_object,object_existence,structural_edit,false,Change the animal from bear to rabbit
+114000000002,1,change_object,object_existence,structural_edit,false,Change the castle to gaint
+114000000003,1,change_object,object_existence,structural_edit,false,Replace the car with a motorcycle
+114000000004,1,change_object,object_existence,structural_edit,false,Replace the mountain reflection with a ship reflection in the water
+114000000005,1,change_object,object_existence,structural_edit,false,Change the house to a monster
+114000000006,1,change_object,object_existence,structural_edit,false,Replace the lake with magma
+114000000007,1,change_object,object_existence,structural_edit,false,Replace the spaceship with an eagle
+114000000008,1,change_object,object_existence,structural_edit,false,Change the cars to rockets
+114000000009,1,change_object,object_existence,structural_edit,false,Make the waterfall look like a star river
+121000000000,1,change_object,object_existence,structural_edit,false,change the balck and white cat to a pink yarn ball
+121000000001,1,change_object,object_existence,structural_edit,false,change the cat to tiger
+121000000002,1,change_object,object_existence,structural_edit,false,change the horse to zebra
+121000000003,1,change_object,object_existence,structural_edit,false,Change the animal from bulldog to rat
+121000000004,1,change_object,object_existence,structural_edit,false,Change the bird to a butterfly
+121000000005,1,change_object,object_existence,structural_edit,false,Change the animal from squirrel to rabbit
+121000000006,1,change_object,object_existence,structural_edit,false,Change the dog to a wolf
+121000000007,1,change_object,object_existence,structural_edit,false,Replace the cat with a panda
+121000000008,1,change_object,object_existence,structural_edit,false,Replace the butterfly with a parrot
+121000000009,1,change_object,object_existence,structural_edit,false,Change the bird to a leopard
+122000000000,1,change_object,object_existence,structural_edit,false,change the couples to robots
+122000000001,1,change_object,object_existence,structural_edit,false,change the spider man to robot
+122000000002,1,change_object,object_existence,structural_edit,false,Change the camera to a phone
+122000000003,1,change_object,object_existence,structural_edit,false,Change the book to a laptop
+122000000004,1,change_object,object_existence,structural_edit,false,Change the car to a wall
+122000000005,1,change_object,object_existence,structural_edit,false,Change the bench to a sofa
+122000000006,1,change_object,object_existence,structural_edit,false,Turn th guitar into a piano
+122000000007,1,change_object,object_existence,structural_edit,false,Change the folding chair to a blue rock
+122000000008,1,change_object,object_existence,structural_edit,false,Change the woman to a man
+122000000009,1,change_object,object_existence,structural_edit,false,Change the lamp to cake on the table
+123000000000,1,change_object,object_existence,structural_edit,false,change the green napkin to dilicious pizza
+123000000001,1,change_object,object_existence,structural_edit,false,change the chair to a dresser
+123000000002,1,change_object,object_existence,structural_edit,false,change the book to a painting
+123000000003,1,change_object,object_existence,structural_edit,false,Replace the bath tub with a wash basin
+123000000004,1,change_object,object_existence,structural_edit,false,Change the pendant to a purse
+123000000005,1,change_object,object_existence,structural_edit,false,Replace the bread with meat
+123000000006,1,change_object,object_existence,structural_edit,false,Replace the notebook with a calendar
+123000000007,1,change_object,object_existence,structural_edit,false,Change the sofa to a bed
+123000000008,1,change_object,object_existence,structural_edit,false,Replace the flowers with a dog
+123000000009,1,change_object,object_existence,structural_edit,false,Replace the cup with a candle
+124000000000,1,change_object,object_existence,structural_edit,false,Replace cars with boats
+124000000001,1,change_object,object_existence,structural_edit,false,Replace the boat with a blanket
+124000000002,1,change_object,object_existence,structural_edit,false,Change the windmill to a castle
+124000000003,1,change_object,object_existence,structural_edit,false,Change the animal swimming in the pond from a tiger to a dog
+124000000004,1,change_object,object_existence,structural_edit,false,Change the potted plant to a sitted man
+124000000005,1,change_object,object_existence,structural_edit,false,Change the sun to the moon
+124000000006,1,change_object,object_existence,structural_edit,false,Change the object the woman is jumping over to a zombie
+124000000007,1,change_object,object_existence,structural_edit,false,Change the rocks to cakes
+124000000008,1,change_object,object_existence,structural_edit,false,Replace the red star with a red heart
+124000000009,1,change_object,object_existence,structural_edit,false,Change the drink to wine
+211000000000,2,add_object,object_existence,structural_edit,false,Add flowers to the dog's mouth
+211000000001,2,add_object,object_existence,structural_edit,false,Add a gold chain and a star to the cat's head
+211000000002,2,add_object,object_existence,structural_edit,false,Add leaves to the bee illustration
+211000000003,2,add_object,object_existence,structural_edit,false,Add a hurbat to the small dog's armor
+211000000004,2,add_object,object_existence,structural_edit,false,Add a cat to the zebra painting
+211000000005,2,add_object,object_existence,structural_edit,false,Add a dress to the rabbit
+211000000006,2,add_object,object_existence,structural_edit,false,Add flowers around the sheep
+211000000007,2,add_object,object_existence,structural_edit,false,Add pens to the squirrel's paws
+211000000008,2,add_object,object_existence,structural_edit,false,Add small eyes to the rabbit
+211000000009,2,add_object,object_existence,structural_edit,false,Add a cat to the man's hands
+212000000000,2,add_object,object_existence,structural_edit,false,Add hat to Mozart in portrait
+212000000001,2,add_object,object_existence,structural_edit,false,Add a tattoo to the man
+212000000002,2,add_object,object_existence,structural_edit,false,Add a graffiti to the girl's face
+212000000003,2,add_object,object_existence,structural_edit,false,Add flowers to the woman's hair
+212000000004,2,add_object,object_existence,structural_edit,false,Add a tiger to the female character's outfit
+212000000005,2,add_object,object_existence,structural_edit,false,Add earrings to the woman
+212000000006,2,add_object,object_existence,structural_edit,false,Add a flying butterfly
+212000000007,2,add_object,object_existence,structural_edit,false,Add snakes around the woman
+212000000008,2,add_object,object_existence,structural_edit,false,Add a bird around the cartoon man
+212000000009,2,add_object,object_existence,structural_edit,false,Add closed eyes to the black skin man's face
+213000000000,2,add_object,object_existence,structural_edit,false,Add hearts to the pink background
+213000000001,2,add_object,object_existence,structural_edit,false,Add a pen to the table
+213000000002,2,add_object,object_existence,structural_edit,false,Add kids in the paper art
+213000000003,2,add_object,object_existence,structural_edit,false,Add a cup of coffee on the map
+213000000004,2,add_object,object_existence,structural_edit,false,Add jewellery to the desk
+213000000005,2,add_object,object_existence,structural_edit,false,Add a girl to the couch with the teddy bear
+213000000006,2,add_object,object_existence,structural_edit,false,Add flowers to the hat
+213000000007,2,add_object,object_existence,structural_edit,false,Add books to the table
+213000000008,2,add_object,object_existence,structural_edit,false,Add hat to the table with flowers.
+213000000009,2,add_object,object_existence,structural_edit,false,Add ghosts surrounding the teapot
+214000000000,2,add_object,object_existence,structural_edit,false,Add angels to the painting of the waterfall in the mountains
+214000000001,2,add_object,object_existence,structural_edit,false,Add deer in the forest
+214000000002,2,add_object,object_existence,structural_edit,false,Add clouds in the sky to the sunset scene
+214000000003,2,add_object,object_existence,structural_edit,false,Add horses under the statue
+214000000004,2,add_object,object_existence,structural_edit,false,Add a car in front od these two people
+214000000005,2,add_object,object_existence,structural_edit,false,Add a wizard to the witcher
+214000000006,2,add_object,object_existence,structural_edit,false,Add a man on the elephant's back
+214000000007,2,add_object,object_existence,structural_edit,false,add a girl to the image
+214000000008,2,add_object,object_existence,structural_edit,false,Add a robot boat
+214000000009,2,add_object,object_existence,structural_edit,false,change man to bird
+221000000000,2,add_object,object_existence,structural_edit,false,put a red dog collar on the dog's neck
+221000000001,2,add_object,object_existence,structural_edit,false,add a dog bone on the grass
+221000000002,2,add_object,object_existence,structural_edit,false,make the cat wear a hat
+221000000003,2,add_object,object_existence,structural_edit,false,Add another small brown bird
+221000000004,2,add_object,object_existence,structural_edit,false,Add a mouse for the cat
+221000000005,2,add_object,object_existence,structural_edit,false,Add fishes jumping out of the water
+221000000006,2,add_object,object_existence,structural_edit,false,Add a bird on the tree with the koala
+221000000007,2,add_object,object_existence,structural_edit,false,Add some babies of the swan
+221000000008,2,add_object,object_existence,structural_edit,false,Make the red squirrel reading a book
+221000000009,2,add_object,object_existence,structural_edit,false,Make the forest rainy
+222000000000,2,add_object,object_existence,structural_edit,false,Add the painting a golden style
+222000000001,2,add_object,object_existence,structural_edit,false,Add a dress to the woman in the coat
+222000000002,2,add_object,object_existence,structural_edit,false,Add Aliens in the scene
+222000000003,2,add_object,object_existence,structural_edit,false,Add a backpack to the woman
+222000000004,2,add_object,object_existence,structural_edit,false,Add a tennis racket to the woman
+222000000005,2,add_object,object_existence,structural_edit,false,Add a turban to the man
+222000000006,2,add_object,object_existence,structural_edit,false,Change the jacket's color to black
+222000000007,2,add_object,object_existence,structural_edit,false,Add paintings to the wall
+222000000008,2,add_object,object_existence,structural_edit,false,Add an exaggerated hair band to the woman
+222000000009,2,add_object,object_existence,structural_edit,false,Add a hinged necklace to the farmer
+223000000000,2,add_object,object_existence,structural_edit,false,add a painting of a heart on the wall
+223000000001,2,add_object,object_existence,structural_edit,false,Add a cucumber on the table
+223000000002,2,add_object,object_existence,structural_edit,false,Add strawberries
+223000000003,2,add_object,object_existence,structural_edit,false,Add a cat to the picture
+223000000004,2,add_object,object_existence,structural_edit,false,Add a chessboard to the background
+223000000005,2,add_object,object_existence,structural_edit,false,Add a glass of water
+223000000006,2,add_object,object_existence,structural_edit,false,Add glasses to the desk
+223000000007,2,add_object,object_existence,structural_edit,false,Add a bird to the image
+223000000008,2,add_object,object_existence,structural_edit,false,Add a lemon to the bowl of strawberries and blueberries
+223000000009,2,add_object,object_existence,structural_edit,false,Add people to the conference room
+224000000000,2,add_object,object_existence,structural_edit,false,add blooming flowers on the tree
+224000000001,2,add_object,object_existence,structural_edit,false,add a rock on the ground
+224000000002,2,add_object,object_existence,structural_edit,false,add flowers on the grass
+224000000003,2,add_object,object_existence,structural_edit,false,add rocks on the grass
+224000000004,2,add_object,object_existence,structural_edit,false,add balloons
+224000000005,2,add_object,object_existence,structural_edit,false,add a cockroach
+224000000006,2,add_object,object_existence,structural_edit,false,Add a surfer and sharks to the beach
+224000000007,2,add_object,object_existence,structural_edit,false,Add stars to the sky
+224000000008,2,add_object,object_existence,structural_edit,false,Add a boy sitting on the bridge
+224000000009,2,add_object,object_existence,structural_edit,false,Add a goat eating grass to the scene
+311000000000,3,delete_object,object_existence,structural_edit,false,Remove yellow flowers from the branch
+311000000001,3,delete_object,object_existence,structural_edit,false,Remove the headphones from the cat
+311000000002,3,delete_object,object_existence,structural_edit,false,Remove the laptop from the table
+311000000003,3,delete_object,object_existence,structural_edit,false,Remove the three painted eggs
+311000000004,3,delete_object,object_existence,structural_edit,false,Remove the plane flying overhead
+311000000005,3,delete_object,object_existence,structural_edit,false,Remove the pie
+311000000006,3,delete_object,object_existence,structural_edit,false,Remove the sun
+311000000007,3,delete_object,object_existence,structural_edit,false,Remove the trees from the hill
+311000000008,3,delete_object,object_existence,structural_edit,false,Remove the dandelions from field
+311000000009,3,delete_object,object_existence,structural_edit,false,Remove one bear
+312000000000,3,delete_object,object_existence,structural_edit,false,Remove balloons in the field
+312000000001,3,delete_object,object_existence,structural_edit,false,Remove castles
+312000000002,3,delete_object,object_existence,structural_edit,false,remove the backpack
+312000000003,3,delete_object,object_existence,structural_edit,false,Remove the bat from the scene
+312000000004,3,delete_object,object_existence,structural_edit,false,remove the campfire
+312000000005,3,delete_object,object_existence,structural_edit,false,remove the cat
+312000000006,3,delete_object,object_existence,structural_edit,false,remove wings from the woman
+312000000007,3,delete_object,object_existence,structural_edit,false,Remove sun from the background
+312000000008,3,delete_object,object_existence,structural_edit,false,Remove the sunglasses from the woman
+312000000009,3,delete_object,object_existence,structural_edit,false,Remove the tie from the cartoon boy
+313000000000,3,delete_object,object_existence,structural_edit,false,Remove the faces from the plants
+313000000001,3,delete_object,object_existence,structural_edit,false,Remove the bulb
+313000000002,3,delete_object,object_existence,structural_edit,false,Remove the lit candle from the cupcake
+313000000003,3,delete_object,object_existence,structural_edit,false,Remove the tables
+313000000004,3,delete_object,object_existence,structural_edit,false,There is only a plant
+313000000005,3,delete_object,object_existence,structural_edit,false,Remove the blue painting
+313000000006,3,delete_object,object_existence,structural_edit,false,Remove the chair
+313000000007,3,delete_object,object_existence,structural_edit,false,remove the flower
+313000000008,3,delete_object,object_existence,structural_edit,false,Remove the kiwi
+313000000009,3,delete_object,object_existence,structural_edit,false,Remove the rose
+314000000000,3,delete_object,object_existence,structural_edit,false,Remove the lightning
+314000000001,3,delete_object,object_existence,structural_edit,false,Remove the red tree
+314000000002,3,delete_object,object_existence,structural_edit,false,Remove the moon in the background
+314000000003,3,delete_object,object_existence,structural_edit,false,Remove the umbrellas from the image.
+314000000004,3,delete_object,object_existence,structural_edit,false,remove the beautiful sunset
+314000000005,3,delete_object,object_existence,structural_edit,false,Remove the water
+314000000006,3,delete_object,object_existence,structural_edit,false,Remove the moon
+314000000007,3,delete_object,object_existence,structural_edit,false,Remove the dog from the painting
+314000000008,3,delete_object,object_existence,structural_edit,false,Remove the bottle
+314000000009,3,delete_object,object_existence,structural_edit,false,Remove the bus
+321000000000,3,delete_object,object_existence,structural_edit,false,Remove the bee flying over the flowering tree branch
+321000000001,3,delete_object,object_existence,structural_edit,false,Remove the butterfly
+321000000002,3,delete_object,object_existence,structural_edit,false,Remove grass from the field
+321000000003,3,delete_object,object_existence,structural_edit,false,remove the balls from the kitten's playtime
+321000000004,3,delete_object,object_existence,structural_edit,false,Remove the dog
+321000000005,3,delete_object,object_existence,structural_edit,false,Remove the elephant walking on the beach
+321000000006,3,delete_object,object_existence,structural_edit,false,Remove the seal pup from the beach
+321000000007,3,delete_object,object_existence,structural_edit,false,Remove the husky dog
+321000000008,3,delete_object,object_existence,structural_edit,false,Remove the dog
+321000000009,3,delete_object,object_existence,structural_edit,false,Remove the leaf
+322000000000,3,delete_object,object_existence,structural_edit,false,Remove the cell phone
+322000000001,3,delete_object,object_existence,structural_edit,false,Remove the pink flowers
+322000000002,3,delete_object,object_existence,structural_edit,false,Remove the coconut from the woman's hand
+322000000003,3,delete_object,object_existence,structural_edit,false,Remove the flowers from the woman's head
+322000000004,3,delete_object,object_existence,structural_edit,false,Remove the glasses from the woman
+322000000005,3,delete_object,object_existence,structural_edit,false,Remove the bottles of water
+322000000006,3,delete_object,object_existence,structural_edit,false,remove the rainbow flag from the woman
+322000000007,3,delete_object,object_existence,structural_edit,false,Remove the lamp on the table
+322000000008,3,delete_object,object_existence,structural_edit,false,Remove the backpack
+322000000009,3,delete_object,object_existence,structural_edit,false,Remove flowers from the woman in a traditional chinese dress
+323000000000,3,delete_object,object_existence,structural_edit,false,Remove the coffee beans
+323000000001,3,delete_object,object_existence,structural_edit,false,Remove mint leaves
+323000000002,3,delete_object,object_existence,structural_edit,false,Remove olives from the table
+323000000003,3,delete_object,object_existence,structural_edit,false,Remove the pear from the wooden table
+323000000004,3,delete_object,object_existence,structural_edit,false,Remove the words and graph
+323000000005,3,delete_object,object_existence,structural_edit,false,Reduce the number of eggs to three
+323000000006,3,delete_object,object_existence,structural_edit,false,Edit the image to remove two purple flowers
+323000000007,3,delete_object,object_existence,structural_edit,false,Remove the broccoli
+323000000008,3,delete_object,object_existence,structural_edit,false,Remove the leaf design from the top of the coffee cups
+323000000009,3,delete_object,object_existence,structural_edit,false,remove the cup
+324000000000,3,delete_object,object_existence,structural_edit,false,remove the pink lotus flower
+324000000001,3,delete_object,object_existence,structural_edit,false,Remove the clouds from the sky
+324000000002,3,delete_object,object_existence,structural_edit,false,Remove the paraglider flying over the mountain
+324000000003,3,delete_object,object_existence,structural_edit,false,Remove the small mushroom from the pine branch
+324000000004,3,delete_object,object_existence,structural_edit,false,Remove the rainbow over the ocean
+324000000005,3,delete_object,object_existence,structural_edit,false,Remove the bright moon
+324000000006,3,delete_object,object_existence,structural_edit,false,Removed the seagull from the dock at sunset
+324000000007,3,delete_object,object_existence,structural_edit,false,Remove the trees
+324000000008,3,delete_object,object_existence,structural_edit,false,Remove the boats
+324000000009,3,delete_object,object_existence,structural_edit,false,Remove the church in the countryside
 411000000000,4,change_content,local_content,attribute_edit,true,Decrease the size of the fox's eyes.
 411000000001,4,change_content,local_content,attribute_edit,true,Make the parrot's wings fold in
 411000000002,4,change_content,local_content,attribute_edit,false,Change the cloak to cloak
@@ -419,46 +419,46 @@ id,editing_type_id,category,group,macro_group,retain_object,editing_instruction
 424000000002,4,change_content,local_content,attribute_edit,true,Change the color of the car from white to stripe
 424000000003,4,change_content,local_content,attribute_edit,false,Change the position of the setting sun from over to underneath
 424000000004,4,change_content,local_content,attribute_edit,true,Change the rose from blooming to dead
-511000000000,5,change_pose,pose_action,pose_edit,true,Change the cartoon dog's posture from laying down to jumping up
-511000000001,5,change_pose,pose_action,pose_edit,true,Change the Pixel Robot Dog's position from standing to sitting
-511000000002,5,change_pose,pose_action,pose_edit,true,Change the position of the cartoon bear from sitting to standing
-511000000003,5,change_pose,pose_action,pose_edit,true,Change the position of the hummingbird's wings to be folded
-511000000004,5,change_pose,pose_action,pose_edit,true,Change the panda bear's posture from sitting to standing
-512000000000,5,change_pose,pose_action,pose_edit,true,Change the position of the woman's arms from up to down
-512000000001,5,change_pose,pose_action,pose_edit,true,Change the woman from walking to running
-512000000002,5,change_pose,pose_action,pose_edit,true,Change the woman's action from hugging to fondling the horse
-512000000003,5,change_pose,pose_action,pose_edit,true,Change the direction of the girl to be walking to towards the camera
-512000000004,5,change_pose,pose_action,pose_edit,true,Make girl's hands down
-513000000000,5,change_pose,pose_action,pose_edit,true,Change the position of the chair to face backwards
-513000000001,5,change_pose,pose_action,pose_edit,true,Change the lid from being closed to being opened
-513000000002,5,change_pose,pose_action,pose_edit,true,Make the painting an upside down one
-513000000003,5,change_pose,pose_action,pose_edit,true,Change the number of coffee cups to indicate 6 o'clock
-513000000004,5,change_pose,pose_action,pose_edit,true,Replace the high-heeled shoes with flat shoes
-514000000000,5,change_pose,pose_action,pose_edit,true,Make the shot of the pirate ship a close-up one
-514000000001,5,change_pose,pose_action,pose_edit,true,Raise the full moon higher
-514000000002,5,change_pose,pose_action,pose_edit,true,Make the path curving in the garden
-514000000003,5,change_pose,pose_action,pose_edit,true,Twist the house's shape
-514000000004,5,change_pose,pose_action,pose_edit,true,Change to an overhead shot to the illustration of the lake with trees and mountains
-521000000000,5,change_pose,pose_action,pose_edit,true,make the dog look at camera
-521000000001,5,change_pose,pose_action,pose_edit,true,Change the greyhound's movement from running to jumping
-521000000002,5,change_pose,pose_action,pose_edit,true,Change the direction of the fallow deer's head to face forwards
-521000000003,5,change_pose,pose_action,pose_edit,true,Make the fox's head down
-521000000004,5,change_pose,pose_action,pose_edit,true,change the pigeon from sitting to standing
-522000000000,5,change_pose,pose_action,pose_edit,true,make the man's arms cross
-522000000001,5,change_pose,pose_action,pose_edit,true,Make the girl look at the camera
-522000000002,5,change_pose,pose_action,pose_edit,true,make the boy's hands up
-522000000003,5,change_pose,pose_action,pose_edit,true,Make the woman's arm being crossed
-522000000004,5,change_pose,pose_action,pose_edit,true,make the woman looking at the right side
-523000000000,5,change_pose,pose_action,pose_edit,true,turn into the aerial photography view point
-523000000001,5,change_pose,pose_action,pose_edit,true,move the red pepper under the towel
-523000000002,5,change_pose,pose_action,pose_edit,true,Move lime slices to the left of the margarita glass
-523000000003,5,change_pose,pose_action,pose_edit,true,change the wooden crate shape to round
-523000000004,5,change_pose,pose_action,pose_edit,true,Change the orientation of the camera to flatwise
-524000000000,5,change_pose,pose_action,pose_edit,true,Smooth out the cave edges
-524000000001,5,change_pose,pose_action,pose_edit,true,Make the tree being fallen
-524000000002,5,change_pose,pose_action,pose_edit,true,Turn the dead tree into a blooming tree
-524000000003,5,change_pose,pose_action,pose_edit,true,make the white flowers fade
-524000000004,5,change_pose,pose_action,pose_edit,true,Turn the easter bag upside down
+511000000000,5,change_pose,pose_action,structural_edit,true,Change the cartoon dog's posture from laying down to jumping up
+511000000001,5,change_pose,pose_action,structural_edit,true,Change the Pixel Robot Dog's position from standing to sitting
+511000000002,5,change_pose,pose_action,structural_edit,true,Change the position of the cartoon bear from sitting to standing
+511000000003,5,change_pose,pose_action,structural_edit,true,Change the position of the hummingbird's wings to be folded
+511000000004,5,change_pose,pose_action,structural_edit,true,Change the panda bear's posture from sitting to standing
+512000000000,5,change_pose,pose_action,structural_edit,true,Change the position of the woman's arms from up to down
+512000000001,5,change_pose,pose_action,structural_edit,true,Change the woman from walking to running
+512000000002,5,change_pose,pose_action,structural_edit,true,Change the woman's action from hugging to fondling the horse
+512000000003,5,change_pose,pose_action,structural_edit,true,Change the direction of the girl to be walking to towards the camera
+512000000004,5,change_pose,pose_action,structural_edit,true,Make girl's hands down
+513000000000,5,change_pose,pose_action,structural_edit,true,Change the position of the chair to face backwards
+513000000001,5,change_pose,pose_action,structural_edit,true,Change the lid from being closed to being opened
+513000000002,5,change_pose,pose_action,structural_edit,true,Make the painting an upside down one
+513000000003,5,change_pose,pose_action,structural_edit,true,Change the number of coffee cups to indicate 6 o'clock
+513000000004,5,change_pose,pose_action,structural_edit,true,Replace the high-heeled shoes with flat shoes
+514000000000,5,change_pose,pose_action,structural_edit,true,Make the shot of the pirate ship a close-up one
+514000000001,5,change_pose,pose_action,structural_edit,true,Raise the full moon higher
+514000000002,5,change_pose,pose_action,structural_edit,true,Make the path curving in the garden
+514000000003,5,change_pose,pose_action,structural_edit,true,Twist the house's shape
+514000000004,5,change_pose,pose_action,structural_edit,true,Change to an overhead shot to the illustration of the lake with trees and mountains
+521000000000,5,change_pose,pose_action,structural_edit,true,make the dog look at camera
+521000000001,5,change_pose,pose_action,structural_edit,true,Change the greyhound's movement from running to jumping
+521000000002,5,change_pose,pose_action,structural_edit,true,Change the direction of the fallow deer's head to face forwards
+521000000003,5,change_pose,pose_action,structural_edit,true,Make the fox's head down
+521000000004,5,change_pose,pose_action,structural_edit,true,change the pigeon from sitting to standing
+522000000000,5,change_pose,pose_action,structural_edit,true,make the man's arms cross
+522000000001,5,change_pose,pose_action,structural_edit,true,Make the girl look at the camera
+522000000002,5,change_pose,pose_action,structural_edit,true,make the boy's hands up
+522000000003,5,change_pose,pose_action,structural_edit,true,Make the woman's arm being crossed
+522000000004,5,change_pose,pose_action,structural_edit,true,make the woman looking at the right side
+523000000000,5,change_pose,pose_action,structural_edit,true,turn into the aerial photography view point
+523000000001,5,change_pose,pose_action,structural_edit,true,move the red pepper under the towel
+523000000002,5,change_pose,pose_action,structural_edit,true,Move lime slices to the left of the margarita glass
+523000000003,5,change_pose,pose_action,structural_edit,true,change the wooden crate shape to round
+523000000004,5,change_pose,pose_action,structural_edit,true,Change the orientation of the camera to flatwise
+524000000000,5,change_pose,pose_action,structural_edit,true,Smooth out the cave edges
+524000000001,5,change_pose,pose_action,structural_edit,true,Make the tree being fallen
+524000000002,5,change_pose,pose_action,structural_edit,true,Turn the dead tree into a blooming tree
+524000000003,5,change_pose,pose_action,structural_edit,true,make the white flowers fade
+524000000004,5,change_pose,pose_action,structural_edit,true,Turn the easter bag upside down
 611000000000,6,change_color,attribute_appearance,attribute_edit,true,Change the raven from black to white
 611000000001,6,change_color,attribute_appearance,attribute_edit,true,Change the raven from pink to green
 611000000002,6,change_color,attribute_appearance,attribute_edit,true,Change the bear's color from brown to black

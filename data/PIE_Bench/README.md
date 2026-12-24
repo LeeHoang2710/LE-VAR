@@ -104,12 +104,11 @@ Fine groups (7):
 | `global_style` | 80 | change_style (9) |
 | `random_mixed` | 140 | random (0) |
 
-Macro groups (5):
+Macro groups (4):
 
 | Group | Cases | PIE types |
 |---|---:|---|
-| `object_edit` | 240 | change_object + add_object + delete_object |
-| `pose_edit` | 40 | change_pose |
+| `structural_edit` | 280 | change_object + add_object + delete_object + change_pose |
 | `attribute_edit` | 120 | change_content + change_color + change_material |
 | `global_edit` | 160 | change_background + change_style |
 | `random_mixed` | 140 | random |

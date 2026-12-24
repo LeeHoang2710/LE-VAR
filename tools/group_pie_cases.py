@@ -10,9 +10,8 @@ Fine groups (7):
   global_style         change_style (9)
   random_mixed         random (0)
 
-Macro groups (5):
-  object_edit          change_object + add_object + delete_object
-  pose_edit            change_pose (5)
+Macro groups (4):
+  structural_edit      change_object + add_object + delete_object + change_pose
   attribute_edit       change_color + change_material + change_content
   global_edit          change_background + change_style
   random_mixed         random (0)
@@ -37,8 +36,7 @@ FINE_GROUPS = [
     ('random_mixed', 'Random mixed edits', ['0']),
 ]
 MACRO_GROUPS = [
-    ('object_edit', 'Object change / add / delete edits', ['1', '2', '3']),
-    ('pose_edit', 'Pose / action edits', ['5']),
+    ('structural_edit', 'Structural / object / pose edits', ['1', '2', '3', '5']),
     ('attribute_edit', 'Attribute / appearance / local content edits', ['4', '6', '7']),
     ('global_edit', 'Background / global style edits', ['8', '9']),
     ('random_mixed', 'Random mixed edits', ['0']),

@@ -775,15 +775,16 @@
     }
   },
   "macro_groups": {
-    "object_edit": {
-      "name": "object_edit",
-      "description": "Object change / add / delete edits",
+    "structural_edit": {
+      "name": "structural_edit",
+      "description": "Structural / object / pose edits",
       "types": [
         "1",
         "2",
-        "3"
+        "3",
+        "5"
       ],
-      "n": 240,
+      "n": 280,
       "case_ids": [
         "111000000000",
         "111000000001",
@@ -1024,17 +1025,7 @@
         "324000000006",
         "324000000007",
         "324000000008",
-        "324000000009"
-      ]
-    },
-    "pose_edit": {
-      "name": "pose_edit",
-      "description": "Pose / action edits",
-      "types": [
-        "5"
-      ],
-      "n": 40,
-      "case_ids": [
+        "324000000009",
         "511000000000",
         "511000000001",
         "511000000002",
@@ -1588,18 +1579,12 @@
     ],
     "macro": [
       {
-        "group": "object_edit",
-        "description": "Object change / add / delete edits",
+        "group": "structural_edit",
+        "description": "Structural / object / pose edits",
         "types": [
           "1",
           "2",
-          "3"
-        ]
-      },
-      {
-        "group": "pose_edit",
-        "description": "Pose / action edits",
-        "types": [
+          "3",
           "5"
         ]
       },
