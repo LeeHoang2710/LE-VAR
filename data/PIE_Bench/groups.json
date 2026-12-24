@@ -775,16 +775,13 @@
     }
   },
   "macro_groups": {
-    "structural_edit": {
-      "name": "structural_edit",
-      "description": "Structural / object / pose edits",
+    "change_object": {
+      "name": "change_object",
+      "description": "Change object identity (replacement)",
       "types": [
-        "1",
-        "2",
-        "3",
-        "5"
+        "1"
       ],
-      "n": 280,
+      "n": 80,
       "case_ids": [
         "111000000000",
         "111000000001",
@@ -865,7 +862,17 @@
         "124000000006",
         "124000000007",
         "124000000008",
-        "124000000009",
+        "124000000009"
+      ]
+    },
+    "add_object": {
+      "name": "add_object",
+      "description": "Add a new object",
+      "types": [
+        "2"
+      ],
+      "n": 80,
+      "case_ids": [
         "211000000000",
         "211000000001",
         "211000000002",
@@ -945,7 +952,17 @@
         "224000000006",
         "224000000007",
         "224000000008",
-        "224000000009",
+        "224000000009"
+      ]
+    },
+    "delete_object": {
+      "name": "delete_object",
+      "description": "Delete / remove an object",
+      "types": [
+        "3"
+      ],
+      "n": 80,
+      "case_ids": [
         "311000000000",
         "311000000001",
         "311000000002",
@@ -1025,7 +1042,17 @@
         "324000000006",
         "324000000007",
         "324000000008",
-        "324000000009",
+        "324000000009"
+      ]
+    },
+    "pose_edit": {
+      "name": "pose_edit",
+      "description": "Pose / action edit",
+      "types": [
+        "5"
+      ],
+      "n": 40,
+      "case_ids": [
         "511000000000",
         "511000000001",
         "511000000002",
@@ -1579,12 +1606,30 @@
     ],
     "macro": [
       {
-        "group": "structural_edit",
-        "description": "Structural / object / pose edits",
+        "group": "change_object",
+        "description": "Change object identity (replacement)",
         "types": [
-          "1",
-          "2",
-          "3",
+          "1"
+        ]
+      },
+      {
+        "group": "add_object",
+        "description": "Add a new object",
+        "types": [
+          "2"
+        ]
+      },
+      {
+        "group": "delete_object",
+        "description": "Delete / remove an object",
+        "types": [
+          "3"
+        ]
+      },
+      {
+        "group": "pose_edit",
+        "description": "Pose / action edit",
+        "types": [
           "5"
         ]
       },
