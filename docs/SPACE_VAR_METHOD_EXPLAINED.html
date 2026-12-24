@@ -89,7 +89,7 @@
     <span class="eq">w<sub>k</sub>(i,b) = clamp( M<sub>eff</sub>(i) · 0.5 · gate, 0, 1 )</span><br>
     <span class="eq">Q<sub>k</sub><sup>edit</sup>(i,b) = A<sub>k</sub>(i,b) + w<sub>k</sub> · (Q<sub>k</sub><sup>cfg</sup>(i,b) − A<sub>k</sub>(i,b))</span>
   </div>
-  <p class="small muted">Unified CPAM/MasaCtrl source attention (CGMA) is applied on top as one rule for all cases: no retain_object branch, no probe, no confidence margin. Defaults: anchor 0.80, blend 0.5, contrast gate 0.05, CGMA λ=0.25, scales≥3, blocks≥14.</p>
+  <p class="small muted">Unified CPAM/MasaCtrl source attention (CGMA) is applied on top as one simple rule: Γ = λ(1 − M_eff) — source attention outside mask, target attention inside. Same for all cases; no probe, no demand map, no layer schedule, no retain_object branch. Defaults: anchor 0.80, blend 0.5, contrast gate 0.05, CGMA λ=0.25.</p>
 
   <div class="grid3">
     <div class="box green"><b>If prompts agree on a bit</b><br>e ≈ 0 → gate=0 → w=0 → Q<sub>edit</sub> = A (stays at source anchor). Source identity stays.</div>
@@ -187,7 +187,7 @@ Input: source image I_s, source prompt c_s, target prompt c_t, edit mask M<br>
 &nbsp;&nbsp;&nbsp;w = clamp(M_eff * 0.5 * gate, 0, 1)<br>
 &nbsp;&nbsp;&nbsp;Q_edit = A + w * (Q_cfg - A)<br>
 &nbsp;&nbsp;&nbsp;b_soft = 2*Q_edit - 1 → BSQ continuous code<br>
-&nbsp;&nbsp;&nbsp;residual gate: c_out = c_src + G*(up(c_edit) - up(c_src)); accumulate<br>
+&nbsp;&nbsp;&nbsp;CGMA (all blocks): Gamma = lambda*(1-M_eff); mix source row S K/V into row E<br>&nbsp;&nbsp;&nbsp;residual gate: c_out = c_src + G*(up(c_edit) - up(c_src)); accumulate<br>
 4. For scale k = 8..13:<br>
 &nbsp;&nbsp;&nbsp;sample target CFG bits + residual gate; accumulate<br>
 5. VAE decode(sum of accumulated residuals) → edited image
@@ -211,7 +211,7 @@ Input: source image I_s, source prompt c_s, target prompt c_t, edit mask M<br>
     <tr><td><b>Prompt contrast e</b></td><td><span class="mono">|Q_t − Q_s|</span> on rows E and C</td><td><b>Same</b>; prompts that replace objects usually produce large contrast</td></tr>
     <tr><td><b>Source bit anchor</b></td><td>A = 0.80 if source bit=1 else 0.20</td><td><b>Same</b></td></tr>
     <tr><td><b>Mask gate M<sub>eff</sub></b></td><td>1 at scales 1–2; area mask scales 3–7</td><td><b>Same</b></td></tr>
-    <tr><td><b>CGMA / source attention</b></td><td>Unified: Γ = λ(1 − M·d<sub>prev</sub>)</td><td><b>Same unified rule</b>; no retain branch</td></tr>
+    <tr><td><b>CGMA / source attention</b></td><td>Unified: Γ = λ(1 − M<sub>eff</sub>)</td><td><b>Same unified rule</b>; no retain branch</td></tr>
     <tr><td><b>Editability probe</b></td><td>Removed</td><td>Removed</td></tr>
     <tr><td><b>Soft edit state</b></td><td>Continuous 2Q−1 by default</td><td><b>Same</b></td></tr>
     <tr><td><b>Residual gate outside M</b></td><td>Source residual exactly</td><td><b>Same</b></td></tr>
@@ -240,7 +240,7 @@ Input: source image I_s, source prompt c_s, target prompt c_t, edit mask M<br>
   <h3>What changed from the previous complex version</h3>
   <table>
     <tr><th>Previous version</th><th>Simple unified version</th></tr>
-    <tr><td>Separate retain_object CGMA branch + probe editability map</td><td>Removed; one unified CGMA gate for all cases</td></tr>
+    <tr><td>Separate retain_object CGMA branch + probe editability map</td><td>Removed; one mask-only CGMA gate for all cases</td></tr>
     <tr><td>Old source anchor / contrast gate values</td><td>Kept simple: anchor 0.80, strength 0.5, contrast gate 0.05</td></tr>
     <tr><td>4 rows (E,U,C,S) with CGMA source K/V mixing</td><td>Restored: full CGMA with 4 rows; after scale 7 only E,U</td></tr>
     <tr><td>retain_object changed CGMA inside mask</td><td>retain_object is not used by the method at all</td></tr>
@@ -268,7 +268,7 @@ Input: source image I_s, source prompt c_s, target prompt c_t, edit mask M<br>
     <tr><td><span class="mono">CASES</span></td><td><span class="mono">all</span></td><td>number of cases or all</td></tr>
     <tr><td><span class="mono">RET</span></td><td><span class="mono">all</span></td><td>all / true / false — dataset filter only</td></tr>
     <tr><td><span class="mono">SOURCE_RHO / EDIT_STRENGTH / CONTRAST_GATE</span></td><td><span class="mono">0.80 / 0.5 / 0.05</span></td><td>source anchor, target blend strength, contrast gate scale</td></tr>
-    <tr><td><span class="mono">USE_CGMA / CGMA_LAMBDA / CGMA_START_SCALE / CGMA_LAYER_START</span></td><td><span class="mono">1 / 0.25 / 3 / 14</span></td><td>unified CPAM/MasaCtrl source attention (same for all cases)</td></tr>
+    <tr><td><span class="mono">USE_CGMA / CGMA_LAMBDA</span></td><td><span class="mono">1 / 0.25</span></td><td>unified CPAM/MasaCtrl source attention: Γ = λ(1−M_eff)</td></tr>
     <tr><td><span class="mono">USE_SOFT_EDIT</span></td><td><span class="mono">1</span></td><td>1 continuous expected-bit state; 0 hard threshold</td></tr>
     <tr><td><span class="mono">USE_RESIDUAL_GATE</span></td><td><span class="mono">1</span></td><td>source residual outside mask</td></tr>
     <tr><td><span class="mono">CFG / TAU / TOP_K / TOP_P / SEED</span></td><td><span class="mono">4 / 0.5 / 900 / 0.97 / 0</span></td><td>sampling (Infinity-2B defaults)</td></tr>

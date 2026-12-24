@@ -8,13 +8,12 @@ One pipeline for all 700 cases; no retain_object branch.
   All scales:           residual gate writes source residual outside the edit mask.
 
 CPAM/MasaCtrl attention (CGMA):
-  A teacher-forced source row S supplies source K/V. At scales >= 3 and late
-  Transformer blocks, target-row E self-attention is mixed with source attention:
+  A teacher-forced source row S supplies source K/V. On edit scales, target-row E
+  self-attention is mixed with source attention using one mask-only gate:
       out_E = (1-Gamma)*Attn(q_E; K_E, V_E) + Gamma*Attn(q_E; K_S, V_S)
-      Gamma  = lambda * (1 - M_eff * d_prev)
-  where d_prev is the previous-scale per-token target shift
-  mean_b |Q_cfg - A|, upsampled to the current grid. This is one unified rule
-  for all cases (no retain_object branch).
+      Gamma  = lambda * (1 - M_eff)          # outside mask = lambda, inside = 0
+  Scales 1-2 have M_eff=1, so Gamma=0 there. Same rule for all cases
+  (no retain_object branch), no probe, no demand map, no layer schedule.
 
 Definitions:
   * Q_target_cfg: target-prompt CFG bit probability (class 1), given the current prefix.
@@ -52,10 +51,7 @@ class SpaceVarConfig:
     gate_dilate: int = 0                # pixels at mask resolution (0 = off)
     gate_blur: int = 0                  # odd box blur kernel (0 = off)
     use_cgma: bool = True               # CPAM/MasaCtrl source-attention mixing
-    cgma_lambda: float = 0.25           # source-attention mixing strength
-    cgma_start_scale: int = 3           # 1-based first scale with CGMA
-    cgma_layer_start: int = 14          # 0-based inclusive first CGMA block
-    cgma_layer_end: int = -1            # 0-based inclusive last CGMA block; -1 = all remaining
+    cgma_lambda: float = 0.25           # source-attention strength outside mask
     cfg: float = 4.0
     tau: float = 0.5
     top_k: int = 900
@@ -209,9 +205,6 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
     up_mode = vae.quantizer.z_interplote_up
     rope_grid = model.rope2d_freqs_grid
     total_blocks = len([b for ch in _chunks(model) for b in ch])
-    cgma_l0 = max(0, int(cfg.cgma_layer_start))
-    cgma_l1 = total_blocks - 1 if int(cfg.cgma_layer_end) < 0 else min(total_blocks - 1, int(cfg.cgma_layer_end))
-    cgma_layers = set(range(cgma_l0, cgma_l1 + 1)) if cgma_l1 >= cgma_l0 else set()
 
     # Four rows during edit: E target, U null, C source-on-edit-prefix, S source-on-source-prefix.
     lt = int(tgt_text_cond[1][0])
@@ -237,7 +230,6 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
     summed_src = None
     scales_info: List[dict] = []
     mask_np: Dict[int, np.ndarray] = {}
-    prev_demand = None
 
     try:
         for si, pn in enumerate(scale_schedule):
@@ -252,17 +244,14 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
 
             in_edit = si < edit_si_end
             cgma_block = None
-            if (cfg.use_cgma and in_edit and prev_demand is not None
-                    and (si + 1) >= int(cfg.cgma_start_scale)
-                    and cgma_layers and float(cfg.cgma_lambda) > 0):
-                d_cur = F.interpolate(
-                    prev_demand[None, None].float(), size=(pn_h, pn_w),
-                    mode='bilinear', align_corners=False)[0, 0].clamp(0.0, 1.0)
+            if cfg.use_cgma and in_edit and float(cfg.cgma_lambda) > 0:
+                # Minimal CPAM/MasaCtrl attention: source attention only outside mask.
                 gamma = (float(cfg.cgma_lambda) *
-                         (1.0 - m_eff.to(d_cur.device, d_cur.dtype) * d_cur)).clamp(0.0, 1.0)
-                gamma = gamma.reshape(-1).to(device)
-                cgma_block = {li: dict(gamma=gamma, rows=[0], src_row=3)
-                              for li in cgma_layers}
+                         (1.0 - m_eff.to(device=device, dtype=torch.float32))).clamp(0.0, 1.0)
+                if float(gamma.max().item()) > 0:
+                    gamma = gamma.reshape(-1).to(device)
+                    cgma_block = {li: dict(gamma=gamma, rows=[0], src_row=3)
+                                  for li in range(total_blocks)}
 
             stage = _forward_scale_edit(
                 model, stage, gss, scale_schedule, rope_grid, si, packed_rows,
@@ -307,9 +296,6 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                 codes_edit = _codes_from_bits(vae, q_vae_bits)
                 info['edit_frac'] = float(((Q_edit > 0.5).float() != src_tok).float().mean().item())
                 info['contrast_mean'] = float(e.mean().item())
-                d_tok = (q_cfg - A).abs().mean(-1)
-                info['demand_mean'] = float(d_tok.mean().item())
-                prev_demand = d_tok.reshape(pn_h, pn_w).detach()
             else:
                 logits_rows = model.get_logits(stage[:2], cond_rows[:2]).float()
                 L = int(logits_rows.shape[1])

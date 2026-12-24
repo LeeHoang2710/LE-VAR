@@ -115,9 +115,7 @@ SHEET_COLS=0 ...  # disable contact sheet
 | `USE_RESIDUAL_GATE` | `1` | source residual outside mask |
 | `GATE_DILATE/BLUR` | `0/0` | optional mask dilation / box blur |
 | `USE_CGMA` | `1` | CPAM/MasaCtrl source-attention mixing |
-| `CGMA_LAMBDA` | `0.25` | source-attention strength |
-| `CGMA_START_SCALE` | `3` | first scale with CGMA |
-| `CGMA_LAYER_START/END` | `14/-1` | 0-based block range |
+| `CGMA_LAMBDA` | `0.25` | source-attention strength outside mask (`Gamma=lambda*(1-M_eff)`) |
 | `CFG` | `4` | CFG scale |
 | `TAU` | `0.5` | sampling temperature |
 | `TOP_K` | `900` | top-k |
@@ -197,14 +195,15 @@ All scales:
 c_out_k = c_src_k + G * (up(c_edit_k) - up(c_src_k))
 ```
 
-CGMA (CPAM/MasaCtrl source attention):
+CGMA (minimal CPAM/MasaCtrl source attention):
 
 ```text
-d_prev = upsample(mean_b |Q_cfg - A| from previous scale)
-Gamma  = lambda * (1 - M_eff * d_prev)          # same rule for every case
+Gamma  = lambda * (1 - M_eff)                   # outside mask = lambda, inside = 0
 out_E  = (1 - Gamma)*Attn(q_E; K_E, V_E)
        + Gamma*Attn(q_E; K_S, V_S)               # source row S teacher-forced
 ```
+
+Same rule for every case; all edit scales/blocks; scales 1-2 have M_eff=1 → Gamma=0.
 
 `retain_object` labels are not used in the edit rule; the same pipeline is applied
 to all cases.

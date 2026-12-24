@@ -6,7 +6,8 @@
 #               A = 0.8/0.2 source anchor; gate = min(1, |Q_t-Q_s|/0.05)
 #   scales 8-13: target-prompt CFG refinement
 #   all scales: mask-gated residual writing (source outside edit mask)
-#   CGMA: CPAM/MasaCtrl source-attention mixing (same unified gate for all cases)
+#   CGMA: CPAM/MasaCtrl source-attention mixing: Gamma = lambda*(1-M_eff)
+#         (source attention outside mask, target attention inside; all cases)
 # After each run a compare_sheet.png contact sheet of the selected cases is written.
 #
 # Examples:
@@ -121,9 +122,6 @@ esac
   --gate_blur "${GATE_BLUR:-0}" \
   --use_cgma "${USE_CGMA:-1}" \
   --cgma_lambda "${CGMA_LAMBDA:-0.25}" \
-  --cgma_start_scale "${CGMA_START_SCALE:-3}" \
-  --cgma_layer_start "${CGMA_LAYER_START:-14}" \
-  --cgma_layer_end "${CGMA_LAYER_END:--1}" \
   --top_k "${TOP_K:-900}" \
   --top_p "${TOP_P:-0.97}" \
   --sheet_cols "${SHEET_COLS:-2}" \

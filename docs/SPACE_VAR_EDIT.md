@@ -52,10 +52,10 @@ Q_edit = A + w * (Q_cfg - A)
 - If they disagree (`e` large) and the bit is inside the mask, gate=1 → `Q_edit`
   moves halfway from source anchor `A` toward target CFG probability `Q_cfg`.
 - No retain branch, no confidence margin.
-- CPAM/MasaCtrl source attention (CGMA) is applied as one unified rule:
-  `Gamma_k(i) = lambda * (1 - M_eff(i) * d_{k-1}(i))` at scales >= 3 and late blocks,
-  where `d = mean_bits |Q_cfg - A|` from the previous scale. Target-row E self-attention
-  is mixed: `(1-Gamma)*Attn(q_E;K_E,V_E) + Gamma*Attn(q_E;K_S,V_S)`.
+- Minimal CPAM/MasaCtrl source attention (CGMA): `Gamma_k(i) = lambda * (1 - M_eff(i))`.
+  Outside mask source attention is mixed; inside mask `Gamma=0` so target is free.
+  Target-row E self-attention: `(1-Gamma)*Attn(q_E;K_E,V_E) + Gamma*Attn(q_E;K_S,V_S)`.
+  All edit scales, all blocks; scales 1-2 have M_eff=1 so Gamma=0 automatically.
 - Default soft edit state: `b_soft = 2*Q_edit - 1` → continuous BSQ code.
   With `USE_SOFT_EDIT=0`, hard decision `Q_edit > 0.5` is used.
 
@@ -114,9 +114,7 @@ Options:
 | `USE_RESIDUAL_GATE` | `1` | source residual outside mask |
 | `GATE_DILATE/BLUR` | `0/0` | optional mask dilation / box blur |
 | `USE_CGMA` | `1` | CPAM/MasaCtrl source attention (same for all cases) |
-| `CGMA_LAMBDA` | `0.25` | source-attention mixing strength |
-| `CGMA_START_SCALE` | `3` | first 1-based scale with CGMA |
-| `CGMA_LAYER_START/END` | `14/-1` | 0-based block range |
+| `CGMA_LAMBDA` | `0.25` | source-attention strength outside mask (`Gamma=lambda*(1-M_eff)`) |
 | `CFG`, `TAU`, `TOP_K`, `TOP_P`, `SEED` | `4/0.5/900/0.97/0` (2B) | sampling |
 | `SHEET_COLS` | `2` | columns in contact sheet (`0` disables) |
 | `SHEET_CELL_WIDTH` | `900` | width of one compare cell |

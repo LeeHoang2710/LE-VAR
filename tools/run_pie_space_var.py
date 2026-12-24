@@ -52,9 +52,6 @@ def build_parser():
     p.add_argument('--gate_blur', type=int, default=0)
     p.add_argument('--use_cgma', type=int, default=1)
     p.add_argument('--cgma_lambda', type=float, default=0.25)
-    p.add_argument('--cgma_start_scale', type=int, default=3)
-    p.add_argument('--cgma_layer_start', type=int, default=14)
-    p.add_argument('--cgma_layer_end', type=int, default=-1)
     p.add_argument('--top_k', type=int, default=900)
     p.add_argument('--top_p', type=float, default=0.97)
     p.add_argument('--sheet_cols', type=int, default=2,
@@ -236,15 +233,12 @@ def main():
         use_residual_gate=bool(args.use_residual_gate),
         gate_dilate=int(args.gate_dilate), gate_blur=int(args.gate_blur),
         use_cgma=bool(args.use_cgma), cgma_lambda=float(args.cgma_lambda),
-        cgma_start_scale=int(args.cgma_start_scale),
-        cgma_layer_start=int(args.cgma_layer_start),
-        cgma_layer_end=int(args.cgma_layer_end),
         cfg=float(args.cfg), tau=float(args.tau), top_k=int(args.top_k),
         top_p=float(args.top_p), seed=int(args.seed),
     )
     print(f'[space_var] cases={len(items)} schedule=scales 1-7 edit, 8-13 refine '
           f'soft={cfg.use_soft_edit} residual_gate={cfg.use_residual_gate} '
-          f'cgma={cfg.use_cgma}(lam={cfg.cgma_lambda},start={cfg.cgma_start_scale},blk={cfg.cgma_layer_start})', flush=True)
+          f'cgma={cfg.use_cgma}(lam={cfg.cgma_lambda})', flush=True)
 
     text_tokenizer, text_encoder = load_tokenizer(t5_path=args.text_encoder_ckpt)
     vae = load_visual_tokenizer(args)
@@ -317,9 +311,6 @@ def main():
                                     gate_blur=cfg.gate_blur,
                                     use_cgma=cfg.use_cgma,
                                     cgma_lambda=cfg.cgma_lambda,
-                                    cgma_start_scale=cfg.cgma_start_scale,
-                                    cgma_layer_start=cfg.cgma_layer_start,
-                                    cgma_layer_end=cfg.cgma_layer_end,
                                     cfg=cfg.cfg, tau=cfg.tau,
                                     top_k=cfg.top_k, top_p=cfg.top_p,
                                     seed=cfg.seed),
