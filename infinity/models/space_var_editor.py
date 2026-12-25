@@ -58,9 +58,10 @@ class SpaceVarConfig:
     contrast_gate: float = 0.05         # contrast mode only: prompt-contrast gate scale
     use_soft_edit: bool = True          # continuous expected-bit edit state
     use_residual_gate: bool = True
-    use_dynamic_mask: bool = True       # expand target support outside source mask by demand
+    use_dynamic_mask: bool = True       # expand target support outside source mask
     dyn_start: int = 3                  # 1-based first scale where dynamic support applies
-    dyn_tau: float = 0.50               # token demand threshold for outside-mask expansion
+    dyn_tau: float = 0.50               # token demand threshold for demand expansion
+    dyn_dilate: int = 16                # pixels at mask resolution: target growth halo
     gate_dilate: int = 0                # pixels at mask resolution (0 = off)
     gate_blur: int = 0                  # odd box blur kernel (0 = off)
     use_cgma: bool = True               # CPAM/MasaCtrl source-attention mixing
@@ -255,6 +256,7 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
     edit_si_end = edit_end                   # si < edit_end are edit scales (1-based 1..edit_end)
 
     masks = MaskPyramid(mask_hw.to(device), cfg.gate_dilate, cfg.gate_blur)
+    masks_prop = MaskPyramid(mask_hw.to(device), int(cfg.dyn_dilate), cfg.gate_blur)
     final_size = vae_scale_schedule[-1]
     _, fh, fw = final_size
     dyn_fin = masks.final(fh, fw).to(device=device, dtype=torch.float32)
@@ -358,21 +360,30 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                                 torch.full_like(q_cfg, rho),
                                 torch.full_like(q_cfg, 1.0 - rho))
                 s_demand = (q_cfg - src_tok).abs()
-                m_for_w = m_eff.to(device=device, dtype=q_cfg.dtype)
-                if cfg.use_dynamic_mask and si >= dyn_start_si:
+                core_w = m_eff.to(device=device, dtype=q_cfg.dtype)
+                m_for_w = core_w
+                use_dyn_now = bool(cfg.use_dynamic_mask and si >= dyn_start_si)
+                if use_dyn_now:
                     u_tok = s_demand.mean(dim=-1).reshape(pn_h, pn_w)
                     support_tok = _token_target_support(u_tok, cfg.dyn_tau)
                     m_src_tok = m_tok.to(device=device, dtype=q_cfg.dtype)
-                    m_for_w = _expand_support(
-                        m_src_tok, support_tok.to(device=device, dtype=q_cfg.dtype))
+                    core_w = m_src_tok
+                    m_prop_tok = masks_prop.at(pn_h, pn_w).to(device=device, dtype=q_cfg.dtype)
+                    halo_tok = (m_prop_tok - m_src_tok).clamp(0.0, 1.0)
+                    sup_tok = torch.maximum(halo_tok, support_tok.to(device=device, dtype=q_cfg.dtype))
+                    m_for_w = _expand_support(m_src_tok, sup_tok)
                     support_fin = _support_to_grid(
                         support_tok.to(device=device, dtype=torch.float32), fh, fw)
                     m_src_fin = masks.final(fh, fw).to(device=device, dtype=torch.float32)
-                    m_dyn_fin = _expand_support(m_src_fin, support_fin)
+                    m_prop_fin = masks_prop.final(fh, fw).to(device=device, dtype=torch.float32)
+                    halo_fin = (m_prop_fin - m_src_fin).clamp(0.0, 1.0)
+                    sup_fin = torch.maximum(halo_fin, support_fin)
+                    m_dyn_fin = _expand_support(m_src_fin, sup_fin)
                     dyn_fin = torch.maximum(dyn_fin, m_dyn_fin)
                     info['dyn_support_mean'] = float(support_tok.mean().item())
                     info['dyn_mask_mean'] = float(dyn_fin.mean().item())
-                m_flat = m_for_w.reshape(-1, 1)
+                m_core_flat = core_w.reshape(-1, 1)
+                outside_flat = (m_for_w - core_w).clamp(0.0, 1.0).reshape(-1, 1)
                 if use_contrast:
                     q_t = logits_rows[0].reshape(L, n_bits, 2).softmax(-1)[..., 1]
                     q_s = logits_rows[2].reshape(L, n_bits, 2).softmax(-1)[..., 1]
@@ -380,13 +391,16 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                     e = (q_t - q_s).abs()
                     gate = ((e / float(cfg.contrast_gate)).clamp(0.0, 1.0)
                             if float(cfg.contrast_gate) > 0 else 1.0)
-                    w = (m_flat * float(cfg.edit_strength) * gate).clamp(0.0, 1.0)
+                    w = (m_core_flat * float(cfg.edit_strength) * gate).clamp(0.0, 1.0)
                     info['contrast_mean'] = float(e.mean().item())
                 else:
                     # New self-gated bit update: target-CFG flip demand s = |Q_cfg - r_src|.
                     s = s_demand
-                    w = (m_flat * s).clamp(0.0, 1.0)
+                    w = (m_core_flat * s).clamp(0.0, 1.0)
                     info['shift_mean'] = float(s.mean().item())
+                if use_dyn_now:
+                    # Outside the source mask, let target CFG generate directly (no source anchor)
+                    w = torch.maximum(w, outside_flat)
                 Q_edit = A + w * (q_cfg - A)
                 if not cfg.use_soft_edit:
                     Q_edit = (Q_edit > 0.5).float()
@@ -494,6 +508,7 @@ def space_var_edit_batch(model, vae, scale_schedule, vae_scale_schedule,
                 raise ValueError('mask batch size mismatch')
             mask_list = [mh[j] for j in range(n_cases)]
     masks = [MaskPyramid(m, cfg.gate_dilate, cfg.gate_blur) for m in mask_list]
+    masks_prop = [MaskPyramid(m, int(cfg.dyn_dilate), cfg.gate_blur) for m in mask_list]
     final_size = vae_scale_schedule[-1]
     _, fh, fw = final_size
     dyn_fin = torch.stack([m.final(fh, fw) for m in masks], dim=0).to(
@@ -611,41 +626,55 @@ def space_var_edit_batch(model, vae, scale_schedule, vae_scale_schedule,
                                 torch.full_like(q_cfg, rho),
                                 torch.full_like(q_cfg, 1.0 - rho))
                 s_demand = (q_cfg - src_tok).abs()
-                m_for_w = m_eff.to(device=device, dtype=q_cfg.dtype)
-                if cfg.use_dynamic_mask and si >= dyn_start_si:
+                core_w = m_eff.to(device=device, dtype=q_cfg.dtype)
+                m_for_w = core_w
+                use_dyn_now = bool(cfg.use_dynamic_mask and si >= dyn_start_si)
+                if use_dyn_now:
                     u_tok = s_demand.mean(dim=-1).reshape(n_cases, pn_h, pn_w)
                     support_tok = _token_target_support(u_tok, cfg.dyn_tau)
                     m_src_tok = m_tok_stack.to(device=device, dtype=q_cfg.dtype)
-                    m_for_w = _expand_support(
-                        m_src_tok, support_tok.to(device=device, dtype=q_cfg.dtype))
+                    core_w = m_src_tok
+                    m_prop_stack = torch.stack(
+                        [m.at(pn_h, pn_w) for m in masks_prop], dim=0).to(
+                        device=device, dtype=q_cfg.dtype)
+                    halo_tok = (m_prop_stack - m_src_tok).clamp(0.0, 1.0)
+                    sup_tok = torch.maximum(halo_tok, support_tok.to(device=device, dtype=q_cfg.dtype))
+                    m_for_w = _expand_support(m_src_tok, sup_tok)
                     support_fin = _support_to_grid(
                         support_tok.to(device=device, dtype=torch.float32), fh, fw)
                     m_src_fin = torch.stack([m.final(fh, fw) for m in masks], dim=0).to(
                         device=device, dtype=torch.float32)
-                    m_dyn_fin = _expand_support(m_src_fin, support_fin)
+                    m_prop_fin = torch.stack([m.final(fh, fw) for m in masks_prop], dim=0).to(
+                        device=device, dtype=torch.float32)
+                    halo_fin = (m_prop_fin - m_src_fin).clamp(0.0, 1.0)
+                    sup_fin = torch.maximum(halo_fin, support_fin)
+                    m_dyn_fin = _expand_support(m_src_fin, sup_fin)
                     dyn_fin = torch.maximum(dyn_fin, m_dyn_fin)
                     sup_m = support_tok.float().mean(dim=(1, 2))
                     dm_m = dyn_fin.mean(dim=(1, 2))
                     for j in range(n_cases):
                         infos[j]['dyn_support_mean'] = float(sup_m[j].item())
                         infos[j]['dyn_mask_mean'] = float(dm_m[j].item())
-                m_flat = m_for_w.reshape(n_cases, -1, 1)
+                m_core_flat = core_w.reshape(n_cases, -1, 1)
+                outside_flat = (m_for_w - core_w).clamp(0.0, 1.0).reshape(n_cases, -1, 1)
                 if use_contrast:
                     q_t = logits_rows[:, 0].reshape(n_cases, L, n_bits, 2).softmax(-1)[..., 1]
                     q_s = logits_rows[:, 2].reshape(n_cases, L, n_bits, 2).softmax(-1)[..., 1]
                     e = (q_t - q_s).abs()
                     gate = ((e / float(cfg.contrast_gate)).clamp(0.0, 1.0)
                             if float(cfg.contrast_gate) > 0 else 1.0)
-                    w = (m_flat * float(cfg.edit_strength) * gate).clamp(0.0, 1.0)
+                    w = (m_core_flat * float(cfg.edit_strength) * gate).clamp(0.0, 1.0)
                     cm = e.mean(dim=(1, 2))
                     for j in range(n_cases):
                         infos[j]['contrast_mean'] = float(cm[j].item())
                 else:
                     s = s_demand
-                    w = (m_flat * s).clamp(0.0, 1.0)
+                    w = (m_core_flat * s).clamp(0.0, 1.0)
                     sm = s.mean(dim=(1, 2))
                     for j in range(n_cases):
                         infos[j]['shift_mean'] = float(sm[j].item())
+                if use_dyn_now:
+                    w = torch.maximum(w, outside_flat)
                 Q_edit = A + w * (q_cfg - A)
                 if not cfg.use_soft_edit:
                     Q_edit = (Q_edit > 0.5).float()

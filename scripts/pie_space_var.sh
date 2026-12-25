@@ -12,7 +12,9 @@
 #   all scales: residual gate writes source outside the editable support
 #   dynamic target support (USE_DYNAMIC_MASK=1):
 #     - source mask is always editable core; new object may expand outside it
-#     - token demand u=mean_b|Q_cfg-r_src| expands support where u > DYN_TAU
+#     - target growth halo: source mask dilated by DYN_DILATE px is target-editable
+#     - token demand u=mean_b|Q_cfg-r_src| expands support further where u > DYN_TAU
+#     - outside source mask, target CFG writes directly (no source anchor)
 #     - expanded support is accumulated across edit scales and used as residual mask
 #   CGMA: CPAM/MasaCtrl source-attention mixing: Gamma = lambda*(1-M_eff)
 #         (source attention outside mask, target attention inside; all cases)
@@ -135,6 +137,7 @@ esac
   --use_dynamic_mask "${USE_DYNAMIC_MASK:-1}" \
   --dyn_start "${DYN_START:-3}" \
   --dyn_tau "${DYN_TAU:-0.50}" \
+  --dyn_dilate "${DYN_DILATE:-16}" \
   --gate_dilate "${GATE_DILATE:-0}" \
   --gate_blur "${GATE_BLUR:-0}" \
   --use_cgma "${USE_CGMA:-1}" \

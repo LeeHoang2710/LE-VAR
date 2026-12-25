@@ -62,6 +62,8 @@ def build_parser():
                    help='1-based first scale for dynamic target support')
     p.add_argument('--dyn_tau', type=float, default=0.50,
                    help='token demand threshold for outside-mask expansion')
+    p.add_argument('--dyn_dilate', type=int, default=16,
+                   help='pixels at mask resolution: target growth halo around source mask')
     p.add_argument('--gate_dilate', type=int, default=0)
     p.add_argument('--gate_blur', type=int, default=0)
     p.add_argument('--use_cgma', type=int, default=1)
@@ -248,6 +250,7 @@ def main():
         use_residual_gate=bool(args.use_residual_gate),
         use_dynamic_mask=bool(args.use_dynamic_mask),
         dyn_start=int(args.dyn_start), dyn_tau=float(args.dyn_tau),
+        dyn_dilate=int(args.dyn_dilate),
         gate_dilate=int(args.gate_dilate), gate_blur=int(args.gate_blur),
         use_cgma=bool(args.use_cgma), cgma_lambda=float(args.cgma_lambda),
         cfg=float(args.cfg), tau=float(args.tau), top_k=int(args.top_k),
@@ -257,7 +260,7 @@ def main():
           f'schedule=scales 1-7 edit, 8-13 refine '
           f'gate_mode={cfg.gate_mode} soft={cfg.use_soft_edit} '
           f'residual_gate={cfg.use_residual_gate} '
-          f'dyn_mask={cfg.use_dynamic_mask}(start={cfg.dyn_start},tau={cfg.dyn_tau}) '
+          f'dyn_mask={cfg.use_dynamic_mask}(start={cfg.dyn_start},tau={cfg.dyn_tau},dil={cfg.dyn_dilate}) '
           f'cgma={cfg.use_cgma}(lam={cfg.cgma_lambda})', flush=True)
 
     text_tokenizer, text_encoder = load_tokenizer(t5_path=args.text_encoder_ckpt)
@@ -317,6 +320,7 @@ def main():
                                             use_dynamic_mask=cfg.use_dynamic_mask,
                                             dyn_start=cfg.dyn_start,
                                             dyn_tau=cfg.dyn_tau,
+                                            dyn_dilate=cfg.dyn_dilate,
                                             gate_dilate=cfg.gate_dilate,
                                             gate_blur=cfg.gate_blur,
                                             use_cgma=cfg.use_cgma,
@@ -469,6 +473,7 @@ def main():
                                     use_dynamic_mask=cfg.use_dynamic_mask,
                                     dyn_start=cfg.dyn_start,
                                     dyn_tau=cfg.dyn_tau,
+                                    dyn_dilate=cfg.dyn_dilate,
                                     gate_dilate=cfg.gate_dilate,
                                     gate_blur=cfg.gate_blur,
                                     use_cgma=cfg.use_cgma,
