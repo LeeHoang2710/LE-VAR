@@ -42,7 +42,9 @@ def test_space_var_mock():
     import torch
     import torch.nn as nn
     from infinity.models.basic import CrossAttnBlock, AdaLNBeforeHead
-    from infinity.models.space_var_editor import SpaceVarConfig, space_var_edit
+    from infinity.models.space_var_editor import (
+        SpaceVarConfig, space_var_edit, _token_target_support, _expand_support,
+    )
 
     C, D, NBITS, CT5 = 16, 16, 2, 8
     scale_schedule = [(1, 1, 1), (1, 2, 2), (1, 4, 4), (1, 8, 8)]
@@ -135,6 +137,16 @@ def test_space_var_mock():
     assert [s['phase'] for s in out['scales']] == ['edit'] * 4
     assert np.isfinite(out['edited']).all()
     assert 'shift_mean' in out['scales'][0] and 'contrast_mean' not in out['scales'][0]
+    # dynamic target support helper: zero below threshold, expands source mask
+    u = torch.tensor([0.2, 0.5, 0.75, 1.0])
+    sup = _token_target_support(u, 0.5)
+    assert float(sup[0]) == 0.0 and float(sup[1]) == 0.0
+    assert abs(float(sup[2]) - 0.5) < 1e-6 and float(sup[3]) == 1.0
+    base_m = torch.zeros(2, 2)
+    base_m[0, 0] = 1.0
+    exp_m = _expand_support(base_m, torch.tensor([[0.0, 0.0], [0.0, 1.0]]))
+    assert float(exp_m[0, 0]) == 1.0 and float(exp_m[1, 1]) == 1.0
+    assert float(exp_m[0, 1]) == 0.0 and float(exp_m[1, 0]) == 0.0
 
     # mixed edit + multiple refine scales (row shrink regression)
     cfg2 = SpaceVarConfig(edit_end=2, use_soft_edit=True, use_residual_gate=True,
@@ -204,6 +216,15 @@ def test_space_var_mock():
         assert [s['phase'] for s in abr['scales'][0]] == ['edit', 'edit', 'refine', 'refine']
         assert np.array_equal(abr['edited'][0], ar0['edited']), mode + '-refine'
         assert np.array_equal(abr['edited'][1], ar1['edited']), mode + '-refine'
+        cfg_nod = SpaceVarConfig(edit_end=2, gate_mode=mode, use_soft_edit=True,
+                                 use_residual_gate=True, use_dynamic_mask=False,
+                                 use_cgma=True, cgma_lambda=0.25,
+                                 source_rho=0.8, edit_strength=0.5, contrast_gate=0.05,
+                                 cfg=4.0, tau=0.5, top_k=0, top_p=0.97, seed=0)
+        out_nod = space_var_edit(model, vae, scale_schedule, vae_scale_schedule,
+                                 src_bits, src_cond, tgt_cond, mask, cfg_nod)
+        assert out_nod['edited'].shape == (16, 16, 3)
+        assert 'dyn_support_mean' not in out_nod['scales'][2]
 
 
 if __name__ == '__main__':

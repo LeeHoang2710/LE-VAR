@@ -9,7 +9,11 @@
 #     scales 1-7: Q_edit = A + M*0.5*gate*(Q_target_cfg - A),
 #                 gate = min(1, |Q_t-Q_s|/0.05)
 #   scales 8-13: target-prompt CFG refinement
-#   all scales: mask-gated residual writing (source outside edit mask)
+#   all scales: residual gate writes source outside the editable support
+#   dynamic target support (USE_DYNAMIC_MASK=1):
+#     - source mask is always editable core; new object may expand outside it
+#     - token demand u=mean_b|Q_cfg-r_src| expands support where u > DYN_TAU
+#     - expanded support is accumulated across edit scales and used as residual mask
 #   CGMA: CPAM/MasaCtrl source-attention mixing: Gamma = lambda*(1-M_eff)
 #         (source attention outside mask, target attention inside; all cases)
 #         unchanged simple version; demand-gated CGMA and mask halo not enabled.
@@ -128,6 +132,9 @@ esac
   --contrast_gate "${CONTRAST_GATE:-0.05}" \
   --use_soft_edit "${USE_SOFT_EDIT:-1}" \
   --use_residual_gate "${USE_RESIDUAL_GATE:-1}" \
+  --use_dynamic_mask "${USE_DYNAMIC_MASK:-1}" \
+  --dyn_start "${DYN_START:-3}" \
+  --dyn_tau "${DYN_TAU:-0.50}" \
   --gate_dilate "${GATE_DILATE:-0}" \
   --gate_blur "${GATE_BLUR:-0}" \
   --use_cgma "${USE_CGMA:-1}" \

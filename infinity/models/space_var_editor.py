@@ -58,6 +58,9 @@ class SpaceVarConfig:
     contrast_gate: float = 0.05         # contrast mode only: prompt-contrast gate scale
     use_soft_edit: bool = True          # continuous expected-bit edit state
     use_residual_gate: bool = True
+    use_dynamic_mask: bool = True       # expand target support outside source mask by demand
+    dyn_start: int = 3                  # 1-based first scale where dynamic support applies
+    dyn_tau: float = 0.50               # token demand threshold for outside-mask expansion
     gate_dilate: int = 0                # pixels at mask resolution (0 = off)
     gate_blur: int = 0                  # odd box blur kernel (0 = off)
     use_cgma: bool = True               # CPAM/MasaCtrl source-attention mixing
@@ -95,6 +98,27 @@ class MaskPyramid:
 
     def final(self, vh: int, vw: int) -> torch.Tensor:
         return self.at(vh, vw)
+
+
+def _token_target_support(u, tau: float):
+    """Demand map in [0,1]; exactly 0 below tau so background stays exact source."""
+    tau = float(tau)
+    denom = max(1.0 - tau, 1e-6)
+    return ((u - tau) / denom).clamp(0.0, 1.0)
+
+
+def _expand_support(mask, support):
+    """Union-like soft expansion: original mask is kept; support opens outside it."""
+    return (mask + (1.0 - mask) * support).clamp(0.0, 1.0)
+
+
+def _support_to_grid(support, h: int, w: int):
+    """Upsample token demand map [h0,w0] or [N,h0,w0] to final VAE grid."""
+    if support.dim() == 2:
+        return F.interpolate(support[None, None].float(), size=(h, w),
+                             mode='bilinear', align_corners=False)[0, 0]
+    return F.interpolate(support[:, None].float(), size=(h, w),
+                         mode='bilinear', align_corners=False)[:, 0]
 
 
 def _vae_bits_to_token_bits(bits_vae: torch.Tensor, model) -> torch.Tensor:
@@ -233,6 +257,8 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
     masks = MaskPyramid(mask_hw.to(device), cfg.gate_dilate, cfg.gate_blur)
     final_size = vae_scale_schedule[-1]
     _, fh, fw = final_size
+    dyn_fin = masks.final(fh, fw).to(device=device, dtype=torch.float32)
+    dyn_start_si = max(0, int(cfg.dyn_start) - 1)
     up_mode = vae.quantizer.z_interplote_up
     rope_grid = model.rope2d_freqs_grid
     total_blocks = len([b for ch in _chunks(model) for b in ch])
@@ -331,7 +357,22 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                 A = torch.where(src_tok > 0.5,
                                 torch.full_like(q_cfg, rho),
                                 torch.full_like(q_cfg, 1.0 - rho))
-                m_flat = m_eff.to(device=device, dtype=q_cfg.dtype).reshape(-1, 1)
+                s_demand = (q_cfg - src_tok).abs()
+                m_for_w = m_eff.to(device=device, dtype=q_cfg.dtype)
+                if cfg.use_dynamic_mask and si >= dyn_start_si:
+                    u_tok = s_demand.mean(dim=-1).reshape(pn_h, pn_w)
+                    support_tok = _token_target_support(u_tok, cfg.dyn_tau)
+                    m_src_tok = m_tok.to(device=device, dtype=q_cfg.dtype)
+                    m_for_w = _expand_support(
+                        m_src_tok, support_tok.to(device=device, dtype=q_cfg.dtype))
+                    support_fin = _support_to_grid(
+                        support_tok.to(device=device, dtype=torch.float32), fh, fw)
+                    m_src_fin = masks.final(fh, fw).to(device=device, dtype=torch.float32)
+                    m_dyn_fin = _expand_support(m_src_fin, support_fin)
+                    dyn_fin = torch.maximum(dyn_fin, m_dyn_fin)
+                    info['dyn_support_mean'] = float(support_tok.mean().item())
+                    info['dyn_mask_mean'] = float(dyn_fin.mean().item())
+                m_flat = m_for_w.reshape(-1, 1)
                 if use_contrast:
                     q_t = logits_rows[0].reshape(L, n_bits, 2).softmax(-1)[..., 1]
                     q_s = logits_rows[2].reshape(L, n_bits, 2).softmax(-1)[..., 1]
@@ -343,7 +384,7 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                     info['contrast_mean'] = float(e.mean().item())
                 else:
                     # New self-gated bit update: target-CFG flip demand s = |Q_cfg - r_src|.
-                    s = (q_cfg - src_tok).abs()
+                    s = s_demand
                     w = (m_flat * s).clamp(0.0, 1.0)
                     info['shift_mean'] = float(s.mean().item())
                 Q_edit = A + w * (q_cfg - A)
@@ -371,7 +412,8 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
 
             up_edit = _upsample_codes(codes_edit, final_size, up_mode)
             if cfg.use_residual_gate:
-                g5 = masks.final(fh, fw).to(up_edit.device, up_edit.dtype).reshape(1, 1, 1, fh, fw)
+                res_mask = dyn_fin if cfg.use_dynamic_mask else masks.final(fh, fw)
+                g5 = res_mask.to(up_edit.device, up_edit.dtype).reshape(1, 1, 1, fh, fw)
                 c_out = up_src + g5 * (up_edit - up_src)
             else:
                 c_out = up_edit
@@ -454,6 +496,9 @@ def space_var_edit_batch(model, vae, scale_schedule, vae_scale_schedule,
     masks = [MaskPyramid(m, cfg.gate_dilate, cfg.gate_blur) for m in mask_list]
     final_size = vae_scale_schedule[-1]
     _, fh, fw = final_size
+    dyn_fin = torch.stack([m.final(fh, fw) for m in masks], dim=0).to(
+        device=device, dtype=torch.float32)
+    dyn_start_si = max(0, int(cfg.dyn_start) - 1)
     up_mode = vae.quantizer.z_interplote_up
     rope_grid = model.rope2d_freqs_grid
     total_blocks = len([b for ch in _chunks(model) for b in ch])
@@ -565,7 +610,26 @@ def space_var_edit_batch(model, vae, scale_schedule, vae_scale_schedule,
                 A = torch.where(src_tok > 0.5,
                                 torch.full_like(q_cfg, rho),
                                 torch.full_like(q_cfg, 1.0 - rho))
-                m_flat = m_eff.to(device=device, dtype=q_cfg.dtype).reshape(n_cases, -1, 1)
+                s_demand = (q_cfg - src_tok).abs()
+                m_for_w = m_eff.to(device=device, dtype=q_cfg.dtype)
+                if cfg.use_dynamic_mask and si >= dyn_start_si:
+                    u_tok = s_demand.mean(dim=-1).reshape(n_cases, pn_h, pn_w)
+                    support_tok = _token_target_support(u_tok, cfg.dyn_tau)
+                    m_src_tok = m_tok_stack.to(device=device, dtype=q_cfg.dtype)
+                    m_for_w = _expand_support(
+                        m_src_tok, support_tok.to(device=device, dtype=q_cfg.dtype))
+                    support_fin = _support_to_grid(
+                        support_tok.to(device=device, dtype=torch.float32), fh, fw)
+                    m_src_fin = torch.stack([m.final(fh, fw) for m in masks], dim=0).to(
+                        device=device, dtype=torch.float32)
+                    m_dyn_fin = _expand_support(m_src_fin, support_fin)
+                    dyn_fin = torch.maximum(dyn_fin, m_dyn_fin)
+                    sup_m = support_tok.float().mean(dim=(1, 2))
+                    dm_m = dyn_fin.mean(dim=(1, 2))
+                    for j in range(n_cases):
+                        infos[j]['dyn_support_mean'] = float(sup_m[j].item())
+                        infos[j]['dyn_mask_mean'] = float(dm_m[j].item())
+                m_flat = m_for_w.reshape(n_cases, -1, 1)
                 if use_contrast:
                     q_t = logits_rows[:, 0].reshape(n_cases, L, n_bits, 2).softmax(-1)[..., 1]
                     q_s = logits_rows[:, 2].reshape(n_cases, L, n_bits, 2).softmax(-1)[..., 1]
@@ -577,7 +641,7 @@ def space_var_edit_batch(model, vae, scale_schedule, vae_scale_schedule,
                     for j in range(n_cases):
                         infos[j]['contrast_mean'] = float(cm[j].item())
                 else:
-                    s = (q_cfg - src_tok).abs()
+                    s = s_demand
                     w = (m_flat * s).clamp(0.0, 1.0)
                     sm = s.mean(dim=(1, 2))
                     for j in range(n_cases):
@@ -617,8 +681,12 @@ def space_var_edit_batch(model, vae, scale_schedule, vae_scale_schedule,
 
             up_edit = _upsample_codes(codes_edit, final_size, up_mode)
             if cfg.use_residual_gate:
-                g5 = torch.stack([m.final(fh, fw) for m in masks], dim=0)
-                g5 = g5.to(up_edit.device, up_edit.dtype).reshape(n_cases, 1, 1, fh, fw)
+                if cfg.use_dynamic_mask:
+                    g5 = dyn_fin.to(up_edit.device, up_edit.dtype)
+                else:
+                    g5 = torch.stack([m.final(fh, fw) for m in masks], dim=0)
+                    g5 = g5.to(up_edit.device, up_edit.dtype)
+                g5 = g5.reshape(n_cases, 1, 1, fh, fw)
                 c_out = up_src + g5 * (up_edit - up_src)
             else:
                 c_out = up_edit

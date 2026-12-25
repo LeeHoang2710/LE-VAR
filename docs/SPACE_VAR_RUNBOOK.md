@@ -8,7 +8,8 @@ Method: **SPACE-VAR with unified CPAM/MasaCtrl source attention (CGMA)** — sca
 Gate modes (`GATE_MODE`):
 - `shift` (new default): `s = |Q_target_cfg - r_src|`, `w = M_eff * s`, `Q_edit = A + w*(Q_target_cfg - A)`. No contrast `e`, no source row C.
 - `contrast`: previous best-result version, `gate = min(1, |Q_t-Q_s|/0.05)`, `w = M_eff * EDIT_STRENGTH * gate`.
-- CGMA attention and the edit mask are unchanged in both modes; demand-gated CGMA and self-expanding mask are not enabled yet.
+- Dynamic target support (default on, `USE_DYNAMIC_MASK=1`): the source mask is the editable core; token demand `u = mean_b |Q_cfg - r_src|` expands the target support outside the source mask where `u > DYN_TAU` (default 0.50, starting at `DYN_START=3`), and the accumulated support is used by the residual gate so new objects are not clipped to the source mask.
+- CGMA attention is still the simple mask-only version. Use `USE_DYNAMIC_MASK=0` to recover the fixed-mask residual behavior.
 
 Illustrated explainer: `docs/SPACE_VAR_METHOD_EXPLAINED.pdf` (source: `docs/SPACE_VAR_METHOD_EXPLAINED.html`).
 
