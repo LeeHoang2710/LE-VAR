@@ -82,6 +82,9 @@ cd /workspace/LE-VAR
 # 5 cases (new shift gate default)
 CASES=5 OUT_DIR=outputs/space_var_5 bash scripts/pie_space_var.sh
 
+# batched forward, 4 cases per batch (memory ~3-4x sequential; reduce if OOM)
+CASES=all BATCH_SIZE=4 OUT_DIR=outputs/space_var_shift_b4 bash scripts/pie_space_var.sh
+
 # previous best-result contrast gate
 CASES=5 GATE_MODE=contrast EDIT_STRENGTH=1.0 CONTRAST_GATE=0   OUT_DIR=outputs/space_var_contrast bash scripts/pie_space_var.sh
 

@@ -15,10 +15,13 @@
 #         unchanged simple version; demand-gated CGMA and mask halo not enabled.
 # After each run a compare_sheet.png contact sheet of the selected cases is written.
 #
+# Batching: BATCH_SIZE=4 runs 4 cases per forward (default 1 = sequential).
+# GPU memory scales roughly linearly with BATCH_SIZE; if OOM, use 2 or 1.
+#
 # Examples:
 #   CASES=5   ITER=1 bash scripts/pie_space_var.sh
 #   CASES=20  RET=1 bash scripts/pie_space_var.sh
-#   CASES=all OUT_DIR=outputs/pie_space_var_all bash scripts/pie_space_var.sh
+#   CASES=all OUT_DIR=outputs/pie_space_var_all BATCH_SIZE=4 bash scripts/pie_space_var.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -117,6 +120,7 @@ esac
   --limit "${LIMIT_VAL}" \
   --ids "${IDS:-}" \
   --overwrite "${OVERWRITE:-0}" \
+  --batch_size "${BATCH_SIZE:-1}" \
   --retain_filter "${RET_VAL}" \
   --source_rho "${SOURCE_RHO:-0.80}" \
   --gate_mode "${GATE_MODE:-shift}" \

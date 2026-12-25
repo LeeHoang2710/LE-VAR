@@ -98,9 +98,9 @@ def test_space_var_mock():
 
     class LFQ:
         def indices_to_codes(self, bits, label_type='bit_label'):
-            b = bits.float()[0, 0]
+            b = bits.float()[:, 0]
             x = b.mean(-1)
-            return torch.stack([x, x * 0.5, x * 0.25, x * 0.125], 0).unsqueeze(0).unsqueeze(2)
+            return torch.stack([x, x * 0.5, x * 0.25, x * 0.125], 1).unsqueeze(2)
 
     class Quant:
         def __init__(self):
@@ -112,7 +112,7 @@ def test_space_var_mock():
             super().__init__()
             self.quantizer = Quant()
         def decode(self, z):
-            return torch.zeros(1, 3, 16, 16)
+            return torch.zeros(z.shape[0], 3, 16, 16)
 
     torch.manual_seed(0)
     model = FakeModel()
@@ -161,6 +161,49 @@ def test_space_var_mock():
     assert out4['edited'].shape == (16, 16, 3)
     assert [s['phase'] for s in out4['scales']] == ['edit', 'edit', 'refine', 'refine']
     assert 'contrast_mean' in out4['scales'][0] and 'shift_mean' not in out4['scales'][0]
+
+    # batched editor: two cases must match the single-case path
+    from infinity.models.space_var_editor import space_var_edit_batch
+    src_bits2 = [(torch.rand(1, 1, h, w, NBITS) > 0.5).float() for _, h, w in scale_schedule]
+    src_cond2 = (torch.randn(5, CT5), [5], None, 5)
+    tgt_cond2 = (torch.randn(5, CT5), [5], None, 5)
+    mask2 = torch.zeros(16, 16)
+    mask2[2:10, 8:14] = 1.0
+    for mode in ('shift', 'contrast'):
+        cfg_b = SpaceVarConfig(edit_end=4, gate_mode=mode, use_soft_edit=True,
+                               use_residual_gate=True, use_cgma=True, cgma_lambda=0.25,
+                               source_rho=0.8, edit_strength=0.5, contrast_gate=0.05,
+                               cfg=4.0, tau=0.5, top_k=0, top_p=0.97, seed=0)
+        a0 = space_var_edit(model, vae, scale_schedule, vae_scale_schedule,
+                            src_bits, src_cond, tgt_cond, mask, cfg_b)
+        a1 = space_var_edit(model, vae, scale_schedule, vae_scale_schedule,
+                            src_bits2, src_cond2, tgt_cond2, mask2, cfg_b)
+        stacked_bits = [torch.cat([src_bits[si], src_bits2[si]], dim=0)
+                        for si in range(len(scale_schedule))]
+        stacked_masks = torch.stack([mask, mask2], dim=0)
+        ab = space_var_edit_batch(model, vae, scale_schedule, vae_scale_schedule,
+                                  stacked_bits, [src_cond, src_cond2],
+                                  [tgt_cond, tgt_cond2], stacked_masks, cfg_b)
+        assert ab['edited'].shape == (2, 16, 16, 3)
+        assert np.isfinite(ab['edited']).all()
+        assert np.array_equal(ab['edited'][0], a0['edited']), mode
+        assert np.array_equal(ab['edited'][1], a1['edited']), mode
+        # refine row-shrink path for batch
+        cfg_r = SpaceVarConfig(edit_end=2, gate_mode=mode, use_soft_edit=True,
+                               use_residual_gate=True, use_cgma=True, cgma_lambda=0.25,
+                               source_rho=0.8, edit_strength=0.5, contrast_gate=0.05,
+                               cfg=4.0, tau=0.5, top_k=0, top_p=0.97, seed=0)
+        ar0 = space_var_edit(model, vae, scale_schedule, vae_scale_schedule,
+                             src_bits, src_cond, tgt_cond, mask, cfg_r)
+        ar1 = space_var_edit(model, vae, scale_schedule, vae_scale_schedule,
+                             src_bits2, src_cond2, tgt_cond2, mask2, cfg_r)
+        abr = space_var_edit_batch(model, vae, scale_schedule, vae_scale_schedule,
+                                   stacked_bits, [src_cond, src_cond2],
+                                   [tgt_cond, tgt_cond2], stacked_masks, cfg_r)
+        assert abr['edited'].shape == (2, 16, 16, 3)
+        assert [s['phase'] for s in abr['scales'][0]] == ['edit', 'edit', 'refine', 'refine']
+        assert np.array_equal(abr['edited'][0], ar0['edited']), mode + '-refine'
+        assert np.array_equal(abr['edited'][1], ar1['edited']), mode + '-refine'
 
 
 if __name__ == '__main__':

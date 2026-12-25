@@ -26,7 +26,8 @@ from PIL import Image, ImageDraw, ImageFont
 from run_infinity import (add_common_arguments, load_tokenizer, load_visual_tokenizer,
                           load_transformer, transform)
 from infinity.utils.dynamic_resolution import dynamic_resolution_h_w, h_div_w_templates
-from infinity.models.space_var_editor import SpaceVarConfig, space_var_edit
+from infinity.models.space_var_editor import (SpaceVarConfig, space_var_edit,
+                                              space_var_edit_batch)
 from infinity.models.pie_mask_utils import (
     decode_rle_mask, overlay_mask_on_source, resize_mask_to, strip_edit_brackets,
 )
@@ -41,6 +42,8 @@ def build_parser():
     p.add_argument('--limit', type=int, default=-1)
     p.add_argument('--ids', type=str, default='')
     p.add_argument('--overwrite', type=int, default=0)
+    p.add_argument('--batch_size', type=int, default=1,
+                   help='number of cases per batched forward (1 = sequential)')
     p.add_argument('--retain_filter', type=str, default='all',
                    choices=['all', 'true', 'false'])
     p.add_argument('--source_rho', type=float, default=0.80)
@@ -242,7 +245,8 @@ def main():
         cfg=float(args.cfg), tau=float(args.tau), top_k=int(args.top_k),
         top_p=float(args.top_p), seed=int(args.seed),
     )
-    print(f'[space_var] cases={len(items)} schedule=scales 1-7 edit, 8-13 refine '
+    print(f'[space_var] cases={len(items)} batch_size={int(args.batch_size)} '
+          f'schedule=scales 1-7 edit, 8-13 refine '
           f'gate_mode={cfg.gate_mode} soft={cfg.use_soft_edit} '
           f'residual_gate={cfg.use_residual_gate} '
           f'cgma={cfg.use_cgma}(lam={cfg.cgma_lambda})', flush=True)
@@ -254,6 +258,141 @@ def main():
     infinity.eval()
 
     n_ok = n_skip = n_fail = 0
+    batch_size = max(1, int(args.batch_size))
+    if batch_size > 1:
+        def flush_batch(batch):
+            nonlocal n_ok, n_fail
+            if not batch:
+                return
+            t0 = time.time()
+            try:
+                tgt_h, tgt_w = batch[0]['tgt_h'], batch[0]['tgt_w']
+                scale_schedule = batch[0]['scale_schedule']
+                vae_scale_schedule = batch[0]['vae_scale_schedule']
+                with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16, cache_enabled=True):
+                    inp_batch = torch.stack([
+                        transform(e['pil_img'], tgt_h, tgt_w) for e in batch
+                    ], dim=0).to(device)
+                    src_bits = vae.encode(inp_batch, scale_schedule=vae_scale_schedule)[3]
+                    mask_batch = torch.stack([e['mask_t'] for e in batch], dim=0).to(device)
+                    src_conds = [_encode_prompt_quiet(text_tokenizer, text_encoder, e['source_prompt'])
+                                 for e in batch]
+                    tgt_conds = [_encode_prompt_quiet(text_tokenizer, text_encoder, e['target_prompt'])
+                                 for e in batch]
+                    out = space_var_edit_batch(
+                        infinity, vae, scale_schedule, vae_scale_schedule, src_bits,
+                        src_conds, tgt_conds, mask_batch, cfg)
+                elapsed = time.time() - t0
+                for j, e in enumerate(batch):
+                    case_id = e['case_id']
+                    edited = out['edited'][j]
+                    src_rgb = ((inp_batch[j].float() + 1.0) * 0.5).permute(1, 2, 0).mul(255).clamp(0, 255).cpu().numpy().astype(np.uint8)
+                    overlay = overlay_mask_on_source(
+                        src_rgb, e['mask_t'].detach().cpu().numpy() > 0.5)
+                    compare = np.concatenate([src_rgb, overlay, edited], axis=1)
+                    os.makedirs(e['rec_dir'], exist_ok=True)
+                    Image.fromarray(edited).save(e['edit_path'])
+                    Image.fromarray(compare).save(e['cmp_path'])
+                    meta = dict(case_id=case_id, retain_object=e['retain'],
+                                source_prompt=e['source_prompt'],
+                                target_prompt=e['target_prompt'],
+                                editing_instruction=e['row'].get('editing_instruction', ''),
+                                editing_type_id=str(e['row'].get('editing_type_id', '')),
+                                config=dict(edit_end=cfg.edit_end,
+                                            source_rho=cfg.source_rho,
+                                            gate_mode=cfg.gate_mode,
+                                            edit_strength=cfg.edit_strength,
+                                            contrast_gate=cfg.contrast_gate,
+                                            use_soft_edit=cfg.use_soft_edit,
+                                            use_residual_gate=cfg.use_residual_gate,
+                                            gate_dilate=cfg.gate_dilate,
+                                            gate_blur=cfg.gate_blur,
+                                            use_cgma=cfg.use_cgma,
+                                            cgma_lambda=cfg.cgma_lambda,
+                                            cfg=cfg.cfg, tau=cfg.tau,
+                                            top_k=cfg.top_k, top_p=cfg.top_p,
+                                            seed=cfg.seed,
+                                            batch_size=len(batch)),
+                                scales=out.get('scales', [[] for _ in batch])[j])
+                    json.dump(meta, open(osp.join(e['rec_dir'], 'meta.json'), 'w'), indent=2)
+                    n_ok += 1
+                    print(f"[{e['pos']}/{len(items)}] {case_id} ok | retain={e['retain']} "
+                          f"mask={e['roi'].mean():.4f} edited={edited.shape} "
+                          f"batch={len(batch)} {elapsed:.1f}s", flush=True)
+            except Exception as exc:
+                n_fail += len(batch)
+                ids = ','.join(e['case_id'] for e in batch)
+                print(f'[space_var] batch FAILED ({ids}): {type(exc).__name__}: {exc}', flush=True)
+                traceback.print_exc()
+                try:
+                    torch.cuda.empty_cache()
+                except Exception:
+                    pass
+
+        pending = []
+        for pos, (case_id, row) in enumerate(items, 1):
+            case_id = str(case_id)
+            rec_dir = osp.join(args.out_dir, case_id)
+            edit_path = osp.join(rec_dir, 'edited.png')
+            cmp_path = osp.join(rec_dir, 'compare.png')
+            if (not args.overwrite) and osp.exists(edit_path) and osp.exists(cmp_path):
+                n_skip += 1
+                continue
+            try:
+                pil_img = Image.open(osp.join(image_root, row['image_path'])).convert('RGB')
+                src_np = np.asarray(pil_img)
+                H, W = src_np.shape[:2]
+                roi = _load_mask(osp.join(mask_root, f'{case_id}.png'),
+                                 row.get('mask'), (H, W))
+                if not roi.any():
+                    print(f'[{pos}/{len(items)}] {case_id} skip: empty mask', flush=True)
+                    n_skip += 1
+                    continue
+                source_prompt = strip_edit_brackets(row.get('original_prompt', ''))
+                target_prompt = strip_edit_brackets(row.get('editing_prompt', ''))
+                if not source_prompt:
+                    source_prompt = target_prompt
+                h_div_w = h_div_w_templates[np.argmin(np.abs(h_div_w_templates - H / W))]
+                tgt_h, tgt_w = dynamic_resolution_h_w[h_div_w][args.pn]['pixel']
+                scale_schedule = [(1, h, w) for (_, h, w) in
+                                  dynamic_resolution_h_w[h_div_w][args.pn]['scales']]
+                vae_scale_schedule = ([(pt, 2 * ph, 2 * pw) for pt, ph, pw in scale_schedule]
+                                      if args.apply_spatial_patchify else scale_schedule)
+                retain = bool(retain_labels.get(case_id, True))
+                mask_t = torch.from_numpy(
+                    _transform_mask(roi, tgt_h, tgt_w).astype(np.float32))
+                entry = dict(
+                    pos=pos, case_id=case_id, row=row, pil_img=pil_img, roi=roi,
+                    source_prompt=source_prompt, target_prompt=target_prompt,
+                    retain=retain, tgt_h=tgt_h, tgt_w=tgt_w,
+                    scale_schedule=scale_schedule,
+                    vae_scale_schedule=vae_scale_schedule,
+                    mask_t=mask_t, rec_dir=rec_dir,
+                    edit_path=edit_path, cmp_path=cmp_path)
+                if pending and (pending[0]['scale_schedule'] != scale_schedule
+                                or pending[0]['tgt_h'] != tgt_h
+                                or pending[0]['tgt_w'] != tgt_w
+                                or len(pending) >= batch_size):
+                    flush_batch(pending)
+                    pending = []
+                pending.append(entry)
+            except Exception as exc:
+                n_fail += 1
+                print(f'[{pos}/{len(items)}] {case_id} FAILED: {type(exc).__name__}: {exc}', flush=True)
+                traceback.print_exc()
+                continue
+        if pending:
+            flush_batch(pending)
+        print(f'[space_var] done: ok={n_ok} skip={n_skip} fail={n_fail}', flush=True)
+        try:
+            make_compare_sheet(items, args.out_dir, retain_labels,
+                               cols=int(args.sheet_cols),
+                               cell_width=int(args.sheet_cell_width),
+                               max_cases=int(args.sheet_max_cases))
+        except Exception as exc:
+            print(f'[space_var] contact sheet FAILED: {type(exc).__name__}: {exc}', flush=True)
+        return
+
     for pos, (case_id, row) in enumerate(items, 1):
         case_id = str(case_id)
         rec_dir = osp.join(args.out_dir, case_id)

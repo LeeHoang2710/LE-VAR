@@ -105,9 +105,20 @@ def _vae_bits_to_token_bits(bits_vae: torch.Tensor, model) -> torch.Tensor:
     return b.reshape(-1, b.shape[-1]).round().long()
 
 
+def _vae_bits_to_token_bits_batched(bits_vae: torch.Tensor, model) -> torch.Tensor:
+    """[N,1,vh,vw,d] VAE-grid bit labels -> [N, L, d_tok] token labels."""
+    b = bits_vae[:, 0].float()
+    if model.apply_spatial_patchify:
+        b = F.pixel_unshuffle(b.permute(0, 3, 1, 2), 2).permute(0, 2, 3, 1)
+    return b.reshape(b.shape[0], -1, b.shape[-1]).round().long()
+
+
 def _token_probs_to_vae_bits(q_tok: torch.Tensor, model, pn_h: int, pn_w: int) -> torch.Tensor:
-    """[L, d_tok] soft bit probabilities (0..1) -> [1,1,vh,vw,d] VAE-grid values."""
-    x = q_tok.reshape(1, pn_h, pn_w, -1)
+    """[L, d_tok] or [N, L, d_tok] soft bit probabilities -> VAE-grid values."""
+    if q_tok.dim() == 2:
+        q_tok = q_tok.unsqueeze(0)
+    n = int(q_tok.shape[0])
+    x = q_tok.reshape(n, pn_h, pn_w, -1)
     if model.apply_spatial_patchify:
         x = F.pixel_shuffle(x.permute(0, 3, 1, 2).float(), 2).permute(0, 2, 3, 1)
     return x.unsqueeze(1)
@@ -152,14 +163,24 @@ def _self_attention_mix(sa, x, scale_schedule, rope_grid, si, cgma=None):
     oup = slow_attn(query=q, key=k, value=v, scale=sa.scale,
                     attn_mask=None, dropout_p=0)                # [B,H,L,c]
     if cgma is not None and cgma.get('gamma') is not None:
-        gamma = cgma['gamma'].to(device=oup.device, dtype=oup.dtype).view(1, 1, L, 1).clamp(0, 1)
-        src_row = int(cgma['src_row'])
-        k_src = k[src_row:src_row + 1]
-        v_src = v[src_row:src_row + 1]
-        for r in cgma['rows']:
+        rows = [int(r) for r in cgma.get('rows', [0])]
+        if 'src_rows' in cgma:
+            src_rows = [int(r) for r in cgma['src_rows']]
+        else:
+            src_rows = [int(cgma['src_row'])] * len(rows)
+        g = cgma['gamma'].to(device=oup.device, dtype=oup.dtype).clamp(0, 1).reshape(-1, L)
+        if g.shape[0] == 1 and len(rows) > 1:
+            g = g.expand(len(rows), L)
+        if g.shape[0] != len(rows) or len(src_rows) != len(rows):
+            raise RuntimeError('CGMA gamma/src_rows batch mismatch')
+        for j, r in enumerate(rows):
+            sr_idx = src_rows[j]
+            k_src = k[sr_idx:sr_idx + 1]
+            v_src = v[sr_idx:sr_idx + 1]
             sr = slow_attn(query=q[r:r + 1], key=k_src, value=v_src, scale=sa.scale,
                            attn_mask=None, dropout_p=0)
-            oup[r:r + 1] = (1.0 - gamma) * oup[r:r + 1] + gamma * sr
+            gj = g[j:j + 1].view(1, 1, L, 1)
+            oup[r:r + 1] = (1.0 - gj) * oup[r:r + 1] + gj * sr
     oup = oup.transpose(1, 2).reshape(B, L, C)
     return sa.proj_drop(sa.proj(oup))
 
@@ -389,4 +410,271 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
     img = vae.decode(summed_edit.squeeze(-3))
     img = ((img + 1) / 2)
     edited = img[0].permute(1, 2, 0).mul(255).clamp(0, 255).to(torch.uint8).cpu().numpy()
+    return dict(edited=edited, recon=recon, scales=scales_info, masks=mask_np)
+
+
+@torch.no_grad()
+def space_var_edit_batch(model, vae, scale_schedule, vae_scale_schedule,
+                         src_bits, src_text_conds, tgt_text_conds, mask_hw,
+                         cfg: SpaceVarConfig):
+    """Batched SPACE-VAR editing for N cases sharing one scale schedule.
+
+    Inputs:
+      src_bits: list over scales, each tensor with leading batch dim N
+      src_text_conds / tgt_text_conds: lists of N per-case text-cond tuples
+      mask_hw: tensor [N,H,W] or list of N [H,W] masks
+    Returns dict with:
+      edited [N,H,W,3] uint8, recon [N,H,W,3] uint8,
+      scales: list (per case) of per-scale info dicts,
+      masks: list (per case) of {si: np.ndarray}.
+    The same gate_mode / CGMA / residual-gate rules as space_var_edit apply.
+    """
+    device = src_bits[0].device
+    n_cases = len(tgt_text_conds)
+    if len(src_text_conds) != n_cases:
+        raise ValueError('src_text_conds and tgt_text_conds length mismatch')
+    n = len(scale_schedule)
+    edit_end = max(1, min(int(cfg.edit_end), n))
+    edit_si_end = edit_end
+
+    if isinstance(mask_hw, (list, tuple)):
+        if len(mask_hw) != n_cases:
+            raise ValueError('mask list length mismatch')
+        mask_list = [mask_hw[j].to(device) for j in range(n_cases)]
+    else:
+        mh = mask_hw.to(device)
+        if mh.ndim == 2:
+            if n_cases != 1:
+                raise ValueError('2D mask provided for batched cases')
+            mask_list = [mh]
+        else:
+            if mh.shape[0] != n_cases:
+                raise ValueError('mask batch size mismatch')
+            mask_list = [mh[j] for j in range(n_cases)]
+    masks = [MaskPyramid(m, cfg.gate_dilate, cfg.gate_blur) for m in mask_list]
+    final_size = vae_scale_schedule[-1]
+    _, fh, fw = final_size
+    up_mode = vae.quantizer.z_interplote_up
+    rope_grid = model.rope2d_freqs_grid
+    total_blocks = len([b for ch in _chunks(model) for b in ch])
+
+    gate_mode = str(cfg.gate_mode).lower()
+    if gate_mode not in ('shift', 'contrast'):
+        raise ValueError(f'unknown gate_mode: {cfg.gate_mode}')
+    use_contrast = gate_mode == 'contrast'
+    rows_per_case = 4 if use_contrast else 3
+
+    cond_rows_list = []
+    kvp_rows = []
+    kvp_tgt_list = []
+    kvp_null_list = []
+    for j in range(n_cases):
+        tgt_cond = tgt_text_conds[j]
+        lt = int(tgt_cond[1][0])
+        kv_tgt_raw = tgt_cond[0]
+        kv_null_raw = model.cfg_uncond[:lt].to(device=device, dtype=kv_tgt_raw.dtype)
+        if src_text_conds[j] is None:
+            kv_src_raw = model.cfg_uncond[:lt].to(device=device, dtype=kv_tgt_raw.dtype)
+        else:
+            kv_src_raw = src_text_conds[j][0]
+        cond_tgt, kvp_tgt = encode_text(model, kv_tgt_raw)
+        cond_null, kvp_null = encode_text(model, kv_null_raw)
+        cond_src, kvp_src = encode_text(model, kv_src_raw)
+        cond_tgt, cond_null, cond_src = cond_tgt.float(), cond_null.float(), cond_src.float()
+        kvp_tgt, kvp_null, kvp_src = kvp_tgt.float(), kvp_null.float(), kvp_src.float()
+        kvp_tgt_list.append(kvp_tgt)
+        kvp_null_list.append(kvp_null)
+        if use_contrast:
+            cond_rows_list.append(torch.cat([cond_tgt, cond_null, cond_src, cond_src], dim=0))
+            kvp_rows.extend([kvp_tgt, kvp_null, kvp_src, kvp_src])
+        else:
+            cond_rows_list.append(torch.cat([cond_tgt, cond_null, cond_src], dim=0))
+            kvp_rows.extend([kvp_tgt, kvp_null, kvp_src])
+    cond_rows = torch.cat(cond_rows_list, dim=0)
+    with torch.autocast('cuda', enabled=False):
+        gss = model.shared_ada_lin(cond_rows.float()).float().contiguous()
+    packed_rows = pack_kv(kvp_rows)
+
+    _reset_kv_cache(model, True)
+    stage = cond_rows.unsqueeze(1) + model.pos_start.expand(cond_rows.shape[0], 1, -1)
+    summed_edit = None
+    summed_src = None
+    scales_info = [[] for _ in range(n_cases)]
+    mask_np = [{} for _ in range(n_cases)]
+
+    try:
+        for si, pn in enumerate(scale_schedule):
+            pn_h, pn_w = int(pn[1]), int(pn[2])
+            _, vh, vw = vae_scale_schedule[si]
+            stage = stage.float()
+
+            m_tok_stack = torch.stack([m.at(pn_h, pn_w).float() for m in masks], dim=0)
+            for j in range(n_cases):
+                mask_np[j][si] = m_tok_stack[j].detach().float().cpu().numpy()
+            m_eff = torch.ones_like(m_tok_stack) if si < 2 else m_tok_stack
+
+            in_edit = si < edit_si_end
+            cgma_block = None
+            if cfg.use_cgma and in_edit and float(cfg.cgma_lambda) > 0:
+                gamma = (float(cfg.cgma_lambda) *
+                         (1.0 - m_eff.to(device=device, dtype=torch.float32))).clamp(0.0, 1.0)
+                if float(gamma.max().item()) > 0:
+                    gamma = gamma.reshape(n_cases, -1).to(device)
+                    rows_idx = [j * rows_per_case for j in range(n_cases)]
+                    src_idx = [j * rows_per_case + (rows_per_case - 1) for j in range(n_cases)]
+                    cgma_block = {li: dict(gamma=gamma, rows=rows_idx, src_rows=src_idx)
+                                  for li in range(total_blocks)}
+
+            stage = _forward_scale_edit(
+                model, stage, gss, scale_schedule, rope_grid, si, packed_rows,
+                cgma_block if cgma_block is not None else None)
+
+            bits_src_vae = src_bits[si].to(device).reshape(n_cases, 1, vh, vw, -1)
+            codes_src = _codes_from_bits(vae, bits_src_vae)
+            up_src = _upsample_codes(codes_src, final_size, up_mode)
+            summed_src = up_src if summed_src is None else summed_src + up_src
+
+            infos = [dict(si=si, scale=si + 1, grid=[pn_h, pn_w],
+                          phase='edit' if in_edit else 'refine') for _ in range(n_cases)]
+            if in_edit:
+                sel = []
+                if use_contrast:
+                    for j in range(n_cases):
+                        base = j * rows_per_case
+                        sel.extend([base, base + 1, base + 2])
+                else:
+                    for j in range(n_cases):
+                        base = j * rows_per_case
+                        sel.extend([base, base + 1])
+                logits_rows = model.get_logits(stage[sel], cond_rows[sel]).float()
+                n_logit_rows = 3 if use_contrast else 2
+                L = int(logits_rows.shape[1])
+                n_bits = int(logits_rows.shape[-1] // 2)
+                logits_rows = logits_rows.reshape(n_cases, n_logit_rows, L, 2 * n_bits)
+                tau = max(float(cfg.tau), 1e-8)
+                w_cfg = float(cfg.cfg)
+                logits_cfg = (w_cfg * (logits_rows[:, 0] / tau)
+                              + (1.0 - w_cfg) * (logits_rows[:, 1] / tau))
+                q_cfg = logits_cfg.reshape(n_cases, L, n_bits, 2).softmax(-1)[..., 1]
+                src_tok = _vae_bits_to_token_bits_batched(bits_src_vae, model).to(device).float()
+                if src_tok.numel() != q_cfg.numel():
+                    raise RuntimeError('source/token bit layout mismatch')
+                src_tok = src_tok.reshape(q_cfg.shape)
+
+                rho = float(cfg.source_rho)
+                A = torch.where(src_tok > 0.5,
+                                torch.full_like(q_cfg, rho),
+                                torch.full_like(q_cfg, 1.0 - rho))
+                m_flat = m_eff.to(device=device, dtype=q_cfg.dtype).reshape(n_cases, -1, 1)
+                if use_contrast:
+                    q_t = logits_rows[:, 0].reshape(n_cases, L, n_bits, 2).softmax(-1)[..., 1]
+                    q_s = logits_rows[:, 2].reshape(n_cases, L, n_bits, 2).softmax(-1)[..., 1]
+                    e = (q_t - q_s).abs()
+                    gate = ((e / float(cfg.contrast_gate)).clamp(0.0, 1.0)
+                            if float(cfg.contrast_gate) > 0 else 1.0)
+                    w = (m_flat * float(cfg.edit_strength) * gate).clamp(0.0, 1.0)
+                    cm = e.mean(dim=(1, 2))
+                    for j in range(n_cases):
+                        infos[j]['contrast_mean'] = float(cm[j].item())
+                else:
+                    s = (q_cfg - src_tok).abs()
+                    w = (m_flat * s).clamp(0.0, 1.0)
+                    sm = s.mean(dim=(1, 2))
+                    for j in range(n_cases):
+                        infos[j]['shift_mean'] = float(sm[j].item())
+                Q_edit = A + w * (q_cfg - A)
+                if not cfg.use_soft_edit:
+                    Q_edit = (Q_edit > 0.5).float()
+                q_vae_bits = _token_probs_to_vae_bits(Q_edit, model, pn_h, pn_w)
+                codes_edit = _codes_from_bits(vae, q_vae_bits)
+                flips = ((Q_edit > 0.5).float() != src_tok).float().mean(dim=(1, 2))
+                for j in range(n_cases):
+                    infos[j]['edit_frac'] = float(flips[j].item())
+            else:
+                logits_rows = model.get_logits(stage, cond_rows).float()
+                L = int(logits_rows.shape[1])
+                n_bits = int(logits_rows.shape[-1] // 2)
+                logits_rows = logits_rows.reshape(n_cases, 2, L, 2 * n_bits)
+                tau = max(float(cfg.tau), 1e-8)
+                w_cfg = float(cfg.cfg)
+                logits_cfg = (w_cfg * (logits_rows[:, 0] / tau)
+                              + (1.0 - w_cfg) * (logits_rows[:, 1] / tau))
+                bits_list = []
+                for j in range(n_cases):
+                    bj = _sample_bits(
+                        logits_cfg[j:j + 1], pn_h, pn_w, n_bits, tau=1.0,
+                        top_k=int(cfg.top_k), top_p=float(cfg.top_p),
+                        seed=int(cfg.seed) + si)
+                    bits_list.append(bj)
+                bits_tok = torch.cat(bits_list, dim=0)
+                bits_vae = _token_probs_to_vae_bits(bits_tok.float(), model, pn_h, pn_w)
+                codes_edit = _codes_from_bits(vae, bits_vae)
+                src_ref = _vae_bits_to_token_bits_batched(bits_src_vae, model).float()
+                src_ref = src_ref.reshape(bits_tok.shape)
+                flips = ((bits_tok.float() > 0.5) != src_ref).float().mean(dim=(1, 2, 3))
+                for j in range(n_cases):
+                    infos[j]['edit_frac'] = float(flips[j].item())
+
+            up_edit = _upsample_codes(codes_edit, final_size, up_mode)
+            if cfg.use_residual_gate:
+                g5 = torch.stack([m.final(fh, fw) for m in masks], dim=0)
+                g5 = g5.to(up_edit.device, up_edit.dtype).reshape(n_cases, 1, 1, fh, fw)
+                c_out = up_src + g5 * (up_edit - up_src)
+            else:
+                c_out = up_edit
+            summed_edit = c_out if summed_edit is None else summed_edit + c_out
+            for j in range(n_cases):
+                scales_info[j].append(infos[j])
+
+            if si != n - 1:
+                tok_edit = bits_to_tokens(model, summed_edit, vae_scale_schedule[si + 1], up_mode)
+                if (si == edit_si_end - 1) and (edit_si_end < n) and rows_per_case > 2:
+                    keep_idx = []
+                    for j in range(n_cases):
+                        base = j * rows_per_case
+                        keep_idx.extend([base, base + 1])
+                    keep_t = torch.tensor(keep_idx, dtype=torch.long, device=device)
+                    for ch in _chunks(model):
+                        for blk in ch:
+                            sa = blk.sa
+                            if getattr(sa, 'cached_k', None) is not None:
+                                sa.cached_k = sa.cached_k.index_select(0, keep_t)
+                                sa.cached_v = sa.cached_v.index_select(0, keep_t)
+                    gss = gss.index_select(0, keep_t)
+                    cond_rows = cond_rows.index_select(0, keep_t)
+                    kvp_ref = []
+                    for j in range(n_cases):
+                        kvp_ref.extend([kvp_tgt_list[j], kvp_null_list[j]])
+                    packed_rows = pack_kv(kvp_ref)
+                    rows_edit = []
+                    for j in range(n_cases):
+                        rows_edit.extend([tok_edit[j], tok_edit[j]])
+                    stage = torch.stack(rows_edit, dim=0)
+                    rows_per_case = 2
+                elif rows_per_case == 2:
+                    rows_edit = []
+                    for j in range(n_cases):
+                        rows_edit.extend([tok_edit[j], tok_edit[j]])
+                    stage = torch.stack(rows_edit, dim=0)
+                else:
+                    tok_src = bits_to_tokens(model, summed_src,
+                                             vae_scale_schedule[si + 1], up_mode)
+                    rows_edit = []
+                    for j in range(n_cases):
+                        if use_contrast:
+                            rows_edit.extend([tok_edit[j], tok_edit[j],
+                                              tok_edit[j], tok_src[j]])
+                        else:
+                            rows_edit.extend([tok_edit[j], tok_edit[j], tok_src[j]])
+                    stage = torch.stack(rows_edit, dim=0)
+    finally:
+        _reset_kv_cache(model, False)
+
+    assert summed_edit is not None
+    recon_img = vae.decode(summed_src.squeeze(-3))
+    recon = ((recon_img + 1) / 2)
+    recon = recon.permute(0, 2, 3, 1).mul(255).clamp(0, 255).to(torch.uint8).cpu().numpy()
+    img = vae.decode(summed_edit.squeeze(-3))
+    img = ((img + 1) / 2)
+    edited = img.permute(0, 2, 3, 1).mul(255).clamp(0, 255).to(torch.uint8).cpu().numpy()
     return dict(edited=edited, recon=recon, scales=scales_info, masks=mask_np)
