@@ -1,0 +1,59 @@
+=== source->target prompt shift (eta = 1-cos) ===
+group            n    mean     std    p10     med     p90
+random_mixed    140  0.20405 0.12041 0.07506 0.18507 0.35129
+change_object    80  0.25244 0.09479 0.13937 0.25267 0.38373
+add_object       80  0.14423 0.07366 0.05928 0.13089 0.24158
+delete_object    80  0.18633 0.13281 0.05200 0.14761 0.38772
+pose_edit        40  0.11212 0.07523 0.02895 0.09386 0.21356
+attribute_edit  120  0.13833 0.08847 0.04728 0.11629 0.27831
+global_edit     160  0.20022 0.08338 0.10183 0.19359 0.30391
+
+=== instruction shift source->instruction ===
+random_mixed    140  0.55022 0.15833 0.36053 0.55196 0.74903
+change_object    80  0.56598 0.11520 0.40824 0.58527 0.70073
+add_object       80  0.59054 0.19174 0.30715 0.61049 0.85561
+delete_object    80  0.49176 0.16533 0.23126 0.50696 0.66933
+pose_edit        40  0.47186 0.17855 0.21721 0.45957 0.67370
+attribute_edit  120  0.53438 0.12947 0.37712 0.52999 0.72847
+global_edit     160  0.69219 0.20318 0.38731 0.68453 0.95702
+
+source->target shift: KW H=113.08 p=4.60e-22 ANOVA F=17.76 p=3.34e-19 eta2=0.1333
+  change_object  AUC=0.731
+  add_object     AUC=0.384
+  delete_object  AUC=0.471
+  pose_edit      AUC=0.271
+  attribute_edit AUC=0.340
+  global_edit    AUC=0.597
+  random_mixed   AUC=0.558
+  5-fold 1D logistic acc=0.269 (chance=1/7=0.143)
+
+source->instruction shift: KW H=85.09 p=3.16e-16 ANOVA F=20.56 p=3.20e-22 eta2=0.1511
+  change_object  AUC=0.497
+  add_object     AUC=0.535
+  delete_object  AUC=0.376
+  pose_edit      AUC=0.343
+  attribute_edit AUC=0.419
+  global_edit    AUC=0.715
+  random_mixed   AUC=0.446
+  5-fold 1D logistic acc=0.280 (chance=1/7=0.143)
+
+lexical Jaccard change: KW H=32.91 p=1.09e-05 ANOVA F=6.61 p=8.36e-07 eta2=0.0541
+  change_object  AUC=0.508
+  add_object     AUC=0.519
+  delete_object  AUC=0.633
+  pose_edit      AUC=0.469
+  attribute_edit AUC=0.365
+  global_edit    AUC=0.523
+  random_mixed   AUC=0.503
+  5-fold 1D logistic acc=0.237 (chance=1/7=0.143)
+
+source->target: structural vs rest AUC=0.485 (flip=0.515)
+  best balanced acc (high=structural)=0.518 at t=0.24070000648498535
+
+source->instruction: structural vs rest AUC=0.426 (flip=0.574)
+  best balanced acc (high=structural)=0.500 at t=1.079800009727478
+
+lexical: structural vs rest AUC=0.561 (flip=0.561)
+  best balanced acc (high=structural)=0.554 at t=0.2
+
+Wrote /home/ubuntu/Hoang/Research/LE-VAR-cpam/data/PIE_Bench/prompt_shift.csv
