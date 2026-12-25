@@ -1,0 +1,1042 @@
+[
+  {
+    "idx": 0,
+    "image": "dog2_standing.png",
+    "source_prompt": "A photo of a standing dog.",
+    "target_prompt": "A photo of a sitting dog.",
+    "object_prompt": "a sitting dog",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 1,
+    "image": "dog2_standing.png",
+    "source_prompt": "A photo of a standing dog.",
+    "target_prompt": "A photo of a jumping dog.",
+    "object_prompt": "a jumping dog",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 2,
+    "image": "dog2_standing.png",
+    "source_prompt": "A photo of a standing dog.",
+    "target_prompt": "A photo of a breakdancing dog.",
+    "object_prompt": "a breakdancing dog",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 3,
+    "image": "dog2_standing.png",
+    "source_prompt": "A photo of a standing dog.",
+    "target_prompt": "A photo of a dog laying down.",
+    "object_prompt": "a dog",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 4,
+    "image": "dog2_standing.png",
+    "source_prompt": "A photo of a standing dog.",
+    "target_prompt": "A photo of a yawning dog.",
+    "object_prompt": "a yawning dog",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 5,
+    "image": "tennis_ball.jpeg",
+    "source_prompt": "A photo of a tennis ball on a tennis court.",
+    "target_prompt": "A photo of a tomato in a blue tennis court.",
+    "object_prompt": "a tomato",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 6,
+    "image": "zebra.jpeg",
+    "source_prompt": "A photo of a standing zebra.",
+    "target_prompt": "A photo of a horse.",
+    "object_prompt": "a horse",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 7,
+    "image": "red_car.jpeg",
+    "source_prompt": "A photo of a car on the street",
+    "target_prompt": "A photo of a car in Manhattan.",
+    "object_prompt": "Manhattan",
+    "object": "background",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 8,
+    "image": "bird.png",
+    "source_prompt": "A bird",
+    "target_prompt": "A bird looking backwards.",
+    "object_prompt": "A bird",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 9,
+    "image": "bird.jpeg",
+    "source_prompt": "A photo of a bird.",
+    "target_prompt": "A photo of a bird spreading wings.",
+    "object_prompt": "a bird",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 10,
+    "image": "bird.jpeg",
+    "source_prompt": "A photo of a bird.",
+    "target_prompt": "A photo of a bird leaning down.",
+    "object_prompt": "a bird",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 11,
+    "image": "bird.jpeg",
+    "source_prompt": "A photo of a bird.",
+    "target_prompt": "A photo of a bird cleaning itself.",
+    "object_prompt": "a bird",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 12,
+    "image": "box.jpeg",
+    "source_prompt": "A photo of a closed box.",
+    "target_prompt": "A photo of an open box.",
+    "object_prompt": "an open box",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 13,
+    "image": "cat.jpeg",
+    "source_prompt": "A photo of a sitting cat.",
+    "target_prompt": "A photo of a cat wearing a hat.",
+    "object_prompt": "a hat",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": "cat_hat"
+  },
+  {
+    "idx": 14,
+    "image": "cat.jpeg",
+    "source_prompt": "A photo of a sitting cat.",
+    "target_prompt": "A photo of a cat in a grass field.",
+    "object_prompt": "a grass field",
+    "object": "background",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 15,
+    "image": "cat_3.jpeg",
+    "source_prompt": "A photo of a sitting cat.",
+    "target_prompt": "A photo of a cat wearing a hat.",
+    "object_prompt": "a hat",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": "cat_3_hat_2"
+  },
+  {
+    "idx": 16,
+    "image": "cat_3.jpeg",
+    "source_prompt": "A photo of a sitting cat.",
+    "target_prompt": "A photo of a cat wearing an apron.",
+    "object_prompt": "an apron",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": "cat_3_apron"
+  },
+  {
+    "idx": 17,
+    "image": "cat_3.jpeg",
+    "source_prompt": "A photo of a cat sitting.",
+    "target_prompt": "A photo of a cat yawning.",
+    "object_prompt": "a cat",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 18,
+    "image": "dog_with_shirt.jpg",
+    "source_prompt": "A dog.",
+    "target_prompt": "A dog smoking a cigar.",
+    "object_prompt": "a cigar",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": "dog_with_shirt_smoke"
+  },
+  {
+    "idx": 19,
+    "image": "dog_01.jpeg",
+    "source_prompt": "A photo of a standing dog.",
+    "target_prompt": "A photo of a sitting dog.",
+    "object_prompt": "a sitting dog",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 20,
+    "image": "dog_01.jpeg",
+    "source_prompt": "A photo of a standing dog.",
+    "target_prompt": "A photo of a jumping dog.",
+    "object_prompt": "a jumping dog",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 21,
+    "image": "vase_01.jpeg",
+    "source_prompt": "A photo of a vase of colorful flowers.",
+    "target_prompt": "A photo of a vase of red roses.",
+    "object_prompt": "red roses",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 22,
+    "image": "vase_01.jpeg",
+    "source_prompt": "A photo of a vase of colorful flowers.",
+    "target_prompt": "A photo of a vase of colorful tulips.",
+    "object_prompt": "tulips",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 23,
+    "image": "vase_01.jpeg",
+    "source_prompt": "A photo of a vase of colorful flowers.",
+    "target_prompt": "A photo of a vase of daisies.",
+    "object_prompt": "daisies",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 24,
+    "image": "door.jpeg",
+    "source_prompt": "A photo of a closed door.",
+    "target_prompt": "A photo of an open door.",
+    "object_prompt": "an open door",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 25,
+    "image": "door.jpeg",
+    "source_prompt": "A photo of a door for room number 13.",
+    "target_prompt": "A photo of a door for room number 17.",
+    "object_prompt": "a door",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": "door_17"
+  },
+  {
+    "idx": 26,
+    "image": "couple_beach.jpeg",
+    "source_prompt": "A photo of a couple on a beach.",
+    "target_prompt": "A photo of a couple holding their hands on a beach.",
+    "object_prompt": "a couple",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 27,
+    "image": "open_book.jpeg",
+    "source_prompt": "A photo of an open book.",
+    "target_prompt": "A photo of a closed book.",
+    "object_prompt": "a closed book",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 28,
+    "image": "empty_street.jpeg",
+    "source_prompt": "An empty street",
+    "target_prompt": "A busy congested street.",
+    "object_prompt": "A busy congested street",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 29,
+    "image": "black_shirt.jpeg",
+    "source_prompt": "A person with hands down.",
+    "target_prompt": "A person with crossed arms.",
+    "object_prompt": "A person",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 30,
+    "image": "black_shirt.jpeg",
+    "source_prompt": "A person with hands down.",
+    "target_prompt": "A person clapping their hands.",
+    "object_prompt": "A person",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 31,
+    "image": "black_shirt.jpeg",
+    "source_prompt": "A person with hands down.",
+    "target_prompt": "A person giving a thumbs up.",
+    "object_prompt": "A person",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 32,
+    "image": "bear3.jpeg",
+    "source_prompt": "A photo of a bear walking in the grass",
+    "target_prompt": "A black bear is walking in the grass next to red flowers.",
+    "object_prompt": "the grass next to red flowers",
+    "object": "background",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 33,
+    "image": "milk_cookie.jpeg",
+    "source_prompt": "A cookie next to a glass of milk",
+    "target_prompt": "A cookie next to a glass of juice.",
+    "object_prompt": "a glass of juice",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": "milk_cookie_juice"
+  },
+  {
+    "idx": 34,
+    "image": "chibi.jpeg",
+    "source_prompt": "Image of a cat sitting",
+    "target_prompt": "Image of a cat wearing a floral shirt.",
+    "object_prompt": "a floral shirt",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 35,
+    "image": "giraffe.jpeg",
+    "source_prompt": "A giraffe",
+    "target_prompt": "A giraffe with a short neck.",
+    "object_prompt": "A giraffe",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 36,
+    "image": "giraffe.jpeg",
+    "source_prompt": "A giraffe.",
+    "target_prompt": "A photo of a giraffe eating the grass below.",
+    "object_prompt": "a giraffe",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 37,
+    "image": "giraffe.jpeg",
+    "source_prompt": "A giraffe.",
+    "target_prompt": "A photo of a sitting giraffe.",
+    "object_prompt": "a sitting giraffe",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 38,
+    "image": "apples.jpeg",
+    "source_prompt": "A basket of apples.",
+    "target_prompt": "A basket of oranges.",
+    "object_prompt": "oranges",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 39,
+    "image": "apples.jpeg",
+    "source_prompt": "A basket of apples.",
+    "target_prompt": "A bowl of apples.",
+    "object_prompt": "A bowl",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": "bowl"
+  },
+  {
+    "idx": 40,
+    "image": "new_cat_3.jpeg",
+    "source_prompt": "A photo of a sitting cat.",
+    "target_prompt": "A photo of a sleeping cat.",
+    "object_prompt": "a sleeping cat",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 41,
+    "image": "new_cat_3.jpeg",
+    "source_prompt": "A photo of a sitting cat.",
+    "target_prompt": "A photo of a standing cat.",
+    "object_prompt": "a standing cat",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 42,
+    "image": "new_cat_3.jpeg",
+    "source_prompt": "A photo of a sitting cat.",
+    "target_prompt": "A photo of a jumping cat.",
+    "object_prompt": "a jumping cat",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 43,
+    "image": "new_cat_3.jpeg",
+    "source_prompt": "A photo of a sitting cat.",
+    "target_prompt": "A photo of a cat facing the camera.",
+    "object_prompt": "a cat facing the camera",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 44,
+    "image": "new_cat_3.jpeg",
+    "source_prompt": "A photo of a sitting cat.",
+    "target_prompt": "A photo of a cat from behind.",
+    "object_prompt": "a cat from behind",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 45,
+    "image": "chair_1.jpeg",
+    "source_prompt": "A chair.",
+    "target_prompt": "A knocked down chair.",
+    "object_prompt": "A knocked down chair",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 46,
+    "image": "chair_1.jpeg",
+    "source_prompt": "A chair.",
+    "target_prompt": "A photo of a chair sawed in half.",
+    "object_prompt": "a chair sawed in half",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 47,
+    "image": "flamingo.jpeg",
+    "source_prompt": "A flamingo.",
+    "target_prompt": "A sitting flamingo.",
+    "object_prompt": "A sitting flamingo",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 48,
+    "image": "banana_1.jpeg",
+    "source_prompt": "A photo of a banana.",
+    "target_prompt": "A photo of a sliced banana.",
+    "object_prompt": "a sliced banana",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 49,
+    "image": "banana_1.jpeg",
+    "source_prompt": "A photo of a banana.",
+    "target_prompt": "A photo of a rotten banana.",
+    "object_prompt": "a rotten banana",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 50,
+    "image": "banana_1.jpeg",
+    "source_prompt": "A photo of a banana.",
+    "target_prompt": "A photo of a peeled banana.",
+    "object_prompt": "a peeled banana",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 51,
+    "image": "cake_1.jpeg",
+    "source_prompt": "A photo of a chocolate cake.",
+    "target_prompt": "A photo of a birthday cake.",
+    "object_prompt": "a birthday cake",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 52,
+    "image": "tree_1.jpeg",
+    "source_prompt": "A photo of a green tree.",
+    "target_prompt": "A photo of a dead tree.",
+    "object_prompt": "a dead tree",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 53,
+    "image": "tree_1.jpeg",
+    "source_prompt": "A photo of a green tree.",
+    "target_prompt": "A photo of a fruitful tree.",
+    "object_prompt": "a fruitful tree",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 54,
+    "image": "tree_1.jpeg",
+    "source_prompt": "A photo of a green tree.",
+    "target_prompt": "A photo of a tree. Taken in autumn.",
+    "object_prompt": "tree",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 55,
+    "image": "tree_1.jpeg",
+    "source_prompt": "A photo of a green tree.",
+    "target_prompt": "A photo of a willow tree.",
+    "object_prompt": "a willow tree",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 56,
+    "image": "teddy_1.jpeg",
+    "source_prompt": "A photo of a teddy bear.",
+    "target_prompt": "A photo of a teddy bear doing pushups.",
+    "object_prompt": "a teddy bear",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 57,
+    "image": "teddy_1.jpeg",
+    "source_prompt": "A photo of a teddy bear.",
+    "target_prompt": "A photo of a standing teddy bear.",
+    "object_prompt": "a standing teddy bear",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 58,
+    "image": "teddy_1.jpeg",
+    "source_prompt": "A photo of a teddy bear.",
+    "target_prompt": "A photo of a dancing teddy bear.",
+    "object_prompt": "a dancing teddy bear",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 59,
+    "image": "teddy_1.jpeg",
+    "source_prompt": "A teddy bear.",
+    "target_prompt": "A torn up teddy bear.",
+    "object_prompt": "teddy bear",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 60,
+    "image": "white_horse1.png",
+    "source_prompt": "A white horse running in the snow.",
+    "target_prompt": "A white horse in a grass field.",
+    "object_prompt": "a grass field",
+    "object": "background",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 61,
+    "image": "white_horse2.png",
+    "source_prompt": "A running horse.",
+    "target_prompt": "A jumping horse.",
+    "object_prompt": "A jumping horse",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 62,
+    "image": "prague.png",
+    "source_prompt": "A photo of a street.",
+    "target_prompt": "A cyclist riding in a street.",
+    "object_prompt": "A cyclist riding",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 63,
+    "image": "prague.png",
+    "source_prompt": "A photo of a street.",
+    "target_prompt": "A photo of a coffee house in a street.",
+    "object_prompt": "a coffee house in a street",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 64,
+    "image": "bird.jpeg",
+    "source_prompt": "A bird",
+    "target_prompt": "A bird eating a fish.",
+    "object_prompt": "a fish",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 65,
+    "image": "door.jpeg",
+    "source_prompt": "A door",
+    "target_prompt": "A door with a pet enterance.",
+    "object_prompt": "a pet enterance",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": "door_pet"
+  },
+  {
+    "idx": 66,
+    "image": "elephant.jpeg",
+    "source_prompt": "An elephant",
+    "target_prompt": "A person riding on an elephant.",
+    "object_prompt": "A person",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 67,
+    "image": "prague.png",
+    "source_prompt": "A photo of a street.",
+    "target_prompt": "A parade on a street.",
+    "object_prompt": "A parade",
+    "object": "background",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 68,
+    "image": "road1.png",
+    "source_prompt": "A photo of an empty road.",
+    "target_prompt": "An image of a post apocalyptic road.",
+    "object_prompt": "a post apocalyptic road",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 69,
+    "image": "red_car.jpeg",
+    "source_prompt": "A photo of a red car",
+    "target_prompt": "A race car.",
+    "object_prompt": "A race car",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 70,
+    "image": "white_horse1.png",
+    "source_prompt": "A photo of a horse",
+    "target_prompt": "A snow princess next to a unicorn.",
+    "object_prompt": "A snow princess",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": "white_horse1_princess"
+  },
+  {
+    "idx": 71,
+    "image": "white_horse2.png",
+    "source_prompt": "A photo of a walking horse.",
+    "target_prompt": "A circus horse.",
+    "object_prompt": "A circus horse",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 72,
+    "image": "white_horse2.png",
+    "source_prompt": "A photo of a walking horse.",
+    "target_prompt": "A horse in a show jumping attire.",
+    "object_prompt": "a show jumping attire",
+    "object": "object",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 73,
+    "image": "egg_tree.jpeg",
+    "source_prompt": "An egg.",
+    "target_prompt": "A cracked egg.",
+    "object_prompt": "A cracked egg",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 74,
+    "image": "two_dogs_with_checkered_shirts1.jpg",
+    "source_prompt": "Two dogs sitting next to each other.",
+    "target_prompt": "Two dogs growling at each other.",
+    "object_prompt": "Two dogs",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 75,
+    "image": "pizza1.png",
+    "source_prompt": "A pizza.",
+    "target_prompt": "Pizza with pepperoni.",
+    "object_prompt": "Pizza with pepperoni",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 76,
+    "image": "pizza1.png",
+    "source_prompt": "A pizza.",
+    "target_prompt": "Pizza with pineapple.",
+    "object_prompt": "Pizza with pineapple",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 77,
+    "image": "pizza1.png",
+    "source_prompt": "A pizza.",
+    "target_prompt": "A half eaten pizza.",
+    "object_prompt": "A half eaten pizza",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 78,
+    "image": "black_shirt.jpeg",
+    "source_prompt": "A person with hands down.",
+    "target_prompt": "A person in a greetting pose to Namaste hands.",
+    "object_prompt": "A person",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 79,
+    "image": "goat_and_cat.jpg",
+    "source_prompt": "A goat to the left of a cat.\n",
+    "target_prompt": "A goat to the right of a cat.",
+    "object_prompt": "A goat to the right of a cat",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 80,
+    "image": "goat_and_cat.jpg",
+    "source_prompt": "A goat to the left of a cat.\n",
+    "target_prompt": "A goat jumping over a cat.",
+    "object_prompt": "A goat jumping over a cat",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 81,
+    "image": "goat_and_cat.jpg",
+    "source_prompt": "A goat to the left of a cat.\n",
+    "target_prompt": "A goat hits a cat.",
+    "object_prompt": "A goat hits a cat",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 82,
+    "image": "goat_and_cat.jpg",
+    "source_prompt": "A goat to the left of a cat.\n",
+    "target_prompt": "A goat and a cat hugging.",
+    "object_prompt": "A goat and a cat",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 83,
+    "image": "banana_1.jpeg",
+    "source_prompt": "A photo of a banana.",
+    "target_prompt": "Two bananas.",
+    "object_prompt": "Two bananas",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 84,
+    "image": "bear3.jpeg",
+    "source_prompt": "A walking bear.",
+    "target_prompt": "A standing bear.",
+    "object_prompt": "A standing bear",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 85,
+    "image": "bear3.jpeg",
+    "source_prompt": "A walking bear.",
+    "target_prompt": "A bear eating a fish.",
+    "object_prompt": "a fish",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 86,
+    "image": "elephant.jpeg",
+    "source_prompt": "A photo of an elephant standing.",
+    "target_prompt": "An elephant in a circus.",
+    "object_prompt": "a circus",
+    "object": "background",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 87,
+    "image": "elephant.jpeg",
+    "source_prompt": "A photo of an elephant.",
+    "target_prompt": "A standing elephant.",
+    "object_prompt": "A standing elephant",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 88,
+    "image": "road1.png",
+    "source_prompt": "A photo of an empty road.",
+    "target_prompt": "A photo of a traffic jam.",
+    "object_prompt": "a traffic jam",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 89,
+    "image": "red_car.jpeg",
+    "source_prompt": "A photo of a red car",
+    "target_prompt": "A convertable car.",
+    "object_prompt": "A convertable car",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 90,
+    "image": "red_car.jpeg",
+    "source_prompt": "A photo of a red car",
+    "target_prompt": "A car in the year 1940.",
+    "object_prompt": "A car",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 91,
+    "image": "teddy_1.jpeg",
+    "source_prompt": "A teddy bear.",
+    "target_prompt": "A teddy bear holding a cup.",
+    "object_prompt": "A teddy bear",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 92,
+    "image": "tree_1.jpeg",
+    "source_prompt": "A green tree",
+    "target_prompt": "An apple tree.",
+    "object_prompt": "An apple tree",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 93,
+    "image": "drinking_horse.png",
+    "source_prompt": "A horse.",
+    "target_prompt": "A horse raising its head.",
+    "object_prompt": "A horse",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 94,
+    "image": "white_horse2.png",
+    "source_prompt": "A walking horse.",
+    "target_prompt": "A standing horse.",
+    "object_prompt": "A standing horse",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 95,
+    "image": "white_horse2.png",
+    "source_prompt": "A photo of a walking horse.",
+    "target_prompt": "A girl riding a horse.",
+    "object_prompt": "A girl",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": "white_horse2_girl_riding"
+  },
+  {
+    "idx": 96,
+    "image": "white_horse2.png",
+    "source_prompt": "A photo of a horse.",
+    "target_prompt": "A photo of a zebra.",
+    "object_prompt": "a zebra",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 97,
+    "image": "vase_01.jpeg",
+    "source_prompt": "A photo of a vase of colorful flowers.",
+    "target_prompt": "A vase of flowers filled with green water.",
+    "object_prompt": "green water",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 98,
+    "image": "vase_01.jpeg",
+    "source_prompt": "A photo of a vase of colorful flowers.",
+    "target_prompt": "A pot of flowers.",
+    "object_prompt": "A pot",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": null
+  },
+  {
+    "idx": 99,
+    "image": "two_birds.jpg",
+    "source_prompt": "Two parrots.",
+    "target_prompt": "Two kissing parrots.",
+    "object_prompt": "Two kissing parrots.",
+    "object": "foreground",
+    "retain_object": true,
+    "alter_mask": null
+  },
+  {
+    "idx": 100,
+    "image": "messi_ball.png",
+    "source_prompt": "messi and a soccer ball\n",
+    "target_prompt": "messi and a rugby",
+    "object_prompt": "a rugby",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": "ball"
+  },
+  {
+    "idx": 101,
+    "image": "messi_ball.png",
+    "source_prompt": "messi and a soccer ball\n",
+    "target_prompt": "messi and tennis ball",
+    "object_prompt": "tennis ball",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": "ball"
+  },
+  {
+    "idx": 102,
+    "image": "milk_cookie.jpeg",
+    "source_prompt": "A cookie next to a glass of milk.\n",
+    "target_prompt": "A tomato next to a glass of milk.",
+    "object_prompt": "a tomato",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": "milk_cookie_tomato"
+  },
+  {
+    "idx": 103,
+    "image": "milk_cookie.jpeg",
+    "source_prompt": "A cookie next to a glass of milk.\n",
+    "target_prompt": "A cookie next to the lamp.",
+    "object_prompt": "the lamp",
+    "object": "foreground",
+    "retain_object": false,
+    "alter_mask": "milk_cookie_juice"
+  }
+]
