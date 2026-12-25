@@ -261,8 +261,13 @@ def main():
             overlay = overlay_mask_on_source(src_rgb, mask_np)
             compare = np.concatenate([src_rgb, overlay, edited], axis=1)
             os.makedirs(rec_dir, exist_ok=True)
+            Image.fromarray(src_rgb).save(osp.join(rec_dir, 'source.png'))
             Image.fromarray(edited).save(edit_path)
             Image.fromarray(compare).save(cmp_path)
+            if 'recon' in out and out['recon'] is not None:
+                Image.fromarray(out['recon']).save(osp.join(rec_dir, 'recon.png'))
+            Image.fromarray((mask_np.astype(np.uint8) * 255)).save(
+                osp.join(rec_dir, 'mask.png'))
             retain = bool(row.get('retain_object', False))
             meta = dict(case_id=case_id, imba_index=int(idx),
                         img_name=row['img_name'], object=row.get('object'),

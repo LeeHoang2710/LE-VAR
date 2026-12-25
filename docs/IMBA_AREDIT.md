@@ -61,15 +61,49 @@ Per-case output:
 
 ```text
 outputs/imba_aredit/<idx>_<image>/edited.png
+outputs/imba_aredit/<idx>_<image>/source.png
+outputs/imba_aredit/<idx>_<image>/recon.png
+outputs/imba_aredit/<idx>_<image>/mask.png
 outputs/imba_aredit/<idx>_<image>/compare.png  # source | source+mask | edited
 outputs/imba_aredit/<idx>_<image>/meta.json
 outputs/imba_aredit/compare_sheet*.png
 ```
+
+## CPAM Table-II metrics
+
+Evaluate an AREdit output directory with CPAM-paper metrics:
+
+- **CLIP ↑**: CLIPScore(edited image, target prompt), `openai/clip-vit-large-patch14`
+- **LPIPS ↓**: LPIPS AlexNet on preserved background (edit region zeroed)
+- **DS ↓**: DreamSim on preserved background
+- **RMSE ↓**: RMSE (0-255) on preserved background pixels
+
+```bash
+# install metric packages on the server if not already present
+pip install lpips dreamsim
+
+OUT_DIR=outputs/imba_aredit_all bash scripts/eval_imba_aredit.sh
+# writes: outputs/imba_aredit_all/cpam_metrics.csv
+```
+
+or directly:
+
+```bash
+python3 tools/eval_imba_cpam.py outputs/imba_aredit_all \
+  --data data/IMBA/final_dataset_IMBA/data.json \
+  --out outputs/imba_aredit_all/cpam_metrics.csv
+```
+
+The script prints overall and per-group (`retain`, `replace`, `background`) means.
+If LPIPS/DreamSim are not installed, pass `SKIP_LPIPS=1 SKIP_DREAMSIM=1` to
+compute CLIP/RMSE only.
 
 ## Files
 
 - `infinity/models/aredit_editor.py` — standalone AREdit core
 - `tools/run_imba_aredit.py` — IMBA runner
 - `tools/test_imba_aredit.py` — CPU mock test
+- `tools/eval_imba_cpam.py` — CPAM Table-II metrics evaluator
 - `scripts/imba_aredit.sh` — shell wrapper
+- `scripts/eval_imba_aredit.sh` — evaluation wrapper
 - `data/IMBA/source_prompts.json` — new manually labeled source prompts
