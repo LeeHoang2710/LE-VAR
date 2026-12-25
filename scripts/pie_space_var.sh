@@ -2,12 +2,17 @@
 # SPACE-VAR editing on PIE-Bench with Infinity-2B/8B.
 #
 # Simple unified SPACE-VAR schedule (same for retain_object true and false):
-#   scales 1-7: edit  Q_edit = A + M*0.5*gate*(Q_target_cfg - A),
-#               A = 0.8/0.2 source anchor; gate = min(1, |Q_t-Q_s|/0.05)
+#   gate_mode=shift (new default):
+#     scales 1-7: Q_edit = A + M*s*(Q_target_cfg - A), s = |Q_target_cfg - r_src|
+#                 (no contrast e=|Q_t-Q_s|, no row C)
+#   gate_mode=contrast (previous best-result version):
+#     scales 1-7: Q_edit = A + M*0.5*gate*(Q_target_cfg - A),
+#                 gate = min(1, |Q_t-Q_s|/0.05)
 #   scales 8-13: target-prompt CFG refinement
 #   all scales: mask-gated residual writing (source outside edit mask)
 #   CGMA: CPAM/MasaCtrl source-attention mixing: Gamma = lambda*(1-M_eff)
 #         (source attention outside mask, target attention inside; all cases)
+#         unchanged simple version; demand-gated CGMA and mask halo not enabled.
 # After each run a compare_sheet.png contact sheet of the selected cases is written.
 #
 # Examples:
@@ -114,6 +119,7 @@ esac
   --overwrite "${OVERWRITE:-0}" \
   --retain_filter "${RET_VAL}" \
   --source_rho "${SOURCE_RHO:-0.80}" \
+  --gate_mode "${GATE_MODE:-shift}" \
   --edit_strength "${EDIT_STRENGTH:-0.5}" \
   --contrast_gate "${CONTRAST_GATE:-0.05}" \
   --use_soft_edit "${USE_SOFT_EDIT:-1}" \

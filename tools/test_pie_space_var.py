@@ -134,6 +134,7 @@ def test_space_var_mock():
     assert out['recon'].shape == (16, 16, 3)
     assert [s['phase'] for s in out['scales']] == ['edit'] * 4
     assert np.isfinite(out['edited']).all()
+    assert 'shift_mean' in out['scales'][0] and 'contrast_mean' not in out['scales'][0]
 
     # mixed edit + multiple refine scales (row shrink regression)
     cfg2 = SpaceVarConfig(edit_end=2, use_soft_edit=True, use_residual_gate=True,
@@ -149,6 +150,17 @@ def test_space_var_mock():
     out3 = space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                           src_cond, tgt_cond, mask, cfg3)
     assert out3['edited'].shape == (16, 16, 3)
+
+    # previous best-result contrast gate still available and row-shrink works (4 rows)
+    cfg4 = SpaceVarConfig(edit_end=2, gate_mode='contrast', use_soft_edit=True,
+                          use_residual_gate=True, use_cgma=True, cgma_lambda=0.25,
+                          source_rho=0.8, edit_strength=0.5, contrast_gate=0.05,
+                          cfg=4.0, tau=0.5, top_k=0, top_p=0.97, seed=0)
+    out4 = space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
+                          src_cond, tgt_cond, mask, cfg4)
+    assert out4['edited'].shape == (16, 16, 3)
+    assert [s['phase'] for s in out4['scales']] == ['edit', 'edit', 'refine', 'refine']
+    assert 'contrast_mean' in out4['scales'][0] and 'shift_mean' not in out4['scales'][0]
 
 
 if __name__ == '__main__':

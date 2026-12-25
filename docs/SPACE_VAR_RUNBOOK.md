@@ -5,6 +5,11 @@ Dataset: original PIE-Bench, 700 cases in `data/PIE_Bench/`
 Backbone: Infinity-2B (default) or Infinity-8B  
 Method: **SPACE-VAR with unified CPAM/MasaCtrl source attention (CGMA)** — scales 1–7 edit, scales 8–13 refine, same rule for all cases.
 
+Gate modes (`GATE_MODE`):
+- `shift` (new default): `s = |Q_target_cfg - r_src|`, `w = M_eff * s`, `Q_edit = A + w*(Q_target_cfg - A)`. No contrast `e`, no source row C.
+- `contrast`: previous best-result version, `gate = min(1, |Q_t-Q_s|/0.05)`, `w = M_eff * EDIT_STRENGTH * gate`.
+- CGMA attention and the edit mask are unchanged in both modes; demand-gated CGMA and self-expanding mask are not enabled yet.
+
 Illustrated explainer: `docs/SPACE_VAR_METHOD_EXPLAINED.pdf` (source: `docs/SPACE_VAR_METHOD_EXPLAINED.html`).
 
 ## 1. Pull code
@@ -74,8 +79,11 @@ python3 tools/test_pie_space_var.py
 ```bash
 cd /workspace/LE-VAR
 
-# 5 cases
+# 5 cases (new shift gate default)
 CASES=5 OUT_DIR=outputs/space_var_5 bash scripts/pie_space_var.sh
+
+# previous best-result contrast gate
+CASES=5 GATE_MODE=contrast EDIT_STRENGTH=1.0 CONTRAST_GATE=0   OUT_DIR=outputs/space_var_contrast bash scripts/pie_space_var.sh
 
 # 20 cases with retain_object=true (filter only; method is identical for true/false)
 CASES=20 RET=true OUT_DIR=outputs/space_var_ret20 bash scripts/pie_space_var.sh

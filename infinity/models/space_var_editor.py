@@ -2,23 +2,32 @@
 
 One pipeline for all 700 cases; no retain_object branch.
 
-  Scales 1-7  (edit):   Q_edit = A + M * 0.5 * gate * (Q_target_cfg - A)
-                         A = 0.8/0.2 source anchor; gate = min(1, |Q_t-Q_s|/0.05).
+  Scales 1-7 (edit), gate_mode='shift' (new default):
+      s_k(i,b) = |Q_target_cfg(i,b) - r_src(i,b)|   # target-CFG flip demand
+      w_k(i,b) = clip(M_eff(i) * s_k(i,b), 0, 1)
+      Q_edit   = A + w_k * (Q_target_cfg - A)
+      A = 0.8/0.2 source anchor. No contrast e=|Q_t-Q_s| and no source-on-edit
+      row C are needed; edit rows are E(target), U(null), S(source prefix).
+  Scales 1-7 (edit), gate_mode='contrast' (previous best-result version):
+      e = |Q_t-Q_s|; gate = min(1, e/contrast_gate);
+      w = clip(M_eff * edit_strength * gate, 0, 1); edit rows E,U,C,S.
   Scales 8-13 (refine): target-prompt CFG sampling.
   All scales:           residual gate writes source residual outside the edit mask.
 
-CPAM/MasaCtrl attention (CGMA):
+CPAM/MasaCtrl attention (CGMA, unchanged simple version):
   A teacher-forced source row S supplies source K/V. On edit scales, target-row E
   self-attention is mixed with source attention using one mask-only gate:
       out_E = (1-Gamma)*Attn(q_E; K_E, V_E) + Gamma*Attn(q_E; K_S, V_S)
       Gamma  = lambda * (1 - M_eff)          # outside mask = lambda, inside = 0
   Scales 1-2 have M_eff=1, so Gamma=0 there. Same rule for all cases
   (no retain_object branch), no probe, no demand map, no layer schedule.
+  The demand-gated CGMA and self-expanding mask are intentionally NOT enabled.
 
 Definitions:
   * Q_target_cfg: target-prompt CFG bit probability (class 1), given the current prefix.
   * Q_target_raw / Q_source_raw: raw target/source prompt bit probabilities on the
-    same edited prefix. Their absolute difference e is the per-bit prompt contrast.
+    same edited prefix (used only by gate_mode='contrast').
+  * s = |Q_target_cfg - r_src|: per-bit target-CFG flip demand (gate_mode='shift').
   * A: source-bit anchor probability (0.8 if source bit 1, 0.2 if 0).
   * M: mask gate. Scales 1-2 (1x1, 2x2) use M=1 because a coarse token cannot
     spatially separate object/background; scales 3-7 use the area-pooled mask.
@@ -44,8 +53,9 @@ from infinity.models.mln_mask import (
 class SpaceVarConfig:
     edit_end: int = 7                   # 1-based last edit scale; scales edit_end+1..K refine
     source_rho: float = 0.80            # source-bit anchor probability
-    edit_strength: float = 0.5          # blend strength toward target CFG inside mask
-    contrast_gate: float = 0.05         # per-bit prompt-contrast gate scale (0 disables)
+    gate_mode: str = 'shift'            # 'shift' (new) or 'contrast' (previous best)
+    edit_strength: float = 0.5          # contrast mode only: blend strength
+    contrast_gate: float = 0.05         # contrast mode only: prompt-contrast gate scale
     use_soft_edit: bool = True          # continuous expected-bit edit state
     use_residual_gate: bool = True
     gate_dilate: int = 0                # pixels at mask resolution (0 = off)
@@ -206,7 +216,8 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
     rope_grid = model.rope2d_freqs_grid
     total_blocks = len([b for ch in _chunks(model) for b in ch])
 
-    # Four rows during edit: E target, U null, C source-on-edit-prefix, S source-on-source-prefix.
+    # Edit rows: contrast mode E(target), U(null), C(source-on-edit-prefix), S(source prefix);
+    # shift mode E(target), U(null), S(source prefix).
     lt = int(tgt_text_cond[1][0])
     kv_tgt_raw = tgt_text_cond[0]
     kv_null_raw = model.cfg_uncond[:lt].to(device=device, dtype=kv_tgt_raw.dtype)
@@ -219,13 +230,26 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
     cond_src, kvp_src = encode_text(model, kv_src_raw)
     cond_tgt, cond_null, cond_src = cond_tgt.float(), cond_null.float(), cond_src.float()
     kvp_tgt, kvp_null, kvp_src = kvp_tgt.float(), kvp_null.float(), kvp_src.float()
-    cond_rows = torch.cat([cond_tgt, cond_null, cond_src, cond_src], dim=0)
+    gate_mode = str(cfg.gate_mode).lower()
+    if gate_mode not in ('shift', 'contrast'):
+        raise ValueError(f'unknown gate_mode: {cfg.gate_mode}')
+    use_contrast = gate_mode == 'contrast'
+    # shift mode does not need row C (source prompt on edited prefix):
+    # rows are E(target, 0), U(null, 1), S(source prefix, last).
+    if use_contrast:
+        cond_rows = torch.cat([cond_tgt, cond_null, cond_src, cond_src], dim=0)
+    else:
+        cond_rows = torch.cat([cond_tgt, cond_null, cond_src], dim=0)
     with torch.autocast('cuda', enabled=False):
         gss = model.shared_ada_lin(cond_rows.float()).float().contiguous()
-    packed_rows = pack_kv([kvp_tgt, kvp_null, kvp_src, kvp_src])
+    if use_contrast:
+        packed_rows = pack_kv([kvp_tgt, kvp_null, kvp_src, kvp_src])
+    else:
+        packed_rows = pack_kv([kvp_tgt, kvp_null, kvp_src])
+    src_row = 3 if use_contrast else 2
 
     _reset_kv_cache(model, True)
-    stage = cond_rows.unsqueeze(1) + model.pos_start.expand(4, 1, -1)
+    stage = cond_rows.unsqueeze(1) + model.pos_start.expand(cond_rows.shape[0], 1, -1)
     summed_edit = None
     summed_src = None
     scales_info: List[dict] = []
@@ -250,12 +274,12 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                          (1.0 - m_eff.to(device=device, dtype=torch.float32))).clamp(0.0, 1.0)
                 if float(gamma.max().item()) > 0:
                     gamma = gamma.reshape(-1).to(device)
-                    cgma_block = {li: dict(gamma=gamma, rows=[0], src_row=3)
+                    cgma_block = {li: dict(gamma=gamma, rows=[0], src_row=src_row)
                                   for li in range(total_blocks)}
 
             stage = _forward_scale_edit(
                 model, stage, gss, scale_schedule, rope_grid, si, packed_rows,
-                cgma_block if stage.shape[0] >= 4 else None)
+                cgma_block if stage.shape[0] > 2 else None)
 
             bits_src_vae = src_bits[si].to(device).reshape(1, 1, vh, vw, -1)
             codes_src = _codes_from_bits(vae, bits_src_vae)
@@ -265,37 +289,48 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
             info = dict(si=si, scale=si + 1, grid=[pn_h, pn_w],
                         phase='edit' if in_edit else 'refine')
             if in_edit:
-                logits_rows = model.get_logits(stage, cond_rows).float()     # 3 rows
+                # shift mode only needs E/U logits (Q_cfg); contrast also needs C (Q_s).
+                if use_contrast:
+                    logits_rows = model.get_logits(stage[:3], cond_rows[:3]).float()
+                else:
+                    logits_rows = model.get_logits(stage[:2], cond_rows[:2]).float()
                 L = int(logits_rows.shape[1])
                 n_bits = int(logits_rows.shape[-1] // 2)
                 tau = max(float(cfg.tau), 1e-8)
                 w_cfg = float(cfg.cfg)
                 logits_cfg = w_cfg * (logits_rows[0:1] / tau) + (1.0 - w_cfg) * (logits_rows[1:2] / tau)
-                q_t = logits_rows[0].reshape(L, n_bits, 2).softmax(-1)[..., 1]
-                q_s = logits_rows[2].reshape(L, n_bits, 2).softmax(-1)[..., 1]
                 q_cfg = logits_cfg.reshape(L, n_bits, 2).softmax(-1)[..., 1]
                 src_tok = _vae_bits_to_token_bits(bits_src_vae, model).to(device).float()
-                if src_tok.numel() != q_t.numel():
+                if src_tok.numel() != q_cfg.numel():
                     raise RuntimeError('source/token bit layout mismatch')
-                src_tok = src_tok.reshape(q_t.shape)
+                src_tok = src_tok.reshape(q_cfg.shape)
 
                 # Source anchor A: fixed prior at the exact source bit.
                 rho = float(cfg.source_rho)
                 A = torch.where(src_tok > 0.5,
-                                torch.full_like(q_t, rho),
-                                torch.full_like(q_t, 1.0 - rho))
-                # Prompt contrast gate: shared bits stay source; changed bits edit.
-                e = (q_t - q_s).abs()
-                gate = (e / float(cfg.contrast_gate)).clamp(0.0, 1.0) if float(cfg.contrast_gate) > 0 else 1.0
-                m_flat = m_eff.to(e.device, e.dtype).reshape(-1, 1)
-                w = (m_flat * float(cfg.edit_strength) * gate).clamp(0.0, 1.0)
+                                torch.full_like(q_cfg, rho),
+                                torch.full_like(q_cfg, 1.0 - rho))
+                m_flat = m_eff.to(device=device, dtype=q_cfg.dtype).reshape(-1, 1)
+                if use_contrast:
+                    q_t = logits_rows[0].reshape(L, n_bits, 2).softmax(-1)[..., 1]
+                    q_s = logits_rows[2].reshape(L, n_bits, 2).softmax(-1)[..., 1]
+                    # Previous best-result gate: prompt contrast e = |Q_t - Q_s|.
+                    e = (q_t - q_s).abs()
+                    gate = ((e / float(cfg.contrast_gate)).clamp(0.0, 1.0)
+                            if float(cfg.contrast_gate) > 0 else 1.0)
+                    w = (m_flat * float(cfg.edit_strength) * gate).clamp(0.0, 1.0)
+                    info['contrast_mean'] = float(e.mean().item())
+                else:
+                    # New self-gated bit update: target-CFG flip demand s = |Q_cfg - r_src|.
+                    s = (q_cfg - src_tok).abs()
+                    w = (m_flat * s).clamp(0.0, 1.0)
+                    info['shift_mean'] = float(s.mean().item())
                 Q_edit = A + w * (q_cfg - A)
                 if not cfg.use_soft_edit:
                     Q_edit = (Q_edit > 0.5).float()
                 q_vae_bits = _token_probs_to_vae_bits(Q_edit, model, pn_h, pn_w)
                 codes_edit = _codes_from_bits(vae, q_vae_bits)
                 info['edit_frac'] = float(((Q_edit > 0.5).float() != src_tok).float().mean().item())
-                info['contrast_mean'] = float(e.mean().item())
             else:
                 logits_rows = model.get_logits(stage[:2], cond_rows[:2]).float()
                 L = int(logits_rows.shape[1])
@@ -324,7 +359,7 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
 
             if si != n - 1:
                 tok_edit = bits_to_tokens(model, summed_edit, vae_scale_schedule[si + 1], up_mode)
-                if (si == edit_si_end - 1) and (edit_si_end < n) and stage.shape[0] == 4:
+                if (si == edit_si_end - 1) and (edit_si_end < n) and stage.shape[0] > 2:
                     # edit phase finished: keep only target E and null U rows
                     for ch in _chunks(model):
                         for blk in ch:
@@ -340,7 +375,10 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                     stage = torch.cat([tok_edit, tok_edit], dim=0)
                 else:
                     tok_src = bits_to_tokens(model, summed_src, vae_scale_schedule[si + 1], up_mode)
-                    stage = torch.cat([tok_edit, tok_edit, tok_edit, tok_src], dim=0)
+                    if use_contrast:
+                        stage = torch.cat([tok_edit, tok_edit, tok_edit, tok_src], dim=0)
+                    else:
+                        stage = torch.cat([tok_edit, tok_edit, tok_src], dim=0)
     finally:
         _reset_kv_cache(model, False)
 

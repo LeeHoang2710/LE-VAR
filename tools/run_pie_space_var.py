@@ -44,8 +44,13 @@ def build_parser():
     p.add_argument('--retain_filter', type=str, default='all',
                    choices=['all', 'true', 'false'])
     p.add_argument('--source_rho', type=float, default=0.80)
-    p.add_argument('--edit_strength', type=float, default=0.5)
-    p.add_argument('--contrast_gate', type=float, default=0.05)
+    p.add_argument('--gate_mode', type=str, default='shift',
+                   choices=['shift', 'contrast'],
+                   help='shift = self-gated s=|Q_cfg-r_src|; contrast = previous best version')
+    p.add_argument('--edit_strength', type=float, default=0.5,
+                   help='contrast mode only')
+    p.add_argument('--contrast_gate', type=float, default=0.05,
+                   help='contrast mode only')
     p.add_argument('--use_soft_edit', type=int, default=1)
     p.add_argument('--use_residual_gate', type=int, default=1)
     p.add_argument('--gate_dilate', type=int, default=0)
@@ -227,6 +232,7 @@ def main():
     cfg = SpaceVarConfig(
         edit_end=7,
         source_rho=float(args.source_rho),
+        gate_mode=str(args.gate_mode),
         edit_strength=float(args.edit_strength),
         contrast_gate=float(args.contrast_gate),
         use_soft_edit=bool(args.use_soft_edit),
@@ -237,7 +243,8 @@ def main():
         top_p=float(args.top_p), seed=int(args.seed),
     )
     print(f'[space_var] cases={len(items)} schedule=scales 1-7 edit, 8-13 refine '
-          f'soft={cfg.use_soft_edit} residual_gate={cfg.use_residual_gate} '
+          f'gate_mode={cfg.gate_mode} soft={cfg.use_soft_edit} '
+          f'residual_gate={cfg.use_residual_gate} '
           f'cgma={cfg.use_cgma}(lam={cfg.cgma_lambda})', flush=True)
 
     text_tokenizer, text_encoder = load_tokenizer(t5_path=args.text_encoder_ckpt)
@@ -303,6 +310,7 @@ def main():
                         editing_type_id=str(row.get('editing_type_id', '')),
                         config=dict(edit_end=cfg.edit_end,
                                     source_rho=cfg.source_rho,
+                                    gate_mode=cfg.gate_mode,
                                     edit_strength=cfg.edit_strength,
                                     contrast_gate=cfg.contrast_gate,
                                     use_soft_edit=cfg.use_soft_edit,
