@@ -53,8 +53,8 @@ def build_parser():
                    help='probability-drop threshold for adaptive mask')
     p.add_argument('--retain_gamma', type=int, default=3,
                    help='source scales copied for retain_object=true (default 3: keep scales 1-3)')
-    p.add_argument('--free_gamma', type=int, default=0,
-                   help='source scales copied for retain_object=false (default 0: edit from scale 1)')
+    p.add_argument('--free_gamma', type=int, default=1,
+                   help='source scales copied for retain_object=false (default 1: copy scale 1)')
     p.add_argument('--mask_mode', type=str, default='given',
                    choices=['given', 'bound', 'none'],
                    help='given: given mask as user mask; bound: dilated given mask; none: no spatial mask')

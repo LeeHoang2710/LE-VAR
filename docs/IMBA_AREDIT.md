@@ -16,7 +16,7 @@ For every IMBA record (`source image`, `target_text`, `mask`, `retain_object`):
 2. **Per-case scale schedule**:
    - `retain_object=true`: `gamma=3` — source bits copied exactly for scales 1–3;
      edit starts at scale 4.
-   - `retain_object=false`: `gamma=0` — no source copy; edit can start from scale 1.
+   - `retain_object=false`: `gamma=1` — copy scale 1 only; edit starts at scale 2.
 3. **Editable scales** (`k > gamma`):
    - run target prompt with CFG and sample target bits `R'_k`;
    - compute AREdit adaptive fine-grained mask:
@@ -103,7 +103,7 @@ Saved per case:
 - `meta.json` per-scale scalars: `adaptive_frac`, `edit_frac`, `drop_mean`, `user_frac`, `spatial_frac`.
 
 For `retain_object=true` (gamma=3), scales 1–3 are copied from source and their adaptive mask is zero (`reused=True`).
-For `retain_object=false` (gamma=0), all scales from 1 are edited.
+For `retain_object=false` (gamma=1), scale 1 is copied from source and editing starts at scale 2.
 Set `SAVE_ADAPTIVE_MASKS=0` to disable saving these visualizations.
 
 ## CPAM Table-II metrics

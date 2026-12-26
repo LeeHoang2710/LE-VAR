@@ -347,7 +347,7 @@ Environment variables understood by `scripts/imba_aredit.sh`:
 | `OBJECT_FILTER` | `all` | `all`, `foreground`, `background`, `object` |
 | `OVERWRITE` | `0` | `1` = overwrite existing outputs |
 | `RETAIN_GAMMA` | `3` | source scales copied when `retain_object=true` (keep scales 1–3) |
-| `FREE_GAMMA` | `0` | source scales copied when `retain_object=false` (edit from scale 1) |
+| `FREE_GAMMA` | `1` | source scales copied when `retain_object=false` (copy scale 1) |
 | `TAU_DROP` | `0.2` | AREdit probability-drop threshold |
 | `MASK_MODE` | `given` | `given` raw given mask as user mask, `bound` dilated, `none` no spatial mask |
 | `MASK_BOUND` | `0.3` | dilation factor for `bound` |
@@ -367,7 +367,7 @@ Environment variables understood by `scripts/imba_aredit.sh`:
 
 ```bash
 # default: retain=true keeps scales 1-3; retain=false edits from scale 1
-RETAIN_GAMMA=3 FREE_GAMMA=0 TAU_DROP=0.2 MASK_MODE=given ATTENTION_CONTROL=0
+RETAIN_GAMMA=3 FREE_GAMMA=1 TAU_DROP=0.2 MASK_MODE=given ATTENTION_CONTROL=0
 
 # large-area edit with attention control
 TAU_DROP=0.1 ATTENTION_CONTROL=1 ATTENTION_MAX_RES=16 MASK_MODE=given
@@ -428,7 +428,7 @@ Saved per case:
 
 Per-case scale schedule:
 - `retain_object=true`: `RETAIN_GAMMA=3` — source scales 1–3 copied exactly; edit starts at scale 4.
-- `retain_object=false`: `FREE_GAMMA=0` — no source copy; edit starts at scale 1.
+- `retain_object=false`: `FREE_GAMMA=1` — copy scale 1 only; edit starts at scale 2.
 For copied scales, `reused=True` and the adaptive/final mask maps are zero.
 Set `SAVE_ADAPTIVE_MASKS=0` to disable saving these mask visualizations.
 
