@@ -13,6 +13,7 @@ import os.path as osp
 import sys
 import time
 import traceback
+from dataclasses import replace
 
 ROOT = osp.dirname(osp.dirname(osp.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -50,6 +51,10 @@ def build_parser():
     # AREdit settings
     p.add_argument('--tau_drop', type=float, default=0.2,
                    help='probability-drop threshold for adaptive mask')
+    p.add_argument('--retain_gamma', type=int, default=3,
+                   help='source scales copied for retain_object=true (default 3: keep scales 1-3)')
+    p.add_argument('--free_gamma', type=int, default=0,
+                   help='source scales copied for retain_object=false (default 0: edit from scale 1)')
     p.add_argument('--mask_mode', type=str, default='given',
                    choices=['given', 'bound', 'none'],
                    help='given: given mask as user mask; bound: dilated given mask; none: no spatial mask')
@@ -201,7 +206,8 @@ def _save_adaptive_mask_views(rec_dir, out, source_rgb):
         y = header_h + si * (tile + label_h)
         scale = int(info.get('scale', si + 1))
         grid = info.get('grid', ['?', '?'])
-        text = (f'scale {scale:02d} ({grid[0]}x{grid[1]}) '
+        reused = bool(info.get('reused', False))
+        text = (f'scale {scale:02d} ({grid[0]}x{grid[1]}) reused={reused} '
                 f'adaptive={info.get("adaptive_frac", 0):.4f} '
                 f'final={info.get("edit_frac", 0):.4f} drop={info.get("drop_mean", 0):.3f}')
         draw.text((4, y + 5), text, fill=(20, 20, 20), font=font)
@@ -262,12 +268,14 @@ def main():
         tau_drop=float(args.tau_drop),
         cfg=float(args.cfg), tau_temp=float(args.tau),
         top_k=int(args.top_k), top_p=float(args.top_p), seed=int(args.seed),
+        gamma=0,
         mask_mode=str(args.mask_mode), mask_bound=float(args.mask_bound),
         attention_control=bool(args.attention_control),
         attention_control_max_res=int(args.attention_control_max_res))
 
     print(f'[imba_aredit] data={data_root} prompts={prompt_file} cases={len(selected)} '
-          f'all_scales_editable=True tau_drop={cfg.tau_drop} mask_mode={cfg.mask_mode} '
+          f'retain_gamma={int(args.retain_gamma)} free_gamma={int(args.free_gamma)} '
+          f'tau_drop={cfg.tau_drop} mask_mode={cfg.mask_mode} '
           f'attention_control={cfg.attention_control}', flush=True)
 
     text_tokenizer, text_encoder = load_tokenizer(t5_path=args.text_encoder_ckpt)
@@ -325,6 +333,9 @@ def main():
                 print(f'[{pos}/{len(selected)}] {case_id} skip: transformed mask empty', flush=True)
                 n_skip += 1
                 continue
+            retain = bool(row.get('retain_object', False))
+            case_gamma = int(args.retain_gamma) if retain else int(args.free_gamma)
+            case_cfg = replace(cfg, gamma=case_gamma)
             with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16, cache_enabled=True):
                 inp = transform(pil_img, tgt_h, tgt_w).unsqueeze(0).to(device)
                 src_bits = vae.encode(inp, scale_schedule=vae_scale_schedule)[3]
@@ -332,7 +343,7 @@ def main():
                 tgt_cond, tgt_ids = _encode_prompt(text_tokenizer, text_encoder, target_prompt)
                 mask_t = torch.from_numpy(mask_np.astype(np.float32)).to(device)
                 out = aredit_edit(infinity, vae, scale_schedule, vae_scale_schedule,
-                                  src_bits, src_cond, tgt_cond, mask_t, cfg,
+                                  src_bits, src_cond, tgt_cond, mask_t, case_cfg,
                                   src_token_ids=src_ids, tgt_token_ids=tgt_ids)
             edited = out['edited']
             src_rgb = ((inp[0].float() + 1.0) * 0.5).permute(1, 2, 0).mul(255).clamp(0, 255).cpu().numpy().astype(np.uint8)
@@ -348,20 +359,20 @@ def main():
                 osp.join(rec_dir, 'mask.png'))
             if int(args.save_adaptive_masks):
                 _save_adaptive_mask_views(rec_dir, out, src_rgb)
-            retain = bool(row.get('retain_object', False))
             meta = dict(case_id=case_id, imba_index=int(idx),
                         img_name=row['img_name'], object=row.get('object'),
                         retain_object=retain, alter_mask=row.get('alter_mask'),
                         source_prompt=source_prompt, target_prompt=target_prompt,
-                        mask_mode=cfg.mask_mode,
-                        mask_bound=cfg.mask_bound,
+                        mask_mode=case_cfg.mask_mode,
+                        mask_bound=case_cfg.mask_bound,
+                        gamma=case_gamma,
                         mask_edit_area=float(mask_np.mean()),
-                        config=dict(tau_drop=cfg.tau_drop,
-                                    cfg=cfg.cfg, tau_temp=cfg.tau_temp,
-                                    top_k=cfg.top_k, top_p=cfg.top_p, seed=cfg.seed,
-                                    mask_mode=cfg.mask_mode, mask_bound=cfg.mask_bound,
-                                    attention_control=cfg.attention_control,
-                                    attention_control_max_res=cfg.attention_control_max_res),
+                        config=dict(gamma=case_gamma, tau_drop=case_cfg.tau_drop,
+                                    cfg=case_cfg.cfg, tau_temp=case_cfg.tau_temp,
+                                    top_k=case_cfg.top_k, top_p=case_cfg.top_p, seed=case_cfg.seed,
+                                    mask_mode=case_cfg.mask_mode, mask_bound=case_cfg.mask_bound,
+                                    attention_control=case_cfg.attention_control,
+                                    attention_control_max_res=case_cfg.attention_control_max_res),
                         scales=[{k: v for k, v in s.items() if k != 'edit_map'}
                                 for s in out.get('scales', [])])
             json.dump(meta, open(osp.join(rec_dir, 'meta.json'), 'w'), indent=2)

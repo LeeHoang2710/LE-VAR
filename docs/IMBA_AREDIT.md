@@ -13,15 +13,19 @@ For every IMBA record (`source image`, `target_text`, `mask`, `retain_object`):
    - teacher-force source bits at all scales;
    - cache per-bit probability of the source bit `P_src[R_src]`;
    - optionally cache source cross-attention maps `W_k` for attention control.
-2. **All scales 1..K are editable from scale 1** (no source scale 1-3 copy):
+2. **Per-case scale schedule**:
+   - `retain_object=true`: `gamma=3` — source bits copied exactly for scales 1–3;
+     edit starts at scale 4.
+   - `retain_object=false`: `gamma=0` — no source copy; edit can start from scale 1.
+3. **Editable scales** (`k > gamma`):
    - run target prompt with CFG and sample target bits `R'_k`;
    - compute AREdit adaptive fine-grained mask:
      `M_k = (P_src[R_src] - P_tgt[R_src]) > tau_drop`;
    - multiply by spatial user mask (the given IMBA mask by default);
    - reassemble `R_k = M_k * R'_k + (1 - M_k) * R_src`;
    - coarse-grid tokens that overlap the given mask are opened with a `> 0` coverage
-     threshold so editing can start at scale 1.
-3. Optional **attention control**: for prompt tokens shared between source and
+     threshold.
+4. Optional **attention control**: for prompt tokens shared between source and
    target prompts, reuse cached source cross-attention at early scales
    (`max(h,w) <= 16`).
 
@@ -98,7 +102,8 @@ Saved per case:
   `scale_XX_user_mask_map`, `scale_XX_final_map`, `scale_XX_drop_map`.
 - `meta.json` per-scale scalars: `adaptive_frac`, `edit_frac`, `drop_mean`, `user_frac`, `spatial_frac`.
 
-All scales from 1 are edited; there is no source copy for scales 1-3.
+For `retain_object=true` (gamma=3), scales 1–3 are copied from source and their adaptive mask is zero (`reused=True`).
+For `retain_object=false` (gamma=0), all scales from 1 are edited.
 Set `SAVE_ADAPTIVE_MASKS=0` to disable saving these visualizations.
 
 ## CPAM Table-II metrics

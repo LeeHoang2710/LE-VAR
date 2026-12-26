@@ -7,9 +7,11 @@ Model", ICCV 2025) using the newly manually labeled source prompts:
   * source cache pass: teacher-force source bits under the source prompt and
     cache per-bit source probabilities P_k[source_bit] and (optionally) source
     cross-attention maps W_k;
-  * all scales 1..K are editable from scale 1 (no source scale copy): sample
-    target bits with target prompt CFG and compute the adaptive fine-grained
-    probability-drop mask
+  * gamma scales (if gamma > 0): reuse source bits exactly. The IMBA runner sets
+    gamma=3 for retain_object=true (keep scales 1-3) and gamma=0 for
+    retain_object=false (edit from scale 1);
+  * scales >= gamma: sample target bits with target prompt CFG and compute the
+    adaptive fine-grained probability-drop mask
         M_k = (P_src[R_src] - P_tgt[R_src]) > tau_drop
     at spatial x bit-channel granularity;
   * bit re-assembly:
@@ -44,6 +46,7 @@ class AREditConfig:
     top_k: int = 900
     top_p: float = 0.97
     seed: int = 0
+    gamma: int = 0                    # number of coarse scales copied from source (0 = edit from scale 1)
     mask_mode: str = 'given'          # 'given' (raw user mask, default), 'bound' (dilated), 'none'
     mask_bound: float = 0.3           # dilation scale for mask_mode='bound'
     attention_control: bool = False
@@ -228,6 +231,7 @@ def aredit_edit(model, vae, scale_schedule, vae_scale_schedule,
     """
     device = src_bits[0].device
     n = len(scale_schedule)
+    gamma = max(0, int(cfg.gamma))
 
     # Standardize source VAE bits to [1,1,vh,vw,d].
     src_bits_vae = []
@@ -304,45 +308,56 @@ def aredit_edit(model, vae, scale_schedule, vae_scale_schedule,
             # opens the coarse token so editing can start from scale 1
             user_map = _frac_mask(mask_hw.to(device), pn_h, pn_w).float()
             spatial = _frac_mask(allowed, pn_h, pn_w).reshape(-1) > 0.0
+            reused_scale = bool(si < gamma)
             info = dict(si=si, scale=si + 1, grid=[pn_h, pn_w],
-                        reused=False, edit_frac=0.0, adaptive_frac=0.0,
+                        reused=reused_scale, edit_frac=0.0, adaptive_frac=0.0,
                         drop_mean=0.0, user_frac=float(user_map.mean().item()),
                         spatial_frac=float(spatial.float().mean().item()))
+            edit_map = np.zeros((pn_h, pn_w), dtype=np.float32)
+            adaptive_map = np.zeros((pn_h, pn_w), dtype=np.float32)
+            drop_map = np.zeros((pn_h, pn_w), dtype=np.float32)
+            adaptive_bits = np.zeros((pn_h, pn_w, n_bits), dtype=np.uint8)
+            final_bits = np.zeros((pn_h, pn_w, n_bits), dtype=np.uint8)
 
-            tau = max(float(cfg.tau_temp), 1e-8)
-            logits_e = raw_e / tau
-            logits_u = raw_u / tau
-            w_cfg = float(cfg.cfg)
-            logits_cfg = w_cfg * logits_e + (1.0 - w_cfg) * logits_u
-            bits_tok = _sample_bits(
-                logits_cfg, pn_h, pn_w, n_bits, tau=1.0,
-                top_k=int(cfg.top_k), top_p=float(cfg.top_p),
-                seed=int(cfg.seed) + si)  # [1,pn_h,pn_w,n_bits]
-            # target probability of cached source bit
-            p_tgt_all = raw_e.reshape(L, n_bits, 2).softmax(-1)
-            p_tgt = p_tgt_all.gather(-1, b_tok.unsqueeze(-1)).squeeze(-1)
-            p_src = cache['p_src'][si].to(device)
-            drop = p_src - p_tgt
-            # raw AREdit adaptive fine-grained probability-drop mask (before user mask)
-            adaptive_mask = (drop > float(cfg.tau_drop))
-            # final mask = adaptive bit mask AND user spatial mask
-            edit_mask = adaptive_mask & spatial.unsqueeze(-1)  # [L,d]
+            if reused_scale:
+                # retain_object=true: copy source bits exactly for coarse scales 1..gamma
+                bits_edit = src_bits_vae[si]
+            else:
+                tau = max(float(cfg.tau_temp), 1e-8)
+                logits_e = raw_e / tau
+                logits_u = raw_u / tau
+                w_cfg = float(cfg.cfg)
+                logits_cfg = w_cfg * logits_e + (1.0 - w_cfg) * logits_u
+                bits_tok = _sample_bits(
+                    logits_cfg, pn_h, pn_w, n_bits, tau=1.0,
+                    top_k=int(cfg.top_k), top_p=float(cfg.top_p),
+                    seed=int(cfg.seed) + si)  # [1,pn_h,pn_w,n_bits]
+                # target probability of cached source bit
+                p_tgt_all = raw_e.reshape(L, n_bits, 2).softmax(-1)
+                p_tgt = p_tgt_all.gather(-1, b_tok.unsqueeze(-1)).squeeze(-1)
+                p_src = cache['p_src'][si].to(device)
+                drop = p_src - p_tgt
+                # raw AREdit adaptive fine-grained probability-drop mask (before user mask)
+                adaptive_mask = (drop > float(cfg.tau_drop))
+                # final mask = adaptive bit mask AND user spatial mask
+                edit_mask = adaptive_mask & spatial.unsqueeze(-1)  # [L,d]
 
-            src_tok = b_tok.view(1, pn_h, pn_w, -1).to(bits_tok.dtype)
-            m_tok = edit_mask.view(1, pn_h, pn_w, -1).to(bits_tok.device)
-            tok = torch.where(m_tok, bits_tok, src_tok)
-            if model.apply_spatial_patchify:
-                tok = F.pixel_shuffle(tok.permute(0, 3, 1, 2), 2).permute(0, 2, 3, 1)
-            bits_edit = tok.unsqueeze(1)
+                src_tok = b_tok.view(1, pn_h, pn_w, -1).to(bits_tok.dtype)
+                m_tok = edit_mask.view(1, pn_h, pn_w, -1).to(bits_tok.device)
+                tok = torch.where(m_tok, bits_tok, src_tok)
+                if model.apply_spatial_patchify:
+                    tok = F.pixel_shuffle(tok.permute(0, 3, 1, 2), 2).permute(0, 2, 3, 1)
+                bits_edit = tok.unsqueeze(1)
 
-            edit_map = edit_mask.float().mean(-1).view(pn_h, pn_w).cpu().numpy()
-            adaptive_map = adaptive_mask.float().mean(-1).view(pn_h, pn_w).cpu().numpy()
-            drop_map = drop.mean(-1).view(pn_h, pn_w).cpu().numpy()
-            adaptive_bits = adaptive_mask.view(pn_h, pn_w, n_bits).cpu().numpy().astype(np.uint8)
-            final_bits = edit_mask.view(pn_h, pn_w, n_bits).cpu().numpy().astype(np.uint8)
-            info['edit_frac'] = float(edit_mask.float().mean().item())
-            info['adaptive_frac'] = float(adaptive_mask.float().mean().item())
-            info['drop_mean'] = float(drop.mean().item())
+                edit_map = edit_mask.float().mean(-1).view(pn_h, pn_w).cpu().numpy()
+                adaptive_map = adaptive_mask.float().mean(-1).view(pn_h, pn_w).cpu().numpy()
+                drop_map = drop.mean(-1).view(pn_h, pn_w).cpu().numpy()
+                adaptive_bits = adaptive_mask.view(pn_h, pn_w, n_bits).cpu().numpy().astype(np.uint8)
+                final_bits = edit_mask.view(pn_h, pn_w, n_bits).cpu().numpy().astype(np.uint8)
+                info['edit_frac'] = float(edit_mask.float().mean().item())
+                info['adaptive_frac'] = float(adaptive_mask.float().mean().item())
+                info['drop_mean'] = float(drop.mean().item())
+
             info['edit_map'] = edit_map
             scales_info.append(info)
             mask_maps.append(edit_map)
