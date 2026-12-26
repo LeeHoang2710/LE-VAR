@@ -9,6 +9,9 @@ export PYTHONPATH="${PWD}:${PYTHONPATH:-}"
 PYTHON="${PYTHON:-python3}"
 OUT_DIR="${OUT_DIR:-outputs/imba_aredit_all}"
 DATA_JSON="${DATA_JSON:-data/IMBA/final_dataset_IMBA/data.json}"
+NO_RECON="${NO_RECON:-}"
+SKIP_LPIPS="${SKIP_LPIPS:-}"
+SKIP_DREAMSIM="${SKIP_DREAMSIM:-}"
 "${PYTHON}" tools/eval_imba_cpam.py "${OUT_DIR}" \
   --data "${DATA_JSON}" \
   --out "${OUT_DIR}/cpam_metrics.csv" \
