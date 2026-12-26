@@ -360,6 +360,7 @@ Environment variables understood by `scripts/imba_aredit.sh`:
 | `SHEET_COLS` | `2` | contact-sheet columns |
 | `SHEET_CELL_WIDTH` | `900` | contact-sheet cell width |
 | `SHEET_MAX_CASES` | `40` | max cases per contact-sheet image |
+| `SAVE_ADAPTIVE_MASKS` | `1` | save per-scale adaptive/final mask visualizations and npz |
 
 ### Recommended variants
 
@@ -395,8 +396,35 @@ GAMMA=0 TAU_DROP=0.1 ATTENTION_CONTROL=1 MASK_MODE=given \
     recon.png                  # VAE reconstruction of source (floor)
     mask.png                   # edit mask actually used (white = edit)
     compare.png                # source | source+mask | edited
+    adaptive_mask_scales.png   # raw adaptive mask vs final mask per scale
+    adaptive_mask_final.png    # final-scale adaptive/final overlays
+    adaptive_masks.npz         # full per-scale per-bit masks
     meta.json                  # prompts, config, per-scale AREdit stats
 ```
+
+### Adaptive fine-grained mask display
+
+AREdit always computes the adaptive probability-drop mask per token and per bit:
+
+```text
+adaptive_mask = (P_src[source_bit] - P_tgt[source_bit]) > TAU_DROP
+final_mask    = adaptive_mask AND user_spatial_mask   # MASK_MODE=bound/given
+final_mask    = adaptive_mask                         # MASK_MODE=none
+```
+
+Saved per case:
+
+- `adaptive_mask_scales.png`: rows = scales; columns = raw adaptive mask (before
+  user mask), final mask (after user mask), mean probability drop. Each row is
+  labeled with `scale`, grid, `reused`, `adaptive_frac`, `edit_frac`, `drop_mean`.
+- `adaptive_mask_final.png`: final-scale `source | raw adaptive overlay | final mask overlay`.
+- `adaptive_masks.npz`: full per-scale per-bit masks
+  `scale_XX_adaptive_bits`, `scale_XX_final_bits`,
+  `scale_XX_adaptive_map`, `scale_XX_final_map`, `scale_XX_drop_map`.
+- `meta.json` per-scale scalars `adaptive_frac`, `edit_frac`, `drop_mean`, `spatial_frac`.
+
+For scales `1..GAMMA`, source bits are reused directly so the adaptive mask is empty/zero.
+Set `SAVE_ADAPTIVE_MASKS=0` to disable saving these mask visualizations.
 
 `meta.json` contains:
 
