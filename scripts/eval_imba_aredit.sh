@@ -16,3 +16,8 @@ SKIP_DREAMSIM="${SKIP_DREAMSIM:-}"
   --data "${DATA_JSON}" \
   --out "${OUT_DIR}/cpam_metrics.csv" \
   ${NO_RECON:+--no_recon} ${SKIP_LPIPS:+--skip_lpips} ${SKIP_DREAMSIM:+--skip_dreamsim}
+
+"${PYTHON}" tools/make_imba_cpam_report.py \
+  --csv "${OUT_DIR}/cpam_metrics.csv" \
+  --out "${OUT_DIR}/CPAM_COMPARISON.md" \
+  --method-name "${METHOD_NAME:-AREdit (Infinity-2B)}"

@@ -121,6 +121,16 @@ pip install lpips dreamsim
 
 OUT_DIR=outputs/imba_aredit_all bash scripts/eval_imba_aredit.sh
 # writes: outputs/imba_aredit_all/cpam_metrics.csv
+outputs/imba_aredit_all/CPAM_COMPARISON.md   # markdown comparison vs CPAM Table II
+```
+
+Generate only the markdown comparison from an existing CSV:
+
+```bash
+python3 tools/make_imba_cpam_report.py \
+  --csv outputs/imba_aredit_all/cpam_metrics.csv \
+  --out outputs/imba_aredit_all/CPAM_COMPARISON.md \
+  --method-name "AREdit (Infinity-2B)"
 ```
 
 or directly:
@@ -129,6 +139,16 @@ or directly:
 python3 tools/eval_imba_cpam.py outputs/imba_aredit_all \
   --data data/IMBA/final_dataset_IMBA/data.json \
   --out outputs/imba_aredit_all/cpam_metrics.csv
+outputs/imba_aredit_all/CPAM_COMPARISON.md   # markdown comparison vs CPAM Table II
+```
+
+Generate only the markdown comparison from an existing CSV:
+
+```bash
+python3 tools/make_imba_cpam_report.py \
+  --csv outputs/imba_aredit_all/cpam_metrics.csv \
+  --out outputs/imba_aredit_all/CPAM_COMPARISON.md \
+  --method-name "AREdit (Infinity-2B)"
 ```
 
 The script prints overall and per-group (`retain`, `replace`, `background`) means.
