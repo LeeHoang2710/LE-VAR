@@ -126,6 +126,10 @@ def test_aredit_mock():
     assert out['scales'][0]['reused'] and out['scales'][1]['reused']
     assert not out['scales'][2]['reused']
     assert align_prompt_tokens([1, 2, 3], [1, 9, 3]) == {0: 0, 2: 2}
+    assert len(out['adaptive_maps']) == 4 and len(out['final_maps']) == 4
+    assert len(out['adaptive_bit_masks']) == 4
+    assert out['adaptive_bit_masks'][-1].shape == (8, 8, NBITS)
+    assert out['final_bit_masks'][-1].shape == (8, 8, NBITS)
 
     # mask_mode='bound' + gamma=0 path
     cfg2 = AREditConfig(gamma=0, mask_mode='bound', mask_bound=0.3,

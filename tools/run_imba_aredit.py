@@ -20,7 +20,7 @@ sys.path.insert(0, osp.join(ROOT, 'tools'))
 
 import numpy as np
 import torch
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 from run_infinity import (add_common_arguments, load_tokenizer, load_visual_tokenizer,
                           load_transformer, transform)
@@ -45,6 +45,8 @@ def build_parser():
     p.add_argument('--object_filter', type=str, default='all',
                    choices=['all', 'foreground', 'background', 'object'])
     p.add_argument('--overwrite', type=int, default=0)
+    p.add_argument('--save_adaptive_masks', type=int, default=1,
+                   help='1: save per-scale adaptive/final bit masks and mask montage')
     # AREdit settings
     p.add_argument('--gamma', type=int, default=3,
                    help='number of coarse scales copied from source')
@@ -152,6 +154,77 @@ def _encode_prompt(tokenizer, encoder, prompt):
     cond = (torch.cat(kv_compact, dim=0), lens, cu, ltext)
     token_ids = input_ids[0, :int(lens[0])].detach().cpu().tolist()
     return cond, token_ids
+
+
+def _heat_rgb(arr, vmax=1.0):
+    x = np.clip(np.asarray(arr, dtype=np.float32) / float(vmax), 0.0, 1.0)
+    rgb = np.stack([np.clip(3 * x, 0, 1),
+                    np.clip(3 * x - 1, 0, 1),
+                    np.clip(3 * x - 2, 0, 1)], axis=-1)
+    return (rgb * 255).astype(np.uint8)
+
+
+def _save_adaptive_mask_views(rec_dir, out, source_rgb):
+    """Save raw probability-drop mask and final (after user mask) mask views."""
+    maps_raw = out.get('adaptive_maps') or []
+    maps_final = out.get('final_maps') or []
+    maps_drop = out.get('drop_maps') or []
+    scales = out.get('scales') or []
+    if not maps_raw:
+        return
+    arrays = {}
+    for si, info in enumerate(scales):
+        key = f'scale_{int(info.get("scale", si + 1)):02d}'
+        if si < len(out.get('adaptive_bit_masks', [])):
+            arrays[key + '_adaptive_bits'] = out['adaptive_bit_masks'][si]
+            arrays[key + '_final_bits'] = out['final_bit_masks'][si]
+        if si < len(maps_raw):
+            arrays[key + '_adaptive_map'] = maps_raw[si]
+            arrays[key + '_final_map'] = maps_final[si]
+            arrays[key + '_drop_map'] = maps_drop[si]
+    np.savez_compressed(osp.join(rec_dir, 'adaptive_masks.npz'), **arrays)
+
+    tile, label_h, header_h = 160, 24, 20
+    n_rows = len(maps_raw)
+    canvas = Image.new('RGB', (3 * tile, header_h + n_rows * (tile + label_h)),
+                       (245, 245, 245))
+    draw = ImageDraw.Draw(canvas)
+    font = ImageFont.load_default()
+    draw.text((4, 4), 'raw adaptive mask (before user mask) | final mask (after user mask) | mean drop',
+              fill=(20, 20, 20), font=font)
+    for si, info in enumerate(scales):
+        if si >= len(maps_raw):
+            break
+        y = header_h + si * (tile + label_h)
+        scale = int(info.get('scale', si + 1))
+        grid = info.get('grid', ['?', '?'])
+        reused = bool(info.get('reused', False))
+        text = (f'scale {scale:02d} ({grid[0]}x{grid[1]}) '
+                f'reused={reused} adaptive={info.get("adaptive_frac", 0):.4f} '
+                f'final={info.get("edit_frac", 0):.4f} drop={info.get("drop_mean", 0):.3f}')
+        draw.text((4, y + 5), text, fill=(20, 20, 20), font=font)
+        for ci, arr in enumerate((maps_raw[si], maps_final[si], maps_drop[si])):
+            vmax = 1.0
+            heat = Image.fromarray(_heat_rgb(arr, vmax=vmax)).resize(
+                (tile, tile), resample=Image.NEAREST)
+            canvas.paste(heat, (ci * tile, y + label_h))
+    canvas.save(osp.join(rec_dir, 'adaptive_mask_scales.png'))
+
+    # Final-scale overlay on the source image.
+    if source_rgb is not None:
+        raw = maps_raw[-1]
+        fin = maps_final[-1]
+        H, W = source_rgb.shape[:2]
+        raw_img = Image.fromarray(_heat_rgb(raw)).resize((W, H), resample=Image.BILINEAR)
+        fin_img = Image.fromarray(_heat_rgb(fin)).resize((W, H), resample=Image.BILINEAR)
+        src_img = Image.fromarray(source_rgb)
+        panels = [src_img,
+                  Image.blend(src_img, raw_img, 0.55),
+                  Image.blend(src_img, fin_img, 0.55)]
+        out_img = Image.new('RGB', (W * 3, H))
+        for k, p in enumerate(panels):
+            out_img.paste(p, (k * W, 0))
+        out_img.save(osp.join(rec_dir, 'adaptive_mask_final.png'))
 
 
 def main():
@@ -268,6 +341,8 @@ def main():
                 Image.fromarray(out['recon']).save(osp.join(rec_dir, 'recon.png'))
             Image.fromarray((mask_np.astype(np.uint8) * 255)).save(
                 osp.join(rec_dir, 'mask.png'))
+            if int(args.save_adaptive_masks):
+                _save_adaptive_mask_views(rec_dir, out, src_rgb)
             retain = bool(row.get('retain_object', False))
             meta = dict(case_id=case_id, imba_index=int(idx),
                         img_name=row['img_name'], object=row.get('object'),

@@ -88,6 +88,7 @@ OBJECT_FILTER="${OBJECT_FILTER:-all}"
   --retain_filter "${RETAIN_FILTER}" \
   --object_filter "${OBJECT_FILTER}" \
   --overwrite "${OVERWRITE:-0}" \
+  --save_adaptive_masks "${SAVE_ADAPTIVE_MASKS:-1}" \
   --gamma "${GAMMA:-3}" \
   --tau_drop "${TAU_DROP:-0.2}" \
   --mask_mode "${MASK_MODE:-bound}" \

@@ -268,6 +268,11 @@ def aredit_edit(model, vae, scale_schedule, vae_scale_schedule,
     summed_e = None
     scales_info: List[dict] = []
     mask_maps: List[np.ndarray] = []
+    adaptive_bit_masks: List[np.ndarray] = []
+    final_bit_masks: List[np.ndarray] = []
+    adaptive_maps: List[np.ndarray] = []
+    final_maps: List[np.ndarray] = []
+    drop_maps: List[np.ndarray] = []
 
     try:
         for si, pn in enumerate(scale_schedule):
@@ -299,8 +304,13 @@ def aredit_edit(model, vae, scale_schedule, vae_scale_schedule,
             L, n_bits = int(b_tok.shape[0]), int(b_tok.shape[1])
             info = dict(si=si, scale=si + 1, grid=[pn_h, pn_w],
                         reused=bool(si < gamma), edit_frac=0.0,
-                        drop_mean=0.0, spatial_frac=float(_frac_mask(allowed, pn_h, pn_w).mean().item()))
+                        adaptive_frac=0.0, drop_mean=0.0,
+                        spatial_frac=float(_frac_mask(allowed, pn_h, pn_w).mean().item()))
             edit_map = np.zeros((pn_h, pn_w), dtype=np.float32)
+            adaptive_map = np.zeros((pn_h, pn_w), dtype=np.float32)
+            drop_map = np.zeros((pn_h, pn_w), dtype=np.float32)
+            adaptive_bits = np.zeros((pn_h, pn_w, n_bits), dtype=np.uint8)
+            final_bits = np.zeros((pn_h, pn_w, n_bits), dtype=np.uint8)
 
             if si < gamma:
                 bits_edit = bits_src
@@ -320,7 +330,10 @@ def aredit_edit(model, vae, scale_schedule, vae_scale_schedule,
                 p_src = cache['p_src'][si].to(device)
                 drop = p_src - p_tgt
                 spatial = _frac_mask(allowed, pn_h, pn_w).reshape(-1) > 0.5
-                edit_mask = (drop > float(cfg.tau_drop)) & spatial.unsqueeze(-1)  # [L,d]
+                # raw AREdit adaptive fine-grained probability-drop mask (before user spatial mask)
+                adaptive_mask = (drop > float(cfg.tau_drop))
+                # final mask = adaptive bit mask AND user spatial mask
+                edit_mask = adaptive_mask & spatial.unsqueeze(-1)  # [L,d]
 
                 src_tok = b_tok.view(1, pn_h, pn_w, -1).to(bits_tok.dtype)
                 m_tok = edit_mask.view(1, pn_h, pn_w, -1).to(bits_tok.device)
@@ -329,12 +342,22 @@ def aredit_edit(model, vae, scale_schedule, vae_scale_schedule,
                     tok = F.pixel_shuffle(tok.permute(0, 3, 1, 2), 2).permute(0, 2, 3, 1)
                 bits_edit = tok.unsqueeze(1)
                 info['edit_frac'] = float(edit_mask.float().mean().item())
+                info['adaptive_frac'] = float(adaptive_mask.float().mean().item())
                 info['drop_mean'] = float(drop.mean().item())
                 edit_map = edit_mask.float().mean(-1).view(pn_h, pn_w).cpu().numpy()
+                adaptive_map = adaptive_mask.float().mean(-1).view(pn_h, pn_w).cpu().numpy()
+                drop_map = drop.mean(-1).view(pn_h, pn_w).cpu().numpy()
+                adaptive_bits = adaptive_mask.view(pn_h, pn_w, n_bits).cpu().numpy().astype(np.uint8)
+                final_bits = edit_mask.view(pn_h, pn_w, n_bits).cpu().numpy().astype(np.uint8)
 
             info['edit_map'] = edit_map
             scales_info.append(info)
             mask_maps.append(edit_map)
+            adaptive_maps.append(adaptive_map.astype(np.float32))
+            final_maps.append(edit_map.astype(np.float32))
+            drop_maps.append(drop_map.astype(np.float32))
+            adaptive_bit_masks.append(adaptive_bits)
+            final_bit_masks.append(final_bits)
 
             codes_e = _codes_from_bits(vae, bits_edit)
             up_e = _upsample_codes(codes_e, final_size, up_mode)
@@ -354,4 +377,7 @@ def aredit_edit(model, vae, scale_schedule, vae_scale_schedule,
                 mask=allowed.float().detach().cpu().numpy(),
                 mask0=mask_hw.detach().float().cpu().numpy(),
                 scales=scales_info, mask_maps=mask_maps,
-                source_prompt=src_text_cond[0] if False else None)
+                adaptive_maps=adaptive_maps, final_maps=final_maps,
+                drop_maps=drop_maps,
+                adaptive_bit_masks=adaptive_bit_masks,
+                final_bit_masks=final_bit_masks)

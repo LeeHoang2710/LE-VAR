@@ -65,9 +65,37 @@ outputs/imba_aredit/<idx>_<image>/source.png
 outputs/imba_aredit/<idx>_<image>/recon.png
 outputs/imba_aredit/<idx>_<image>/mask.png
 outputs/imba_aredit/<idx>_<image>/compare.png  # source | source+mask | edited
+outputs/imba_aredit/<idx>_<image>/adaptive_mask_scales.png  # raw adaptive vs final mask per scale
+outputs/imba_aredit/<idx>_<image>/adaptive_mask_final.png   # final-scale adaptive/final overlay
+outputs/imba_aredit/<idx>_<image>/adaptive_masks.npz        # full per-scale per-bit masks
 outputs/imba_aredit/<idx>_<image>/meta.json
 outputs/imba_aredit/compare_sheet*.png
 ```
+
+### Adaptive fine-grained mask visualization
+
+AREdit always computes the per-bit probability-drop mask before the optional
+user spatial mask:
+
+```text
+adaptive_mask = (P_src[source_bit] - P_tgt[source_bit]) > TAU_DROP
+final_mask    = adaptive_mask AND user_spatial_mask   # MASK_MODE=bound/given
+final_mask    = adaptive_mask                         # MASK_MODE=none
+```
+
+Saved per case:
+
+- `adaptive_mask_scales.png`: one row per scale (raw adaptive mask, final mask after
+  user mask, mean drop) with `adaptive_frac`, `edit_frac`, `drop_mean`, `reused`
+  printed per row.
+- `adaptive_mask_final.png`: source | raw adaptive overlay | final mask overlay at final scale.
+- `adaptive_masks.npz`: full per-scale per-bit masks:
+  `scale_XX_adaptive_bits`, `scale_XX_final_bits`, `scale_XX_adaptive_map`,
+  `scale_XX_final_map`, `scale_XX_drop_map`.
+- `meta.json` per-scale scalars: `adaptive_frac`, `edit_frac`, `drop_mean`, `spatial_frac`.
+
+For reused scales (`scale <= GAMMA`) the adaptive mask is not computed; source bits are copied directly.
+Set `SAVE_ADAPTIVE_MASKS=0` to disable saving these visualizations.
 
 ## CPAM Table-II metrics
 
