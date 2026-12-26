@@ -92,8 +92,6 @@ OBJECT_FILTER="${OBJECT_FILTER:-all}"
   --contrast_gate "${CONTRAST_GATE:-0.05}" \
   --use_soft_edit "${USE_SOFT_EDIT:-1}" \
   --use_residual_gate "${USE_RESIDUAL_GATE:-1}" \
-  --use_cgma "${USE_CGMA:-1}" \
-  --cgma_lambda "${CGMA_LAMBDA:-0.25}" \
   --use_dynamic_mask "${USE_DYNAMIC_MASK:-0}" \
   --top_k "${TOP_K:-900}" \
   --top_p "${TOP_P:-0.97}" \

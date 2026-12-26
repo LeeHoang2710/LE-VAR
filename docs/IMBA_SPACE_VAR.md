@@ -10,12 +10,11 @@ on the IMBA dataset using the new manually labeled source prompts.
   filter/report label (no editing-rule branch).
 - Inputs: source image, new source prompt, target prompt, given mask.
 - Scales 1-7 edit; scales 8-13 refine.
-- Four rows at edit scales:
+- Edit rows at edit scales:
   - E target prompt on edited prefix
   - U null prompt on edited prefix (CFG negative)
   - C source prompt on edited prefix (prompt contrast)
-  - S source prompt on teacher-forced source prefix (source K/V for CGMA)
-- Per-bit contrast gate:
+  - Per-bit contrast gate:
   `e = |Q_t - Q_s|`, `gate = min(1, e / CONTRAST_GATE)`.
 - Source anchor:
   `A = 0.80` if source bit is 1 else `0.20`.
@@ -26,8 +25,7 @@ on the IMBA dataset using the new manually labeled source prompts.
 - Edit probability:
   `Q_edit = A + w * (Q_cfg - A)`
 - Soft edit state `2*Q_edit - 1` -> BSQ code (optional hard threshold).
-- Simple CGMA attention outside mask:
-  `Gamma = CGMA_LAMBDA * (1 - M_eff)`; inside mask `Gamma=0`.
+- No CPAM attention / no CGMA: standard self-attention only.
 - Residual gate at all scales:
   `c_out = c_src + G * (up(c_edit) - up(c_src))`
   where G is the edit mask at the final VAE grid.
@@ -92,8 +90,6 @@ GATE_MODE=contrast
 SOURCE_RHO=0.80
 EDIT_STRENGTH=1.0
 CONTRAST_GATE=0.05
-USE_CGMA=1
-CGMA_LAMBDA=0.25
 USE_DYNAMIC_MASK=0
 SHEET_COLS=3
 SHEET_MAX_CASES=9

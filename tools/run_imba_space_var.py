@@ -2,11 +2,11 @@
 
 Method (PIE-Bench best-result SPACE-VAR):
   scales 1-7 edit, scales 8-13 refine
-  rows E(target), U(null), C(source prompt on edit prefix), S(source prompt prefix)
+  rows E(target), U(null), C(source prompt on edit prefix)
   contrast gate e=|Q_t-Q_s|; A=0.8/0.2 source anchor; mask gate M_eff
   w = clip(M_eff * EDIT_STRENGTH * min(1, e/CONTRAST_GATE), 0, 1)
   Q_edit = A + w*(Q_cfg - A)
-  simple CGMA source attention outside mask, lambda=0.25
+  standard self-attention only (no CPAM/CGMA attention)
   exact source residual outside edit mask
 
 IMBA specifics:
@@ -62,8 +62,6 @@ def build_parser():
     p.add_argument('--contrast_gate', type=float, default=0.05)
     p.add_argument('--use_soft_edit', type=int, default=1)
     p.add_argument('--use_residual_gate', type=int, default=1)
-    p.add_argument('--use_cgma', type=int, default=1)
-    p.add_argument('--cgma_lambda', type=float, default=0.25)
     p.add_argument('--use_dynamic_mask', type=int, default=0,
                    help='0 = original PIE best-result fixed mask; 1 = later dynamic support')
     p.add_argument('--top_k', type=int, default=900)
@@ -203,16 +201,15 @@ def main():
         dyn_dilate=16,
         gate_dilate=0,
         gate_blur=0,
-        use_cgma=bool(args.use_cgma),
-        cgma_lambda=float(args.cgma_lambda),
+        use_cgma=False,
+        cgma_lambda=0.0,
         cfg=float(args.cfg), tau=float(args.tau),
         top_k=int(args.top_k), top_p=float(args.top_p), seed=int(args.seed))
 
     print(f'[imba_space_var] data={data_root} prompts={prompt_file} cases={len(selected)} '
           f'gate_mode={cfg.gate_mode} edit_strength={cfg.edit_strength} '
           f'contrast_gate={cfg.contrast_gate} source_rho={cfg.source_rho} '
-          f'cgma={cfg.use_cgma}(lam={cfg.cgma_lambda}) '
-          f'dynamic_mask={cfg.use_dynamic_mask}', flush=True)
+          f'cpam_attention=False dynamic_mask={cfg.use_dynamic_mask}', flush=True)
 
     text_tokenizer, text_encoder = load_tokenizer(t5_path=args.text_encoder_ckpt)
     vae = load_visual_tokenizer(args)
@@ -297,8 +294,7 @@ def main():
                                     use_soft_edit=cfg.use_soft_edit,
                                     use_residual_gate=cfg.use_residual_gate,
                                     use_dynamic_mask=cfg.use_dynamic_mask,
-                                    use_cgma=cfg.use_cgma,
-                                    cgma_lambda=cfg.cgma_lambda,
+                                    cpam_attention=False,
                                     cfg=cfg.cfg, tau=cfg.tau,
                                     top_k=cfg.top_k, top_p=cfg.top_p,
                                     seed=cfg.seed),

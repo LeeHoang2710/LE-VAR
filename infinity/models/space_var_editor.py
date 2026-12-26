@@ -283,19 +283,23 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
     if gate_mode not in ('shift', 'contrast'):
         raise ValueError(f'unknown gate_mode: {cfg.gate_mode}')
     use_contrast = gate_mode == 'contrast'
-    # shift mode does not need row C (source prompt on edited prefix):
-    # rows are E(target, 0), U(null, 1), S(source prefix, last).
+    # Row S (source prefix) is needed only when CGMA source attention is enabled.
+    use_source_row = bool(cfg.use_cgma) and float(cfg.cgma_lambda) > 0
+    # contrast: E(target), U(null), C(source-on-edit-prefix) [, S(source prefix)]
+    # shift:    E(target), U(null) [, S(source prefix)]
+    row_conds = [cond_tgt, cond_null]
+    row_kvs = [kvp_tgt, kvp_null]
     if use_contrast:
-        cond_rows = torch.cat([cond_tgt, cond_null, cond_src, cond_src], dim=0)
-    else:
-        cond_rows = torch.cat([cond_tgt, cond_null, cond_src], dim=0)
+        row_conds.append(cond_src)
+        row_kvs.append(kvp_src)
+    if use_source_row:
+        row_conds.append(cond_src)
+        row_kvs.append(kvp_src)
+    cond_rows = torch.cat(row_conds, dim=0)
     with torch.autocast('cuda', enabled=False):
         gss = model.shared_ada_lin(cond_rows.float()).float().contiguous()
-    if use_contrast:
-        packed_rows = pack_kv([kvp_tgt, kvp_null, kvp_src, kvp_src])
-    else:
-        packed_rows = pack_kv([kvp_tgt, kvp_null, kvp_src])
-    src_row = 3 if use_contrast else 2
+    packed_rows = pack_kv(row_kvs)
+    src_row = (len(row_conds) - 1) if use_source_row else -1
 
     _reset_kv_cache(model, True)
     stage = cond_rows.unsqueeze(1) + model.pos_start.expand(cond_rows.shape[0], 1, -1)
@@ -317,8 +321,8 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
 
             in_edit = si < edit_si_end
             cgma_block = None
-            if cfg.use_cgma and in_edit and float(cfg.cgma_lambda) > 0:
-                # Minimal CPAM/MasaCtrl attention: source attention only outside mask.
+            if use_source_row and in_edit:
+                # Optional source-attention mixing (disabled for IMBA SPACE-VAR).
                 gamma = (float(cfg.cgma_lambda) *
                          (1.0 - m_eff.to(device=device, dtype=torch.float32))).clamp(0.0, 1.0)
                 if float(gamma.max().item()) > 0:
@@ -451,11 +455,18 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                 elif gss.shape[0] == 2:
                     stage = torch.cat([tok_edit, tok_edit], dim=0)
                 else:
-                    tok_src = bits_to_tokens(model, summed_src, vae_scale_schedule[si + 1], up_mode)
                     if use_contrast:
-                        stage = torch.cat([tok_edit, tok_edit, tok_edit, tok_src], dim=0)
+                        if use_source_row:
+                            tok_src = bits_to_tokens(model, summed_src, vae_scale_schedule[si + 1], up_mode)
+                            stage = torch.cat([tok_edit, tok_edit, tok_edit, tok_src], dim=0)
+                        else:
+                            stage = torch.cat([tok_edit, tok_edit, tok_edit], dim=0)
                     else:
-                        stage = torch.cat([tok_edit, tok_edit, tok_src], dim=0)
+                        if use_source_row:
+                            tok_src = bits_to_tokens(model, summed_src, vae_scale_schedule[si + 1], up_mode)
+                            stage = torch.cat([tok_edit, tok_edit, tok_src], dim=0)
+                        else:
+                            stage = torch.cat([tok_edit, tok_edit], dim=0)
     finally:
         _reset_kv_cache(model, False)
 

@@ -174,6 +174,16 @@ def test_space_var_mock():
     assert [s['phase'] for s in out4['scales']] == ['edit', 'edit', 'refine', 'refine']
     assert 'contrast_mean' in out4['scales'][0] and 'shift_mean' not in out4['scales'][0]
 
+    # contrast gate without CPAM attention (IMBA SPACE-VAR path: 3 rows E/U/C)
+    cfg5 = SpaceVarConfig(edit_end=2, gate_mode='contrast', use_soft_edit=True,
+                          use_residual_gate=True, use_cgma=False,
+                          source_rho=0.8, edit_strength=1.0, contrast_gate=0.05,
+                          cfg=4.0, tau=0.5, top_k=0, top_p=0.97, seed=0)
+    out5 = space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
+                          src_cond, tgt_cond, mask, cfg5)
+    assert out5['edited'].shape == (16, 16, 3)
+    assert [s['phase'] for s in out5['scales']] == ['edit', 'edit', 'refine', 'refine']
+
     # batched editor: two cases must match the single-case path
     from infinity.models.space_var_editor import space_var_edit_batch
     src_bits2 = [(torch.rand(1, 1, h, w, NBITS) > 0.5).float() for _, h, w in scale_schedule]
