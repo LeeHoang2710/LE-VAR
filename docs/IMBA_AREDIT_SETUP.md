@@ -346,9 +346,8 @@ Environment variables understood by `scripts/imba_aredit.sh`:
 | `RETAIN_FILTER` | `all` | `all`, `true`, `false` |
 | `OBJECT_FILTER` | `all` | `all`, `foreground`, `background`, `object` |
 | `OVERWRITE` | `0` | `1` = overwrite existing outputs |
-| `GAMMA` | `3` | first `gamma` scales copied from source |
 | `TAU_DROP` | `0.2` | AREdit probability-drop threshold |
-| `MASK_MODE` | `bound` | `bound` dilated mask, `given` raw mask, `none` no spatial mask |
+| `MASK_MODE` | `given` | `given` raw given mask as user mask, `bound` dilated, `none` no spatial mask |
 | `MASK_BOUND` | `0.3` | dilation factor for `bound` |
 | `ATTENTION_CONTROL` | `0` | `1` = reuse source attention for shared prompt tokens |
 | `ATTENTION_MAX_RES` | `16` | apply attention control up to this token-grid resolution |
@@ -365,20 +364,20 @@ Environment variables understood by `scripts/imba_aredit.sh`:
 ### Recommended variants
 
 ```bash
-# paper-like local editing defaults
-GAMMA=3 TAU_DROP=0.2 MASK_MODE=bound MASK_BOUND=0.3 ATTENTION_CONTROL=0
+# default: all scales editable from scale 1; given mask is the user spatial mask
+TAU_DROP=0.2 MASK_MODE=given ATTENTION_CONTROL=0
 
-# large-area edit with attention control (background, style, object color)
-GAMMA=0 TAU_DROP=0.1 ATTENTION_CONTROL=1 ATTENTION_MAX_RES=16 MASK_MODE=given
+# large-area edit with attention control
+TAU_DROP=0.1 ATTENTION_CONTROL=1 ATTENTION_MAX_RES=16 MASK_MODE=given
 
-# strict user-mask behavior
-GAMMA=3 TAU_DROP=0.2 MASK_MODE=given ATTENTION_CONTROL=0
+# dilated user mask option
+TAU_DROP=0.2 MASK_MODE=bound MASK_BOUND=0.3 ATTENTION_CONTROL=0
 ```
 
 Example with attention control:
 
 ```bash
-GAMMA=0 TAU_DROP=0.1 ATTENTION_CONTROL=1 MASK_MODE=given \
+TAU_DROP=0.1 ATTENTION_CONTROL=1 MASK_MODE=given \
   OUT_DIR=outputs/imba_aredit_ac OVERWRITE=1 \
   bash scripts/imba_aredit.sh
 ```
@@ -414,16 +413,18 @@ final_mask    = adaptive_mask                         # MASK_MODE=none
 
 Saved per case:
 
-- `adaptive_mask_scales.png`: rows = scales; columns = raw adaptive mask (before
-  user mask), final mask (after user mask), mean probability drop. Each row is
-  labeled with `scale`, grid, `reused`, `adaptive_frac`, `edit_frac`, `drop_mean`.
-- `adaptive_mask_final.png`: final-scale `source | raw adaptive overlay | final mask overlay`.
+- `adaptive_mask_scales.png`: rows = scales; columns = raw adaptive mask,
+  user mask (given mask at this grid), final mask = adaptive AND user mask,
+  mean probability drop. Each row shows `scale`, grid, `adaptive_frac`,
+  `edit_frac`, `drop_mean`.
+- `adaptive_mask_final.png`: final-scale `source | user mask overlay | raw adaptive overlay | final overlay`.
 - `adaptive_masks.npz`: full per-scale per-bit masks
   `scale_XX_adaptive_bits`, `scale_XX_final_bits`,
-  `scale_XX_adaptive_map`, `scale_XX_final_map`, `scale_XX_drop_map`.
-- `meta.json` per-scale scalars `adaptive_frac`, `edit_frac`, `drop_mean`, `spatial_frac`.
+  `scale_XX_adaptive_map`, `scale_XX_user_mask_map`,
+  `scale_XX_final_map`, `scale_XX_drop_map`.
+- `meta.json` per-scale scalars `adaptive_frac`, `edit_frac`, `drop_mean`, `user_frac`, `spatial_frac`.
 
-For scales `1..GAMMA`, source bits are reused directly so the adaptive mask is empty/zero.
+All scales from scale 1 are editable; there is no source copy for scales 1-3.
 Set `SAVE_ADAPTIVE_MASKS=0` to disable saving these mask visualizations.
 
 `meta.json` contains:
@@ -431,8 +432,8 @@ Set `SAVE_ADAPTIVE_MASKS=0` to disable saving these mask visualizations.
 - IMBA index, image name, object type, `retain_object`
 - new source prompt and target prompt
 - mask mode, mask edit area
-- `gamma`, `tau_drop`, CFG, tau, top-k, top-p, seed
-- per-scale AREdit `edit_frac`, `drop_mean`, reused/edited status
+- `tau_drop`, CFG, tau, top-k, top-p, seed
+- per-scale AREdit `adaptive_frac`, `edit_frac`, `drop_mean`, `user_frac`
 
 ---
 

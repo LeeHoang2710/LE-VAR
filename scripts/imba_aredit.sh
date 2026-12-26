@@ -89,9 +89,8 @@ OBJECT_FILTER="${OBJECT_FILTER:-all}"
   --object_filter "${OBJECT_FILTER}" \
   --overwrite "${OVERWRITE:-0}" \
   --save_adaptive_masks "${SAVE_ADAPTIVE_MASKS:-1}" \
-  --gamma "${GAMMA:-3}" \
   --tau_drop "${TAU_DROP:-0.2}" \
-  --mask_mode "${MASK_MODE:-bound}" \
+  --mask_mode "${MASK_MODE:-given}" \
   --mask_bound "${MASK_BOUND:-0.3}" \
   --attention_control "${ATTENTION_CONTROL:-0}" \
   --attention_control_max_res "${ATTENTION_MAX_RES:-16}" \

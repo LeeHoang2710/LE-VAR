@@ -2,9 +2,9 @@
 
 Input per IMBA record:
   source image + given mask + new source prompt + target prompt.
-AREdit uses the source prompt in the source-cache pass, reuses the first `gamma`
-scales, and applies the adaptive fine-grained probability-drop mask for later
-scales with bit re-assembly.
+AREdit uses the source prompt in the source-cache pass and applies the adaptive
+fine-grained probability-drop mask at every scale from scale 1 with bit
+re-assembly. The given edit mask is used as the user spatial mask by default.
 """
 import argparse
 import json
@@ -48,12 +48,11 @@ def build_parser():
     p.add_argument('--save_adaptive_masks', type=int, default=1,
                    help='1: save per-scale adaptive/final bit masks and mask montage')
     # AREdit settings
-    p.add_argument('--gamma', type=int, default=3,
-                   help='number of coarse scales copied from source')
     p.add_argument('--tau_drop', type=float, default=0.2,
                    help='probability-drop threshold for adaptive mask')
-    p.add_argument('--mask_mode', type=str, default='bound',
-                   choices=['bound', 'given', 'none'])
+    p.add_argument('--mask_mode', type=str, default='given',
+                   choices=['given', 'bound', 'none'],
+                   help='given: given mask as user mask; bound: dilated given mask; none: no spatial mask')
     p.add_argument('--mask_bound', type=float, default=0.3,
                    help="dilation scale for mask_mode='bound'")
     p.add_argument('--attention_control', type=int, default=0,
@@ -169,6 +168,7 @@ def _save_adaptive_mask_views(rec_dir, out, source_rgb):
     maps_raw = out.get('adaptive_maps') or []
     maps_final = out.get('final_maps') or []
     maps_drop = out.get('drop_maps') or []
+    maps_user = out.get('user_maps') or []
     scales = out.get('scales') or []
     if not maps_raw:
         return
@@ -182,15 +182,18 @@ def _save_adaptive_mask_views(rec_dir, out, source_rgb):
             arrays[key + '_adaptive_map'] = maps_raw[si]
             arrays[key + '_final_map'] = maps_final[si]
             arrays[key + '_drop_map'] = maps_drop[si]
+        if si < len(maps_user):
+            arrays[key + '_user_mask_map'] = maps_user[si]
     np.savez_compressed(osp.join(rec_dir, 'adaptive_masks.npz'), **arrays)
 
     tile, label_h, header_h = 160, 24, 20
     n_rows = len(maps_raw)
-    canvas = Image.new('RGB', (3 * tile, header_h + n_rows * (tile + label_h)),
+    n_cols = 4
+    canvas = Image.new('RGB', (n_cols * tile, header_h + n_rows * (tile + label_h)),
                        (245, 245, 245))
     draw = ImageDraw.Draw(canvas)
     font = ImageFont.load_default()
-    draw.text((4, 4), 'raw adaptive mask (before user mask) | final mask (after user mask) | mean drop',
+    draw.text((4, 4), 'raw adaptive | user mask (given) | final = adaptive & user | mean drop',
               fill=(20, 20, 20), font=font)
     for si, info in enumerate(scales):
         if si >= len(maps_raw):
@@ -198,30 +201,32 @@ def _save_adaptive_mask_views(rec_dir, out, source_rgb):
         y = header_h + si * (tile + label_h)
         scale = int(info.get('scale', si + 1))
         grid = info.get('grid', ['?', '?'])
-        reused = bool(info.get('reused', False))
         text = (f'scale {scale:02d} ({grid[0]}x{grid[1]}) '
-                f'reused={reused} adaptive={info.get("adaptive_frac", 0):.4f} '
+                f'adaptive={info.get("adaptive_frac", 0):.4f} '
                 f'final={info.get("edit_frac", 0):.4f} drop={info.get("drop_mean", 0):.3f}')
         draw.text((4, y + 5), text, fill=(20, 20, 20), font=font)
-        for ci, arr in enumerate((maps_raw[si], maps_final[si], maps_drop[si])):
-            vmax = 1.0
-            heat = Image.fromarray(_heat_rgb(arr, vmax=vmax)).resize(
+        user_i = maps_user[si] if si < len(maps_user) else maps_final[si]
+        for ci, arr in enumerate((maps_raw[si], user_i, maps_final[si], maps_drop[si])):
+            heat = Image.fromarray(_heat_rgb(arr, vmax=1.0)).resize(
                 (tile, tile), resample=Image.NEAREST)
             canvas.paste(heat, (ci * tile, y + label_h))
     canvas.save(osp.join(rec_dir, 'adaptive_mask_scales.png'))
 
-    # Final-scale overlay on the source image.
+    # Final-scale overlay on the source image: source | user mask | raw adaptive | final.
     if source_rgb is not None:
         raw = maps_raw[-1]
         fin = maps_final[-1]
+        user = maps_user[-1] if maps_user else maps_final[-1]
         H, W = source_rgb.shape[:2]
         raw_img = Image.fromarray(_heat_rgb(raw)).resize((W, H), resample=Image.BILINEAR)
         fin_img = Image.fromarray(_heat_rgb(fin)).resize((W, H), resample=Image.BILINEAR)
+        user_img = Image.fromarray(_heat_rgb(user)).resize((W, H), resample=Image.BILINEAR)
         src_img = Image.fromarray(source_rgb)
         panels = [src_img,
+                  Image.blend(src_img, user_img, 0.55),
                   Image.blend(src_img, raw_img, 0.55),
                   Image.blend(src_img, fin_img, 0.55)]
-        out_img = Image.new('RGB', (W * 3, H))
+        out_img = Image.new('RGB', (W * 4, H))
         for k, p in enumerate(panels):
             out_img.paste(p, (k * W, 0))
         out_img.save(osp.join(rec_dir, 'adaptive_mask_final.png'))
@@ -254,7 +259,7 @@ def main():
         selected = selected[:int(args.limit)]
 
     cfg = AREditConfig(
-        gamma=int(args.gamma), tau_drop=float(args.tau_drop),
+        tau_drop=float(args.tau_drop),
         cfg=float(args.cfg), tau_temp=float(args.tau),
         top_k=int(args.top_k), top_p=float(args.top_p), seed=int(args.seed),
         mask_mode=str(args.mask_mode), mask_bound=float(args.mask_bound),
@@ -262,7 +267,7 @@ def main():
         attention_control_max_res=int(args.attention_control_max_res))
 
     print(f'[imba_aredit] data={data_root} prompts={prompt_file} cases={len(selected)} '
-          f'gamma={cfg.gamma} tau_drop={cfg.tau_drop} mask_mode={cfg.mask_mode} '
+          f'all_scales_editable=True tau_drop={cfg.tau_drop} mask_mode={cfg.mask_mode} '
           f'attention_control={cfg.attention_control}', flush=True)
 
     text_tokenizer, text_encoder = load_tokenizer(t5_path=args.text_encoder_ckpt)
@@ -351,7 +356,7 @@ def main():
                         mask_mode=cfg.mask_mode,
                         mask_bound=cfg.mask_bound,
                         mask_edit_area=float(mask_np.mean()),
-                        config=dict(gamma=cfg.gamma, tau_drop=cfg.tau_drop,
+                        config=dict(tau_drop=cfg.tau_drop,
                                     cfg=cfg.cfg, tau_temp=cfg.tau_temp,
                                     top_k=cfg.top_k, top_p=cfg.top_p, seed=cfg.seed,
                                     mask_mode=cfg.mask_mode, mask_bound=cfg.mask_bound,

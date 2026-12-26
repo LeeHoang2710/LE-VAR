@@ -13,14 +13,15 @@ For every IMBA record (`source image`, `target_text`, `mask`, `retain_object`):
    - teacher-force source bits at all scales;
    - cache per-bit probability of the source bit `P_src[R_src]`;
    - optionally cache source cross-attention maps `W_k` for attention control.
-2. **First `gamma` scales**: reuse cached source bits exactly.
-3. **Later scales**:
+2. **All scales 1..K are editable from scale 1** (no source scale 1-3 copy):
    - run target prompt with CFG and sample target bits `R'_k`;
    - compute AREdit adaptive fine-grained mask:
      `M_k = (P_src[R_src] - P_tgt[R_src]) > tau_drop`;
-   - multiply by spatial user mask (`given`) or dilated user mask (`bound`);
-   - reassemble `R_k = M_k * R'_k + (1 - M_k) * R_src`.
-4. Optional **attention control**: for prompt tokens shared between source and
+   - multiply by spatial user mask (the given IMBA mask by default);
+   - reassemble `R_k = M_k * R'_k + (1 - M_k) * R_src`;
+   - coarse-grid tokens that overlap the given mask are opened with a `> 0` coverage
+     threshold so editing can start at scale 1.
+3. Optional **attention control**: for prompt tokens shared between source and
    target prompts, reuse cached source cross-attention at early scales
    (`max(h,w) <= 16`).
 
@@ -45,11 +46,11 @@ OUT_DIR=outputs/imba_aredit_all OVERWRITE=1 bash scripts/imba_aredit.sh
 Useful env:
 
 ```text
-GAMMA=3                  # coarse scales copied from source
 TAU_DROP=0.2             # probability-drop threshold tau
-MASK_MODE=bound          # bound | given | none
+MASK_MODE=given          # given (default user mask) | bound | none
 MASK_BOUND=0.3           # dilation scale for bound
 ATTENTION_CONTROL=0      # 1 to enable prompt-aligned attention control
+SAVE_ADAPTIVE_MASKS=1    # save per-scale mask views and npz
 SOURCE_PROMPT_FILE=data/IMBA/source_prompts.json
 DATA_ROOT=data/IMBA/final_dataset_IMBA
 RETAIN_FILTER=true|false|all
@@ -85,16 +86,19 @@ final_mask    = adaptive_mask                         # MASK_MODE=none
 
 Saved per case:
 
-- `adaptive_mask_scales.png`: one row per scale (raw adaptive mask, final mask after
-  user mask, mean drop) with `adaptive_frac`, `edit_frac`, `drop_mean`, `reused`
-  printed per row.
-- `adaptive_mask_final.png`: source | raw adaptive overlay | final mask overlay at final scale.
+- `adaptive_mask_scales.png`: one row per scale, columns:
+  1. raw adaptive mask (before user mask),
+  2. user mask (the given mask projected to this grid),
+  3. final mask = adaptive AND user mask,
+  4. mean probability drop.
+  Each row shows `adaptive_frac`, `edit_frac`, `drop_mean`.
+- `adaptive_mask_final.png`: source | given user mask overlay | raw adaptive overlay | final overlay.
 - `adaptive_masks.npz`: full per-scale per-bit masks:
   `scale_XX_adaptive_bits`, `scale_XX_final_bits`, `scale_XX_adaptive_map`,
-  `scale_XX_final_map`, `scale_XX_drop_map`.
-- `meta.json` per-scale scalars: `adaptive_frac`, `edit_frac`, `drop_mean`, `spatial_frac`.
+  `scale_XX_user_mask_map`, `scale_XX_final_map`, `scale_XX_drop_map`.
+- `meta.json` per-scale scalars: `adaptive_frac`, `edit_frac`, `drop_mean`, `user_frac`, `spatial_frac`.
 
-For reused scales (`scale <= GAMMA`) the adaptive mask is not computed; source bits are copied directly.
+All scales from 1 are edited; there is no source copy for scales 1-3.
 Set `SAVE_ADAPTIVE_MASKS=0` to disable saving these visualizations.
 
 ## CPAM Table-II metrics

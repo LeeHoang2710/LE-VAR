@@ -113,7 +113,7 @@ def test_aredit_mock():
     tgt_cond = (torch.randn(6, CT5), [6], None, 6)
     mask = torch.zeros(16, 16); mask[4:12, 4:12] = 1.0
 
-    cfg = AREditConfig(gamma=2, tau_drop=0.2, cfg=4.0, tau_temp=0.5,
+    cfg = AREditConfig(tau_drop=0.2, cfg=4.0, tau_temp=0.5,
                        top_k=0, top_p=0.97, seed=0, mask_mode='given',
                        attention_control=True, attention_control_max_res=16)
     out = aredit_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
@@ -123,16 +123,16 @@ def test_aredit_mock():
     assert out['recon'].shape == (16, 16, 3)
     assert np.isfinite(out['edited']).all()
     assert len(out['scales']) == 4
-    assert out['scales'][0]['reused'] and out['scales'][1]['reused']
-    assert not out['scales'][2]['reused']
+    assert all(not s['reused'] for s in out['scales'])
     assert align_prompt_tokens([1, 2, 3], [1, 9, 3]) == {0: 0, 2: 2}
     assert len(out['adaptive_maps']) == 4 and len(out['final_maps']) == 4
     assert len(out['adaptive_bit_masks']) == 4
     assert out['adaptive_bit_masks'][-1].shape == (8, 8, NBITS)
     assert out['final_bit_masks'][-1].shape == (8, 8, NBITS)
+    assert len(out['user_maps']) == 4
 
     # mask_mode='bound' + gamma=0 path
-    cfg2 = AREditConfig(gamma=0, mask_mode='bound', mask_bound=0.3,
+    cfg2 = AREditConfig(mask_mode='bound', mask_bound=0.3,
                         top_k=0, top_p=0.97, seed=0)
     out2 = aredit_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                        src_cond, tgt_cond, mask, cfg2)
