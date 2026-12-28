@@ -238,7 +238,8 @@ def _block(blk, x: torch.Tensor, st: _State, layer_idx: int) -> torch.Tensor:
 def baseline_edit(model, vae, scale_schedule: List[Tuple[int, int, int]], src_bits: List[torch.Tensor],
                   tgt_text_cond, mask_hw: torch.Tensor, cfg: BaselineConfig, src_text_cond=None,
                   blend_hw: Optional[torch.Tensor] = None, ca_token_ids: Optional[Sequence[int]] = None,
-                  ca_layers: Tuple[int, int] = (8, 23), q_hw: Optional[torch.Tensor] = None) -> dict:
+                  ca_layers: Tuple[int, int] = (8, 23), q_hw: Optional[torch.Tensor] = None,
+                  record_scales: Sequence[int] = ()) -> dict:
     """
     :param scale_schedule: [(1, h_i, w_i)] Infinity token grids
     :param src_bits: vae.encode(...)[3], source bit labels per scale (VAE grid)
@@ -250,6 +251,9 @@ def baseline_edit(model, vae, scale_schedule: List[Tuple[int, int, int]], src_bi
     :param q_hw: [H, W] {0,1} region whose queries retain (e.g. the new object); None = mask_hw
     :param ca_token_ids: text tokens of the object; row E's cross-attention maps to them are returned per scale
         (token_maps: each head and token normalised over positions, mean over blocks ca_layers, inclusive)
+    :param record_scales: 0-based scales whose prediction is returned in records (the output image does not change):
+        dict(si, hw, z_tgt, z_null: log-odds of bit = 1 before CFG and temperature [L, d'], cfg, sum: running sum
+        before this scale on the finest grid, None at scale 0)
     :return: dict(codes: the blended residual of every scale on the finest grid; ca_maps: [h, w] per scale or [];
         edited, recon: uint8 HxWx3; src_mass: per-scale mean mass on source keys (NaN = no retain))
     """
@@ -294,7 +298,7 @@ def baseline_edit(model, vae, scale_schedule: List[Tuple[int, int, int]], src_bi
     chunks = [list(c.module) for c in model.block_chunks] if model.num_block_chunks > 1 else [list(model.blocks)]
     m_blend = _frac(mask_hw if blend_hw is None else blend_hw, fh, fw).view(1, 1, 1, fh, fw)
     k_obj = []                                                    # per scale: source token inside M_0
-    src_mass, all_codes, ca_maps = [], [], []
+    src_mass, all_codes, ca_maps, records = [], [], [], []
     if ca_token_ids:
         st.ca = dict(kv=kvp_tgt, ids=list(ca_token_ids), layers=ca_layers, sum=0.0, cnt=0)
 
@@ -332,6 +336,10 @@ def baseline_edit(model, vae, scale_schedule: List[Tuple[int, int, int]], src_bi
             # ---- CFG on logits (rows E, U), temperature, one sample
             logits = model.get_logits(last[:2], cond[:2]).float().mul(1 / tau_list[si])         # [2, L, V]
             wc = cfg_list[si]
+            if si in record_scales:
+                z = (logits * tau_list[si]).reshape(2, h * w, -1, 2)
+                z = z[..., 1] - z[..., 0]
+                records.append(dict(si=si, hw=(h, w), z_tgt=z[ROW_E], z_null=z[ROW_U], cfg=wc, sum=summed_e))
             logits = wc * logits[ROW_E:ROW_E + 1] + (1 - wc) * logits[ROW_U:ROW_U + 1]
             mix_here = cfg.src_mix > 0 and si == cfg.keep_scales
             raw = logits.reshape(1, h, w, -1, 2).clone() if mix_here and cfg.src_mix_mode == 'bits' else None
@@ -381,4 +389,4 @@ def baseline_edit(model, vae, scale_schedule: List[Tuple[int, int, int]], src_bi
         return img[0].permute(1, 2, 0).mul(255).clamp(0, 255).to(torch.uint8).cpu().numpy()
 
     return dict(edited=_decode(summed_e), recon=_decode(summed_s), src_mass=src_mass, codes=all_codes,
-                ca_maps=ca_maps)
+                ca_maps=ca_maps, records=records)
