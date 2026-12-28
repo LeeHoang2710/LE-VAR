@@ -41,6 +41,8 @@ from infinity.utils.dynamic_resolution import dynamic_resolution_h_w, h_div_w_te
 from infinity.models.cpam_editor import load_cpam_mask, transform_mask, dilate_mask, head_word, find_object_token_ids
 from infinity.models.edit3_baseline import BaselineConfig, baseline_edit
 from infinity.models.edit3_refine import BG_KV, fill_background, grow_mask, object_heat, object_mask, shift_fill, smooth_fill
+from infinity.models.edit4_guide import Guide, guide_region, paste, scale_weights, warp_box
+from infinity.models.edit4_match import source_latent
 
 VARIANTS = dict(base=dict(blend=True, retain=True), noretain=dict(blend=True, retain=False),
                 restore=dict(blend=True, retain=False), retain=dict(blend=True, retain=True),
@@ -104,6 +106,21 @@ def mask_box(m: torch.Tensor):
     return (int(ys.min()) / H, int(xs.min()) / W, (int(ys.max()) + 1) / H, (int(xs.max()) + 1) / W)
 
 
+def make_guide(args, vae, vae_ss, inp, src_bits, mask_raw, mask_t, new_t):
+    """Guide of edit4 (infinity/models/edit4_guide.py) and its image [1, 3, H, W].
+    mask_raw / mask_t: the source object, exact / dilated; new_t: the new object T of the pass without retain."""
+    obj, image, bits = mask_raw.float(), inp, src_bits
+    if args.guide == 'box':
+        old, new = mask_box(mask_raw), mask_box(new_t)
+        obj = warp_box(obj[None, None], old, new, padding='zeros')[0, 0].clamp(0, 1)
+        bg = shift_fill(inp, mask_t, ((mask_t > 0) & (obj < 0.5)).float())
+        image = paste(warp_box(inp, old, new), bg, obj).to(inp.dtype)
+        bits = vae.encode(image, scale_schedule=vae_ss)[3]
+    region = guide_region(obj, new_t, tuple(vae_ss[-1][1:]), args.guide_pad)
+    weights = scale_weights(parse_bands(args.guide_scales, one_based=True), _floats(args.guide_weights))
+    return Guide(latent=source_latent(vae, bits, vae_ss), region=region, weights=weights), image
+
+
 def build_parser():
     p = argparse.ArgumentParser()
     add_common_arguments(p)
@@ -120,6 +137,8 @@ def build_parser():
     p.add_argument('--sample_mix', type=str, default='')
     p.add_argument('--variants', type=str, default='base', help='comma list of ' + ' / '.join(VARIANTS))
     p.add_argument('--overwrite', type=int, default=0, choices=[0, 1])
+    p.add_argument('--only_idx', type=str, default='',
+                   help='comma list of record indices (0-based); replaces every other record filter')
     # sampling
     p.add_argument('--top_k', type=int, default=900)
     p.add_argument('--top_p', type=float, default=0.97)
@@ -134,6 +153,13 @@ def build_parser():
     p.add_argument('--src_pos', type=str, default='same', choices=['same', 'box'],
                    help='retain variants: box = source key positions mapped from the old object box to the new one')
     p.add_argument('--src_exclude', type=float, default=0.0, help='retain queries ignore source keys this close (0..1)')
+    # edit4 guide (retain variants)
+    p.add_argument('--guide', type=str, default='none', choices=['none', 'source', 'box'],
+                   help='pull the coarse object bits towards: the source image | the source object moved to the new box')
+    p.add_argument('--guide_scales', type=str, default='3-6', help='1-based guided scales')
+    p.add_argument('--guide_weights', type=str, default='0.5,0.4,0.3,0.2', help='one per guided scale, or one for all')
+    p.add_argument('--guide_pad', type=float, default=0.3,
+                   help='how far the guided region may leave the new object: kernel / sqrt(area), as mask_dilate')
     # variant restore
     p.add_argument('--obj_scales', type=str, default='7-13', help='1-based scales of the cross-attention object map')
     p.add_argument('--obj_layers', type=str, default='3-13', help='blocks of the cross-attention object map')
@@ -168,6 +194,8 @@ def main():
     retain_layers = parse_bands(args.retain_layers, one_based=False)
     variants = [v.strip() for v in args.variants.split(',') if v.strip()]
     assert all(v in VARIANTS for v in variants), variants
+    if args.guide != 'none' and not all(v in ('retain', 'restore_retain') for v in variants):
+        raise ValueError('--guide needs the new object T: use the variants retain / restore_retain')
     device = 'cuda'
     os.makedirs(args.out_dir, exist_ok=True)
 
@@ -176,6 +204,8 @@ def main():
     todo = select_records(records, names=args.names, retain_filter=args.retain_filter,
                           object_filter=args.object_filter, sample_mix=args.sample_mix,
                           per_image=args.per_image, start=args.start, limit=args.limit)
+    if args.only_idx.strip():
+        todo = [(int(i), records[int(i)]) for i in args.only_idx.split(',') if i.strip()]
     text_tokenizer, text_encoder = load_tokenizer(t5_path=args.text_encoder_ckpt)
     vae = load_visual_tokenizer(args)
     infinity = load_transformer(vae, args)
@@ -249,6 +279,7 @@ def main():
                     if variant in ('restore', 'retain', 'restore_retain'):
                         ids = find_object_token_ids(text_tokenizer, prompt, rec.get('object_prompt'), 'head')
                     obj_scales, q_t = parse_bands(args.obj_scales, one_based=True)[0], None
+                    guide = guide_np = None
                     if variant in ('retain', 'restore_retain'):
                         free = baseline_edit(infinity, vae, scale_schedule, src_bits, text_cond, mask_t,
                                              replace(cfg, retain=False), blend_hw=blend_t, ca_token_ids=ids,
@@ -258,9 +289,15 @@ def main():
                         if args.src_pos == 'box':
                             cfg = replace(cfg, src_box=mask_box(mask_raw), dst_box=mask_box(q_t))
                         save_png(prefix + '_mask_query.png', mask_png(q_t.cpu().numpy()))
+                        if args.guide != 'none':
+                            guide, guide_np = make_guide(args, vae, vae_ss, inp, src_bits, mask_raw, mask_t, q_t)
+                            guide_np = ((guide_np[0].float() + 1) * 127.5).clamp(0, 255).permute(1, 2, 0)
+                            guide_np = guide_np.byte().cpu().numpy()
+                            save_png(prefix + '_guide.png', hstack(
+                                [guide_np, mask_overlay(guide_np, guide.region.float().cpu().numpy())]))
                     out = baseline_edit(infinity, vae, scale_schedule, src_bits, text_cond, mask_t, cfg,
                                         src_text_cond=src_cond, blend_hw=blend_t, ca_token_ids=ids, ca_layers=layers,
-                                        q_hw=q_t)
+                                        q_hw=q_t, guide=guide)
                     changed = blend_arr                                          # where the edit differs from the source
                     if variant in ('restore', 'restore_retain'):
                         heat = object_heat(out['ca_maps'], mask_t.shape, obj_scales)
@@ -285,8 +322,9 @@ def main():
                     save_png(prefix + '_mask_pred.png', mask_png(changed))      # region the edit could change
                     if not osp.exists(osp.join(rec_dir, 'recon.png')):
                         save_png(osp.join(rec_dir, 'recon.png'), out['recon'])
-                    save_png(prefix + '_grid.png', hstack([src_np, out['recon'], mask_overlay(src_np, changed),
-                                                           out['edited']]))
+                    save_png(prefix + '_grid.png', hstack([src_np, out['recon'], mask_overlay(src_np, changed)]
+                                                          + ([] if guide_np is None else [guide_np])
+                                                          + [out['edited']]))
 
                     m_px = changed > 0.5
                     diff = np.abs(out['edited'].astype(np.float32) - src_np.astype(np.float32)).mean(-1)
@@ -294,6 +332,7 @@ def main():
                     change_out = float(diff[~m_px].mean()) if (~m_px).any() else 0.0
                     area_in, area = float((mask_arr > 0.5).mean()), float(m_px.mean())
                     mass = [None if np.isnan(x) else round(x, 4) for x in out['src_mass']]
+                    g_diff = [None if np.isnan(x) else round(x, 4) for x in out['guide_diff']]
                     with open(log_path, 'a') as f:
                         f.write(json.dumps(dict(
                             idx=idx, img_name=rec['img_name'], mask=mask_stem, kind=kind,
@@ -301,6 +340,7 @@ def main():
                             object_prompt=rec.get('object_prompt'), variant=variant,
                             pixel=[tgt_h, tgt_w], mask_area_input=area_in, mask_area_pred=area,
                             change_in=change_in, change_out=change_out, src_mass=mass,
+                            guide=args.guide, guide_diff=g_diff,
                             src_prompt=src_prompt, src_prompt_text=src_text,
                             edited=prefix + '_edited.png', mask_pred=prefix + '_mask_pred.png')) + '\n')
                     print(f'  saved {prefix}_edited.png  (change in/out {change_in:.1f}/{change_out:.1f}; '

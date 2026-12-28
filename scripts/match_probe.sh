@@ -9,6 +9,8 @@
 #
 # MATCH_SCALES  1-based scales the likelihood is read from      MATCH_GRID    1-based scale of the common token grid
 # MATCH_EPS     Sinkhorn temperature (lower = sharper)          MATCH_LOGITS  raw | cfg
+# CELL_COVER    a cell belongs to an object above this coverage (default 0.25; 0.5 drops the ears)
+# SELF_MATCH=0  skip matching the source to itself (a check of the score with a known answer)
 # DINO=0        skip the DINOv2 reference (it only scores the matches)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -65,5 +67,7 @@ python3 tools/probe_match.py \
     --match_grid "${MATCH_GRID:-7}" \
     --match_eps "${MATCH_EPS:-0.5}" \
     --match_logits "${MATCH_LOGITS:-raw}" \
+    --cell_cover "${CELL_COVER:-0.25}" \
+    --self_match "${SELF_MATCH:-1}" \
     --dino "${DINO:-1}" \
     "$@"

@@ -14,6 +14,8 @@
 # BLEND_REGION = where the edit may change the image: mask (default) | dilate | bbox (both + BLEND_PAD) | full | x0,y0,x1,y1.
 # Pose check, no source K/V:  VARIANTS=noretain BLEND_REGION=bbox BLEND_PAD=0.1 bash scripts/edit3_baseline.sh
 #
+# ONLY_IDX=0,3 picks records by index and replaces the other filters. GUIDE=source|box: scripts/edit4_guide.sh.
+#
 # Scale bands are 1-based (scale 1 = 1x1 ... 13 = 64x64); block bands are 0..31 (2B).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -73,6 +75,11 @@ python3 tools/run_edit3_baseline.py \
     --sample_mix "${SAMPLE_MIX-dog:2,cat:2,other:1}" \
     --variants "${VARIANTS:-base,noretain,t2i}" \
     --overwrite "${OVERWRITE:-0}" \
+    --only_idx "${ONLY_IDX:-}" \
+    --guide "${GUIDE:-none}" \
+    --guide_scales "${GUIDE_SCALES:-3-6}" \
+    --guide_weights "${GUIDE_WEIGHTS:-0.5,0.4,0.3,0.2}" \
+    --guide_pad "${GUIDE_PAD:-0.3}" \
     --mask_dilate "${MASK_DILATE:-0.1}" \
     --blend_region "${BLEND_REGION:-mask}" \
     --blend_pad "${BLEND_PAD:-0}" \

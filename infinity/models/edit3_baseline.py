@@ -36,6 +36,7 @@ from torch.nn.functional import scaled_dot_product_attention as sdpa
 from infinity.models.basic import apply_rotary_emb
 from infinity.models.infinity import sample_with_top_k_top_p_also_inplace_modifying_logits_
 from infinity.models.cpam_editor import _encode_text, _pack, _bits_to_tokens, ca_probs, token_maps
+from infinity.models.edit4_guide import Guide, bit_disagreement, guide_bits, mix_guide
 
 ROW_E, ROW_U, ROW_S = 0, 1, 2
 
@@ -239,7 +240,7 @@ def baseline_edit(model, vae, scale_schedule: List[Tuple[int, int, int]], src_bi
                   tgt_text_cond, mask_hw: torch.Tensor, cfg: BaselineConfig, src_text_cond=None,
                   blend_hw: Optional[torch.Tensor] = None, ca_token_ids: Optional[Sequence[int]] = None,
                   ca_layers: Tuple[int, int] = (8, 23), q_hw: Optional[torch.Tensor] = None,
-                  record_scales: Sequence[int] = ()) -> dict:
+                  record_scales: Sequence[int] = (), guide: Optional[Guide] = None) -> dict:
     """
     :param scale_schedule: [(1, h_i, w_i)] Infinity token grids
     :param src_bits: vae.encode(...)[3], source bit labels per scale (VAE grid)
@@ -254,8 +255,10 @@ def baseline_edit(model, vae, scale_schedule: List[Tuple[int, int, int]], src_bi
     :param record_scales: 0-based scales whose prediction is returned in records (the output image does not change):
         dict(si, hw, z_tgt, z_null: log-odds of bit = 1 before CFG and temperature [L, d'], cfg, sum: running sum
         before this scale on the finest grid, None at scale 0)
+    :param guide: pull the object's bits towards a guide image at guide.weights' scales (edit4_guide.py); None = off
     :return: dict(codes: the blended residual of every scale on the finest grid; ca_maps: [h, w] per scale or [];
-        edited, recon: uint8 HxWx3; src_mass: per-scale mean mass on source keys (NaN = no retain))
+        edited, recon: uint8 HxWx3; src_mass: per-scale mean mass on source keys (NaN = no retain);
+        guide_diff: per scale, share of the guide's bits that differ from the sampled ones, NaN = not guided)
     """
     if cfg.src_keys not in ('all', 'object'):
         raise ValueError("src_keys must be 'all' or 'object'")
@@ -265,6 +268,11 @@ def baseline_edit(model, vae, scale_schedule: List[Tuple[int, int, int]], src_bi
         raise ValueError("src_prompt='class' needs src_text_cond")
     device = mask_hw.device
     n = len(scale_schedule)
+    if guide is not None:
+        if min(guide.weights) < max(1, cfg.keep_scales) or max(guide.weights) >= n:
+            raise ValueError('guided scales must come after the kept scales (and after scale 1)')
+        if cfg.src_mix > 0 and cfg.src_mix_mode == 'bits' and cfg.keep_scales in guide.weights:
+            raise ValueError("a guide on the src_mix scale needs src_mix_mode='lerp'")
     up_mode = vae.quantizer.z_interplote_up
     vae_ss = ([(t, 2 * h, 2 * w) for t, h, w in scale_schedule] if model.apply_spatial_patchify
               else list(scale_schedule))
@@ -298,7 +306,7 @@ def baseline_edit(model, vae, scale_schedule: List[Tuple[int, int, int]], src_bi
     chunks = [list(c.module) for c in model.block_chunks] if model.num_block_chunks > 1 else [list(model.blocks)]
     m_blend = _frac(mask_hw if blend_hw is None else blend_hw, fh, fw).view(1, 1, 1, fh, fw)
     k_obj = []                                                    # per scale: source token inside M_0
-    src_mass, all_codes, ca_maps, records = [], [], [], []
+    src_mass, all_codes, ca_maps, records, guide_diff = [], [], [], [], []
     if ca_token_ids:
         st.ca = dict(kv=kvp_tgt, ids=list(ca_token_ids), layers=ca_layers, sum=0.0, cnt=0)
 
@@ -366,8 +374,17 @@ def baseline_edit(model, vae, scale_schedule: List[Tuple[int, int, int]], src_bi
             if si != n - 1:
                 codes_e = F.interpolate(codes_e, size=vae_ss[-1], mode=up_mode)
                 codes_s = F.interpolate(codes_s, size=vae_ss[-1], mode=up_mode)
+            sampled = codes_e
             if mix_here and cfg.src_mix_mode == 'lerp':
                 codes_e = cfg.src_mix * codes_s + (1 - cfg.src_mix) * codes_e
+            guide_diff.append(float('nan'))
+            if guide is not None and si in guide.weights:
+                bits_g = guide_bits(guide, summed_e, vae_ss[si]).to(bits_e.dtype)
+                codes_g = vae.quantizer.lfq.indices_to_codes(bits_g, label_type='bit_label')
+                if si != n - 1:
+                    codes_g = F.interpolate(codes_g, size=vae_ss[-1], mode=up_mode)
+                codes_e = mix_guide(codes_e, sampled, codes_g, guide, si)
+                guide_diff[-1] = bit_disagreement(bits_g, bits_e, guide)
             if si < cfg.keep_scales:
                 codes_e = codes_s
             elif cfg.blend:
@@ -389,4 +406,4 @@ def baseline_edit(model, vae, scale_schedule: List[Tuple[int, int, int]], src_bi
         return img[0].permute(1, 2, 0).mul(255).clamp(0, 255).to(torch.uint8).cpu().numpy()
 
     return dict(edited=_decode(summed_e), recon=_decode(summed_s), src_mass=src_mass, codes=all_codes,
-                ca_maps=ca_maps, records=records)
+                ca_maps=ca_maps, records=records, guide_diff=guide_diff)

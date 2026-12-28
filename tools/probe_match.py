@@ -33,6 +33,7 @@ sys.path.insert(0, osp.join(ROOT, 'tools'))
 import numpy as np
 import torch
 import torch.nn.functional as F
+from dataclasses import replace
 from PIL import Image, ImageDraw
 
 from run_infinity import load_tokenizer, load_visual_tokenizer, load_transformer, encode_prompt, transform
@@ -45,6 +46,7 @@ from infinity.models.edit3_refine import object_heat, object_mask
 from infinity.models.edit4_match import (box_match, centres, closest, likelihood_match, match_stats, source_latent)
 
 METHODS = ('balanced', 'nearest', 'box', 'same', 'random', 'dino')
+SELF = ('self_bal', 'self_near')                             # the source matched to itself: the right answer is known
 CELL = 24                                                    # pixels per grid cell in the sheet
 
 
@@ -125,6 +127,10 @@ def add_probe_args(p):
     p.add_argument('--match_grid', type=int, default=7, help='1-based scale whose token grid is the common grid')
     p.add_argument('--match_eps', type=float, default=0.5, help='Sinkhorn temperature, in std of the score')
     p.add_argument('--match_logits', type=str, default='raw', choices=['raw', 'cfg'])
+    p.add_argument('--cell_cover', type=float, default=0.25,
+                   help='a grid cell belongs to an object above this coverage (0.5 drops thin parts such as ears)')
+    p.add_argument('--self_match', type=int, default=1, choices=[0, 1],
+                   help='also match the source to itself: checks the score where the right answer is known')
     p.add_argument('--dino', type=int, default=1, choices=[0, 1], help='score the matches against DINOv2')
     p.add_argument('--dino_min', type=float, default=0.4, help='trust the reference only above this similarity')
     return p
@@ -161,22 +167,31 @@ def probe_record(args, idx, rec, models, dino, device):
         pose = baseline_edit(infinity, vae, schedule, src_bits, text_cond, m_t, cfg, blend_hw=blend_t,
                              ca_token_ids=ids, ca_layers=parse_bands(args.obj_layers)[0],
                              record_scales=tuple(range(lo, hi + 1)))
+        own = None
+        if args.self_match:                                  # every scale copied: the edit stream is the source
+            own = baseline_edit(infinity, vae, schedule, src_bits, text_cond, m_t,
+                                replace(cfg, keep_scales=len(schedule), src_mix=0.0), blend_hw=blend_t,
+                                record_scales=tuple(range(lo, hi + 1)))['records']
         obj_scales = parse_bands(args.obj_scales, one_based=True)[0]
         t_mask = object_mask(object_heat(pose['ca_maps'], m_t.shape, obj_scales), blend_t, pose['edited'],
                              grabcut=bool(args.obj_grabcut))
     src_np = ((inp[0].float() + 1) / 2).permute(1, 2, 0).mul(255).clamp(0, 255).to(torch.uint8).cpu().numpy()
 
     # ---- matching (full precision)
-    t_cells = (_frac(t_mask, *grid).flatten() > 0.5).nonzero()[:, 0]
-    s_cells = (_frac(m_raw, *grid).flatten() > 0.5).nonzero()[:, 0]
+    t_cells = (_frac(t_mask, *grid).flatten() > args.cell_cover).nonzero()[:, 0]
+    s_cells = (_frac(m_raw, *grid).flatten() > args.cell_cover).nonzero()[:, 0]
     if len(t_cells) < 4 or len(s_cells) < 4:
         print(f'  skipped: object too small on the {grid} grid (new {len(t_cells)}, source {len(s_cells)} cells)')
         return []
     pos = centres(*grid, device=device)
     s_pos, t_pos = pos[s_cells], pos[t_cells]
     with torch.no_grad(), torch.autocast('cuda', enabled=False):
-        out = likelihood_match(pose['records'], source_latent(vae, src_bits, vae_ss), t_cells, s_cells, grid, patchify,
+        latent = source_latent(vae, src_bits, vae_ss)
+        out = likelihood_match(pose['records'], latent, t_cells, s_cells, grid, patchify,
                                eps=args.match_eps, logits=args.match_logits)
+        if own is not None:
+            own = likelihood_match(own, latent, s_cells, s_cells, grid, patchify, eps=args.match_eps,
+                                   logits=args.match_logits)
         gen = torch.Generator().manual_seed(0)
         matches = dict(balanced=out['balanced'], nearest=out['nearest'],
                        box=box_match(t_pos, s_pos, mask_box(m_raw), mask_box(t_mask)), same=closest(t_pos, s_pos),
@@ -196,6 +211,13 @@ def probe_record(args, idx, rec, models, dino, device):
                              n_src=len(s_cells), n_ref=None if ref_ok is None else int(ref_ok.sum()),
                              **{k: round(v, 4) for k, v in st.items()}))
 
+    if own is not None:
+        truth = torch.arange(len(s_cells), device=device)
+        for name, m in zip(SELF, (own['balanced'], own['nearest'])):
+            st = match_stats(m, s_pos, s_cells, grid, truth)
+            rows.append(dict(idx=idx, img_name=rec['img_name'], target_text=prompt, match=name, n_new=len(s_cells),
+                             n_src=len(s_cells), n_ref=len(s_cells), **{k: round(v, 4) for k, v in st.items()}))
+
     # ---- sheet
     tc, sc = t_cells.cpu().numpy(), s_cells.cpu().numpy()
     src_s, pose_s = fit(src_np, grid), fit(pose['edited'], grid)
@@ -214,6 +236,9 @@ def probe_record(args, idx, rec, models, dino, device):
     last = [tile(grey(tc, out['conf'].cpu().numpy(), grid), 'balanced: confidence')]
     if sim is not None:
         last.append(tile(grey(tc, sim.cpu().numpy(), grid), 'dino similarity'))
+    if own is not None:
+        last += [tile(paint(src_s, sc, colours[own[k].cpu().numpy()], grid), f'source to itself, {k}: hit {stat[n]["hit"]:.2f}')
+                 for n, k in zip(SELF, ('balanced', 'nearest'))]
     lines.append(last)
     base = osp.join(args.out_dir, f'match_{idx:03d}_{stem}')
     Image.fromarray(vstack([hstack(line) for line in lines])).save(base + '.png')
@@ -227,14 +252,16 @@ def probe_record(args, idx, rec, models, dino, device):
 
 def print_table(rows):
     print(f'\n{"match":10s} {"cases":>5s} {"hit":>6s} {"err":>6s} {"used":>6s} {"jump":>6s}')
-    for name in METHODS:
+    for name in METHODS + SELF:
         rs = [r for r in rows if r['match'] == name]
         if rs:
             avg = [np.nanmean([r[k] for r in rs]) if not all(np.isnan(r[k]) for r in rs) else float('nan')
                    for k in ('hit', 'err', 'used', 'jump')]
             print(f'{name:10s} {len(rs):5d} ' + ' '.join(f'{a:6.2f}' for a in avg))
     print('hit / err: agreement with DINOv2 (within 0.2 of the object diagonal / mean distance). '
-          'balanced should clearly beat box and same.')
+          'balanced should clearly beat box and same.\n'
+          'self_*: the source matched to itself, scored against the true cell. Low = the score cannot tell parts apart '
+          'even in the ideal case (or a bug).')
 
 
 def main():
