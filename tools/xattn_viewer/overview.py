@@ -22,6 +22,10 @@ def norm(x):
     return x / m if m > 1e-9 else np.zeros_like(x)
 
 
+def stretch(x):
+    return norm(x - x.min())
+
+
 def token_map(d, meta, mode, side, scale, blocks):
     n = [h * w for h, w in meta['scales']]
     T, off = len(meta[side]['tokens']), sum(n[:scale - 1])
@@ -38,6 +42,8 @@ def align(a, b):
 
 
 def diff_maps(S, T, meta):
+    """Changed words are combined (max), not subtracted: in a swap such as horse -> dragon both
+    words attend to the same object, so their difference cancels exactly where the edit is."""
     Z = np.zeros(S.shape[1], np.float32)
     s, t = (lambda i: S[i] if i >= 0 else Z), (lambda i: T[i] if i >= 0 else Z)
     cs, ct = meta['src']['content'], meta['tgt']['content']
@@ -49,7 +55,7 @@ def diff_maps(S, T, meta):
     add = [j for _, j, e in P if not e and j in ct]
     return [mean([(s(i), t(j)) for i, j, _ in P]), mean(pos),
             mean([(S[i], T[j]) for i, j, e in P if e and i in cs]),
-            norm(np.abs(norm(S[rem].sum(0)) - norm(T[add].sum(0))))]
+            np.maximum(stretch(S[rem].sum(0)), stretch(T[add].sum(0)))]
 
 
 def auc(x, m):
