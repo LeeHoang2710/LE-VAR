@@ -33,6 +33,9 @@ def parse_args():
     p.add_argument('--data_root', default='data/IMBA/final_dataset_IMBA')
     p.add_argument('--source_prompt_file', default='data/IMBA/source_prompts.json')
     p.add_argument('--ids', default='', help='comma list of IMBA indices')
+    p.add_argument('--pie_root', default='data/PIE_Bench')
+    p.add_argument('--pie_ids', default='',
+                   help="comma list of PIE-Bench ids, or 'one_per_type' (first case of each type)")
     p.add_argument('--image', default='', help='custom case: image path')
     p.add_argument('--mask', default='', help='custom case: optional edit mask')
     p.add_argument('--source_prompt', default='')
@@ -103,7 +106,7 @@ from run_infinity import load_infinity, load_visual_tokenizer, transform
 from run_imba_space_var import _load_imba_mask, _load_source_prompts, _resize_mask, _transform_mask
 from infinity.models.mln_mask import (_add_bits, _block_forward, _chunks, _reset_kv_cache,
                                       _sample_bits, bits_to_tokens, ca_probs, encode_text, pack_kv)
-from infinity.models.pie_mask_utils import select_prompt_word_positions
+from infinity.models.pie_mask_utils import select_prompt_word_positions, strip_edit_brackets
 from infinity.utils.dynamic_resolution import dynamic_resolution_h_w, h_div_w_templates
 
 
@@ -112,6 +115,21 @@ def collect_cases(a):
         assert a.source_prompt and a.target_prompt, '--image needs both prompts'
         mask = _load_imba_mask(a.mask) if a.mask else None
         return [dict(id=a.name, image=a.image, mask=mask, src=a.source_prompt, tgt=a.target_prompt)]
+    if a.pie_ids:
+        items = json.load(open(osp.join(a.pie_root, 'mapping_file.json')))
+        if a.pie_ids == 'one_per_type':
+            first = {}
+            for k, r in items.items():
+                first.setdefault(int(r['editing_type_id']), k)
+            ids = [first[t] for t in sorted(first)]
+        else:
+            ids = [x.strip() for x in a.pie_ids.split(',') if x.strip()]
+        return [dict(id=f"type{items[k]['editing_type_id']}_{k}",
+                     group=items[k]['image_path'].split('/')[0],
+                     image=osp.join(a.pie_root, 'annotation_images', items[k]['image_path']),
+                     mask=_load_imba_mask(osp.join(a.pie_root, 'masks', f'{k}.png')),
+                     src=strip_edit_brackets(items[k]['original_prompt']),
+                     tgt=strip_edit_brackets(items[k]['editing_prompt'])) for k in ids]
     records = json.load(open(osp.join(a.data_root, 'data.json')))
     prompts = _load_source_prompts(a.source_prompt_file)
     out = []
@@ -194,7 +212,7 @@ def main():
     a = ARGS
     device = 'cuda' if CUDA else 'cpu'
     cases = collect_cases(a)
-    assert cases, 'pass --ids or --image'
+    assert cases, 'pass --ids, --pie_ids or --image'
     modes = [m.strip() for m in a.modes.split(',') if m.strip()]
     assert set(modes) <= {'fixed', 'regen'}, modes
     t0 = time.time()
@@ -242,7 +260,7 @@ def main():
                 assert np.isfinite(p).all() and abs(float(p.sum(-1).mean()) - 1) < 1e-2
                 np.round(p * 65535).clip(0, 65535).astype('<u2').tofile(osp.join(d, f'{mode}_{side}.bin'))
                 log(f"{c['id']} {mode}/{side} done")
-        meta = dict(id=c['id'], has_mask=c['mask'] is not None, blocks=32, modes=modes,
+        meta = dict(id=c['id'], group=c.get('group', ''), has_mask=c['mask'] is not None, blocks=32, modes=modes,
                     regen_start=a.regen_start, size=[th, tw], scales=[[h, w] for _, h, w in sched],
                     **{s: dict(prompt=c[s], **{k: text[c[s]][k] for k in ('tokens', 'content')})
                        for s in ('src', 'tgt')})

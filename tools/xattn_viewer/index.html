@@ -20,9 +20,9 @@ figure canvas{width:100%;display:block;border-radius:4px}figcaption{font-size:12
 <label><input type="checkbox" id="roi"> only inside given mask</label>
 <label>Color scale <select id="norm"><option value="each">each map</option><option value="pair">shared by token pair</option></select></label>
 <label>Size <input type="range" id="w" min="120" max="480" value="190"></label>
-</header><main><div id="err"></div>
+</header><main><div id="err"></div><p><a href="overview.png" style="color:var(--acc)">Overview of all cases</a></p>
 <h2>Edit masks from the attention difference</h2>
-<p>Top: difference map. Bottom: pixels above the quantile. The first uses all content words, as MLN does. The other two split it into words both prompts share and words that changed.</p>
+<p>Top: difference map. Bottom: pixels above the quantile. Full prompt uses every token. MLN drops filler words and compares the rest by position. The last two split the content words into those both prompts share and those that changed.</p>
 <div class="row" id="masks"></div>
 <h2>Per-token attention</h2><p>Changed words are blue. Number: peak attention probability of the map.</p>
 <div id="toks"></div></main>
@@ -58,7 +58,7 @@ function draw(){if(!A.src)return;const s=$('scale').value-1,[h,w]=M.scales[s],n=
  const words=(X,I)=>I.map(t=>nm(X.tokens[t])).join(' ')||'none';
  const R=$('roi').checked?roiGrid(h,w):null,thr=d=>{const v=Array.from(d).filter((_,i)=>!R||R[i]).sort((a,b)=>a-b);if(!v.length||v.at(-1)<=0)return Array(n).fill(0);const c=v[Math.min(v.length-1,Math.floor(v.length*$('q').value/100))];return Array.from(d,(x,i)=>(!R||R[i])&&x>=c?1:0)};
  const box=$('masks');box.innerHTML='';const g=roiGrid(h,w);box.append(fig(paint(g||Z,h,w,'mask'),'Source image<br><span>'+(g?'red: given mask':'no given mask')+'</span>'));
- for(const[d,t,u]of[[meanDiff(all,n),'All content words (MLN)',words(M.src,cs)+' → '+words(M.tgt,ct)],[meanDiff(shP.map(p=>[S[p[0]],T[p[1]]]),n),'Shared words only',words(M.src,shP.map(p=>p[0]))],[E,'Changed words only',words(M.src,rem)+' → '+words(M.tgt,add)]])box.append(fig([paint(d,h,w),paint(thr(d),h,w,'mask')],`${t}<br><span>${u}</span>`));
+ for(const[d,t,u]of[[meanDiff(P.map(p=>[p[0]<0?Z:S[p[0]],p[1]<0?Z:T[p[1]]]),n),'Full prompt, every token','aligned word by word'],[meanDiff(all,n),'All content words (MLN)',words(M.src,cs)+' → '+words(M.tgt,ct)],[meanDiff(shP.map(p=>[S[p[0]],T[p[1]]]),n),'Shared words only',words(M.src,shP.map(p=>p[0]))],[E,'Changed words only',words(M.src,rem)+' → '+words(M.tgt,add)]])box.append(fig([paint(d,h,w),paint(thr(d),h,w,'mask')],`${t}<br><span>${u}</span>`));
  const K=$('toks');K.innerHTML='';const rows=[['Source prompt: '+esc(M.src.prompt),0],['Target prompt: '+esc(M.tgt.prompt),1],['Absolute difference',2]];
  for(const[t,k]of rows){const H=document.createElement('p');H.innerHTML=t;H.style.margin='10px 0 4px';const r=document.createElement('div');r.className='row';
   for(const[i,j,same]of P){const a=i<0?Z:S[i],b=j<0?Z:T[j],v=k==0?a:k==1?b:absd(a,b),m=mx(v),name=k==0?(i<0?'—':nm(M.src.tokens[i])):k==1?(j<0?'—':nm(M.tgt.tokens[j])):[i<0?'—':nm(M.src.tokens[i]),j<0?'—':nm(M.tgt.tokens[j])].filter((x,q,z)=>z.indexOf(x)==q).join(' → ');
