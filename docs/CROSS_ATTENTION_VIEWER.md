@@ -24,3 +24,7 @@ python tools/xattn_viewer/serve.py --dir /mnt/data/hoang/xattn   # http://127.0.
 PIE-Bench: `--pie_ids one_per_type` (first case of each of the 10 types) or a comma list of ids.
 `python tools/xattn_viewer/overview.py --dir <out_dir>` then writes `overview.png` and
 `overview.csv`, which score each difference map against the given edit mask.
+
+Final edit masks are always the intersection with the given mask: the quantile is taken inside
+it and the result is clipped to its exact pixels (`edit_mask_<map>.png`, written by overview.py).
+AUC and precision are computed before the intersection.

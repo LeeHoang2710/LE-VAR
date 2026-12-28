@@ -1,4 +1,8 @@
-"""Overview image and scores for dumped cases, using the viewer's map definitions.
+"""Overview image, scores and final edit masks, using the viewer's map definitions.
+
+Final edit mask = top (1-q) cells inside the given mask, clipped to its exact pixels, so it is
+always a subset of the given mask. Saved per case as edit_mask_<map>.png.
+Scores are computed before that intersection (afterwards precision is 1 by construction).
 
 AUC: chance that a pixel inside the given edit mask scores above one outside it
 (0.5 = no localization). Precision: share of the top-q pixels inside the given mask.
@@ -57,6 +61,20 @@ def auc(x, m):
     return float((r[m].sum() - n1 * (n1 + 1) / 2) / (n1 * n0))
 
 
+def final_mask(D, cells, big, hw, q):
+    """Pixel edit mask, guaranteed inside the given mask ``big``."""
+    if D.max() <= 0:
+        return np.zeros_like(big)
+    idx = np.flatnonzero(cells)
+    keep = idx[np.argsort(-D[idx], kind='stable')[:max(1, round(len(idx) * (1 - q)))]]
+    g = np.zeros(D.size, np.uint8)
+    g[keep] = 255
+    up = Image.fromarray(g.reshape(hw)).resize(big.shape[::-1], Image.NEAREST)
+    out = (np.asarray(up) > 127) & big
+    assert not (out & ~big).any()
+    return out
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--dir', default='outputs/xattn')
@@ -67,7 +85,7 @@ def main():
     p.add_argument('--out', default='overview')
     a = p.parse_args()
     ds = [d for d in sorted(os.listdir(a.dir)) if osp.isfile(osp.join(a.dir, d, 'meta.json'))]
-    fig, ax = plt.subplots(len(ds), 5, figsize=(16, 4.3 * len(ds)), squeeze=False)
+    fig, ax = plt.subplots(2 * len(ds), 5, figsize=(16, 7.6 * len(ds)), squeeze=False)
     rows = []
     for r, name in enumerate(ds):
         d = osp.join(a.dir, name)
@@ -76,9 +94,11 @@ def main():
         S, T = (token_map(d, meta, a.mode, k, a.scale, a.blocks) for k in ('src', 'tgt'))
         img = np.asarray(Image.open(osp.join(d, 'source.jpg')))
         big = (np.asarray(Image.open(osp.join(d, 'mask.png'))) > 127) if meta['has_mask'] else None
-        m = (np.asarray(Image.fromarray(big.astype('u1') * 255).resize((w, h), Image.BOX)) > 127).ravel() \
-            if big is not None else None
-        ext = (0, img.shape[1], img.shape[0], 0)
+        if big is None:
+            big = np.ones(img.shape[:2], bool)
+        frac = np.asarray(Image.fromarray(big.astype('u1') * 255).resize((w, h), Image.BOX)).ravel()
+        m = frac > 127 if (frac > 127).any() else frac > 0
+        r *= 2
         ax[r, 0].imshow(img)
         if big is not None and not big.all():
             ax[r, 0].contour(big, [.5], colors='red', linewidths=1.5)
@@ -86,11 +106,20 @@ def main():
         ax[r, 0].set_title('\n'.join(textwrap.fill(x, 44) for x in title.split('\n')), fontsize=8, loc='left')
         for c, (nm, D) in enumerate(zip(NAMES, diff_maps(S, T, meta)), 1):
             ax[r, c].imshow(img)
-            ax[r, c].imshow(D.reshape(h, w), cmap='inferno', alpha=.72, extent=ext, interpolation='bilinear')
+            up = np.asarray(Image.fromarray(D.reshape(h, w)).resize(big.shape[::-1], Image.BILINEAR))
+            ax[r, c].imshow(np.where(big, up, np.nan), cmap='inferno', alpha=.72)
+            fm = final_mask(D, m, big, (h, w), a.q)
+            Image.fromarray(fm.astype('u1') * 255).save(osp.join(d, f"edit_mask_{nm.replace(' ', '_')}.png"))
+            over = np.repeat((img.mean(-1, keepdims=True) * .6), 3, -1).astype('u1')
+            over[fm] = (img[fm] * .4 + np.array([0, 255, 90]) * .6).astype('u1')
+            ax[r + 1, c].imshow(over)
+            ax[r + 1, c].set_title('final edit mask (inside given mask)', fontsize=8)
+            if not big.all():
+                ax[r + 1, c].contour(big, [.5], colors='cyan', linewidths=1)
             if big is not None and not big.all():
                 ax[r, c].contour(big, [.5], colors='cyan', linewidths=1)
             row = dict(case=name, mode=a.mode, scale=a.scale, map=nm, mask_area=np.nan, auc=np.nan, precision=np.nan)
-            if m is not None and D.max() > 0:
+            if meta['has_mask'] and D.max() > 0:
                 sel = np.zeros(D.size, bool); sel[np.argsort(-D, kind='stable')[:round(D.size * (1 - a.q))]] = True
                 row.update(mask_area=float(m.mean()), auc=auc(D, m), precision=float(m[sel].mean()))
             rows.append(row)
