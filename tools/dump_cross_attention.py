@@ -47,6 +47,7 @@ def parse_args():
     p.add_argument('--seed', type=int, default=0)
     p.add_argument('--pn', default='1M', choices=['0.06M', '0.25M', '1M'])
     p.add_argument('--out_dir', default='outputs/xattn')
+    p.add_argument('--overwrite', type=int, default=0)
     p.add_argument('--threads', type=int, default=16)
     p.add_argument('--max_rss_gb', type=float, default=24)
     p.add_argument('--min_free_gb', type=float, default=20)
@@ -240,11 +241,11 @@ def main():
         ar = h_div_w_templates[np.argmin(np.abs(h_div_w_templates - H / W))]
         res = dynamic_resolution_h_w[ar][a.pn]
         th, tw = res['pixel']
-        sched = [(1, h, w) for _, h, w in res['scales']]
+        c['size'], c['sched'] = [th, tw], [(1, h, w) for _, h, w in res['scales']]
         inp = transform(im, th, tw)
         with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16, enabled=CUDA):
-            src_bits = vae.encode(inp.unsqueeze(0).to(device), scale_schedule=sched)[3]
-        d = osp.join(a.out_dir, c['id'] + '__' + '-'.join(
+            c['bits'] = vae.encode(inp.unsqueeze(0).to(device), scale_schedule=c['sched'])[3]
+        d = c['dir'] = osp.join(a.out_dir, c['id'] + '__' + '-'.join(
             c['tgt'].lower().strip('. ').split())[:60].replace('/', '_'))
         os.makedirs(d, exist_ok=True)
         rgb = ((inp + 1) * 127.5).clamp(0, 255).byte().permute(1, 2, 0).numpy()
@@ -252,19 +253,33 @@ def main():
         if c['mask'] is not None:
             m = _transform_mask(_resize_mask(c['mask'], H, W), th, tw)
             Image.fromarray(m.astype(np.uint8) * 255).save(osp.join(d, 'mask.png'))
-        for mode in modes:
+    log('images encoded')
+
+    # One mode for all cases before the next; finished files are kept, so a rerun resumes.
+    for mode in modes:
+        for c in cases:
+            sched, d = c['sched'], c['dir']
             for side in ('src', 'tgt'):
+                f = osp.join(d, f'{mode}_{side}.bin')
+                n_tok = len(text[c[side]]['tokens'])
+                if osp.exists(f) and not a.overwrite and \
+                        osp.getsize(f) == 2 * 32 * n_tok * sum(h * w for _, h, w in sched):
+                    continue
                 rs = a.regen_start if mode == 'regen' else len(sched) + 1
                 with torch.autocast('cuda', dtype=torch.bfloat16, enabled=CUDA):
-                    p = capture(model, vae, sched, src_bits, text[c[side]]['feat'], rs, a.tau, a.seed)
+                    p = capture(model, vae, sched, c['bits'], text[c[side]]['feat'], rs, a.tau, a.seed)
                 assert np.isfinite(p).all() and abs(float(p.sum(-1).mean()) - 1) < 1e-2
-                np.round(p * 65535).clip(0, 65535).astype('<u2').tofile(osp.join(d, f'{mode}_{side}.bin'))
+                np.round(p * 65535).clip(0, 65535).astype('<u2').tofile(f + '.tmp')
+                os.replace(f + '.tmp', f)
                 log(f"{c['id']} {mode}/{side} done")
-        meta = dict(id=c['id'], group=c.get('group', ''), has_mask=c['mask'] is not None, blocks=32, modes=modes,
-                    regen_start=a.regen_start, size=[th, tw], scales=[[h, w] for _, h, w in sched],
-                    **{s: dict(prompt=c[s], **{k: text[c[s]][k] for k in ('tokens', 'content')})
-                       for s in ('src', 'tgt')})
-        json.dump(meta, open(osp.join(d, 'meta.json'), 'w'), indent=1)
+            have = [x for x in ('fixed', 'regen')
+                    if all(osp.exists(osp.join(d, f'{x}_{s}.bin')) for s in ('src', 'tgt'))]
+            meta = dict(id=c['id'], group=c.get('group', ''), has_mask=c['mask'] is not None,
+                        blocks=32, modes=have, regen_start=a.regen_start, size=c['size'],
+                        scales=[[h, w] for _, h, w in sched],
+                        **{s: dict(prompt=c[s], **{k: text[c[s]][k] for k in ('tokens', 'content')})
+                           for s in ('src', 'tgt')})
+            json.dump(meta, open(osp.join(d, 'meta.json'), 'w'), indent=1)
     log('all cases done')
 
 

@@ -67,7 +67,7 @@ def main():
     p.add_argument('--out', default='overview')
     a = p.parse_args()
     ds = [d for d in sorted(os.listdir(a.dir)) if osp.isfile(osp.join(a.dir, d, 'meta.json'))]
-    fig, ax = plt.subplots(len(ds), 5, figsize=(16, 3.55 * len(ds)), squeeze=False)
+    fig, ax = plt.subplots(len(ds), 5, figsize=(16, 4.3 * len(ds)), squeeze=False)
     rows = []
     for r, name in enumerate(ds):
         d = osp.join(a.dir, name)
@@ -86,7 +86,7 @@ def main():
         ax[r, 0].set_title('\n'.join(textwrap.fill(x, 44) for x in title.split('\n')), fontsize=8, loc='left')
         for c, (nm, D) in enumerate(zip(NAMES, diff_maps(S, T, meta)), 1):
             ax[r, c].imshow(img)
-            ax[r, c].imshow(D.reshape(h, w), cmap='inferno', alpha=.72, extent=ext, interpolation='bilinear', vmin=0, vmax=1)
+            ax[r, c].imshow(D.reshape(h, w), cmap='inferno', alpha=.72, extent=ext, interpolation='bilinear')
             if big is not None and not big.all():
                 ax[r, c].contour(big, [.5], colors='cyan', linewidths=1)
             row = dict(case=name, mode=a.mode, scale=a.scale, map=nm, mask_area=np.nan, auc=np.nan, precision=np.nan)

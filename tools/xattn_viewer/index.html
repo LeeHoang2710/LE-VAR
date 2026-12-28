@@ -18,7 +18,7 @@ figure canvas{width:100%;display:block;border-radius:4px}figcaption{font-size:12
 <label>Blocks <input type="range" id="b0" min="0" max="31" value="3"><input type="range" id="b1" min="0" max="31" value="15"><b id="bV"></b></label>
 <label>Mask quantile <input type="range" id="q" min="50" max="98" value="80"><b id="qV"></b></label>
 <label><input type="checkbox" id="roi"> only inside given mask</label>
-<label>Color scale <select id="norm"><option value="each">each map</option><option value="pair">shared by token pair</option></select></label>
+<label>Color scale <select id="norm"><option value="stretch">stretch min to max</option><option value="each">zero to max</option><option value="pair">shared by token pair</option></select></label>
 <label>Size <input type="range" id="w" min="120" max="480" value="190"></label>
 </header><main><div id="err"></div><p><a href="overview.png" style="color:var(--acc)">Overview of all cases</a></p>
 <h2>Edit masks from the attention difference</h2>
@@ -43,7 +43,7 @@ function align(){const a=M.src.tokens,b=M.tgt.tokens,n=a.length,m=b.length,D=Arr
  while(i<n||j<m){if(i<n&&j<m&&a[i]==b[j]){fl();out.push([i++,j++,true])}else if(j>=m||(i<n&&D[i+1][j]>=D[i][j+1]))x.push(i++);else y.push(j++)}fl();return out}
 function maps(side){const s=$('scale').value-1,[h,w]=M.scales[s],L=M.scales.reduce((t,x)=>t+x[0]*x[1],0),off=M.scales.slice(0,s).reduce((t,x)=>t+x[0]*x[1],0),N=M[side].tokens.length,a=A[side],lo=Math.min(+$('b0').value,+$('b1').value),hi=Math.max(+$('b0').value,+$('b1').value);
  const R=Array.from({length:N},()=>new Float32Array(h*w)),z=1/(65535*(hi-lo+1));for(let b=lo;b<=hi;b++)for(let p=0;p<h*w;p++){const o=(b*L+off+p)*N;for(let t=0;t<N;t++)R[t][p]+=a[o+t]*z}return R}
-const mx=a=>a.reduce((x,y)=>Math.max(x,y),0),div=(a,m)=>a.map(x=>m>1e-9?x/m:0),absd=(a,b)=>a.map((x,i)=>Math.abs(x-b[i]));
+const st=a=>{const m=mx(a),l=a.reduce((x,y)=>Math.min(x,y),m);return m-l>1e-9?a.map(v=>(v-l)/(m-l)):a.map(_=>0)},view=d=>$('norm').value=='stretch'?st(d):d;const mx=a=>a.reduce((x,y)=>Math.max(x,y),0),div=(a,m)=>a.map(x=>m>1e-9?x/m:0),absd=(a,b)=>a.map((x,i)=>Math.abs(x-b[i]));
 function meanDiff(P,n){if(!P.length)return new Float32Array(n);const d=P.map(([a,b])=>absd(a,b)),m=Math.max(...d.map(mx)),o=new Float32Array(n);d.forEach(x=>x.forEach((v,i)=>o[i]+=v));return div(o,mx(o))}
 function roiGrid(h,w){if(!roiImg)return null;const c=new OffscreenCanvas(w,h),x=c.getContext('2d');x.drawImage(roiImg,0,0,w,h);const d=x.getImageData(0,0,w,h).data;return Array.from({length:h*w},(_,i)=>d[4*i]>127)}
 function paint(vals,h,w,kind){const c=document.createElement('canvas'),W=480;c.width=W;c.height=Math.round(W*M.size[0]/M.size[1]);const x=c.getContext('2d');x.drawImage(img,0,0,c.width,c.height);
@@ -58,11 +58,11 @@ function draw(){if(!A.src)return;const s=$('scale').value-1,[h,w]=M.scales[s],n=
  const words=(X,I)=>I.map(t=>nm(X.tokens[t])).join(' ')||'none';
  const R=$('roi').checked?roiGrid(h,w):null,thr=d=>{const v=Array.from(d).filter((_,i)=>!R||R[i]).sort((a,b)=>a-b);if(!v.length||v.at(-1)<=0)return Array(n).fill(0);const c=v[Math.min(v.length-1,Math.floor(v.length*$('q').value/100))];return Array.from(d,(x,i)=>(!R||R[i])&&x>=c?1:0)};
  const box=$('masks');box.innerHTML='';const g=roiGrid(h,w);box.append(fig(paint(g||Z,h,w,'mask'),'Source image<br><span>'+(g?'red: given mask':'no given mask')+'</span>'));
- for(const[d,t,u]of[[meanDiff(P.map(p=>[p[0]<0?Z:S[p[0]],p[1]<0?Z:T[p[1]]]),n),'Full prompt, every token','aligned word by word'],[meanDiff(all,n),'All content words (MLN)',words(M.src,cs)+' → '+words(M.tgt,ct)],[meanDiff(shP.map(p=>[S[p[0]],T[p[1]]]),n),'Shared words only',words(M.src,shP.map(p=>p[0]))],[E,'Changed words only',words(M.src,rem)+' → '+words(M.tgt,add)]])box.append(fig([paint(d,h,w),paint(thr(d),h,w,'mask')],`${t}<br><span>${u}</span>`));
+ for(const[d,t,u]of[[meanDiff(P.map(p=>[p[0]<0?Z:S[p[0]],p[1]<0?Z:T[p[1]]]),n),'Full prompt, every token','aligned word by word'],[meanDiff(all,n),'All content words (MLN)',words(M.src,cs)+' → '+words(M.tgt,ct)],[meanDiff(shP.map(p=>[S[p[0]],T[p[1]]]),n),'Shared words only',words(M.src,shP.map(p=>p[0]))],[E,'Changed words only',words(M.src,rem)+' → '+words(M.tgt,add)]])box.append(fig([paint(view(d),h,w),paint(thr(d),h,w,'mask')],`${t}<br><span>${u}</span>`));
  const K=$('toks');K.innerHTML='';const rows=[['Source prompt: '+esc(M.src.prompt),0],['Target prompt: '+esc(M.tgt.prompt),1],['Absolute difference',2]];
  for(const[t,k]of rows){const H=document.createElement('p');H.innerHTML=t;H.style.margin='10px 0 4px';const r=document.createElement('div');r.className='row';
   for(const[i,j,same]of P){const a=i<0?Z:S[i],b=j<0?Z:T[j],v=k==0?a:k==1?b:absd(a,b),m=mx(v),name=k==0?(i<0?'—':nm(M.src.tokens[i])):k==1?(j<0?'—':nm(M.tgt.tokens[j])):[i<0?'—':nm(M.src.tokens[i]),j<0?'—':nm(M.tgt.tokens[j])].filter((x,q,z)=>z.indexOf(x)==q).join(' → ');
-   r.append(fig(paint(div(v,$('norm').value=='pair'?Math.max(mx(a),mx(b)):m),h,w),`<b class="${same?'':'chg'}">${name}</b> <span>${m.toFixed(3)}</span>`))}K.append(H,r)}}
+   r.append(fig(paint($('norm').value=='stretch'?st(v):div(v,$('norm').value=='pair'?Math.max(mx(a),mx(b)):m),h,w),`<b class="${same?'':'chg'}">${name}</b> <span>${m.toFixed(3)}</span>`))}K.append(H,r)}}
 $('case').onchange=loadCase;$('mode').onchange=loadMode;let raf;for(const i of['scale','b0','b1','q','roi','norm','w'])$(i).oninput=()=>{cancelAnimationFrame(raf);raf=requestAnimationFrame(draw)};
 (async()=>{try{const c=await(await get('cases.json')).json();if(!c.length)throw Error('no cases dumped yet');for(const x of c)$('case').add(new Option(x,x));await loadCase()}catch(e){$('err').textContent=e.message}})();
 </script></html>
