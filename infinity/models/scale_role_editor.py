@@ -36,15 +36,28 @@ class ScaleRoleConfig:
     # all scale numbers are 1-based
     source_scales: int = 3          # copied from the source; 0 for colour edits, 4 blocks new poses
     # regions
+    grow_added: float = 0.15        # the same when retain_object is false
     grow: float = 0.15              # how far the object may leave the mask, share of image width
     object_start: int = 3           # first scale that looks for the object; above 3, the canvas is open before
     object_end: int = 8             # last one; the regions are frozen afterwards
     object_threshold: float = 0.45  # object-word attention that counts as object, 0..1
+    object_low: float = 0.2         # weaker cells joined to the object also count (thin legs, tails)
     margin: float = 0.02            # editable rim around mask + object, share of image width
     attn_blocks: Sequence[int] = tuple(range(3, 16))  # 0-based blocks for the object words
     # source look
     look: float = 1.0               # weight of source-object cells (retain_object only); 1 = equal
     look_start: int = 3             # first scale that reads the source object
+    look_position: float = 1.0      # share of the position angles used when reading the source, before
+    look_position_late: float = 1.0 # and from split_start (SynPS): 1 = same place, 0 = content only
+    look_blocks: Sequence[int] = tuple(range(32))  # blocks that read the source
+    plate_start: int = 5            # first scale at which uncovered cells return to the plate
+    first_fit: float = 0.0          # fit_scale of the first free scale; 0 = same as the others
+    tone: float = 0.0               # pull the object's mean features to the source object's, 0..1
+    tone_scales: Sequence[int] = (5, 6, 7, 8)
+    inner_scales: int = 0           # inside the mask, copy the source up to this scale
+    match_blocks: Sequence[int] = (5, 6, 7, 8, 13, 14, 15)  # blocks whose attention finds the same part
+    sampled: Sequence[int] = ()     # scales <= fit_end that draw bits at random (different drafts)
+    refine_from: int = 8            # second pass: first scale drawn again on top of the placed draft
     look_background: float = 1.0    # weight of source-background cells for uncovered cells
     split_start: int = 6            # before this scale the regions are too coarse to tell apart:
                                     # the whole area reads the object, nothing reads background
@@ -53,6 +66,7 @@ class ScaleRoleConfig:
     source_rho: float = 0.80
     fit_scale: float = 0.05
     cfg: float = 4.0
+    away: float = 0.0               # push away from the source prompt; falls to 0 at the last scale
     tau: float = 0.5
     top_k: int = 900
     top_p: float = 0.97
@@ -94,9 +108,14 @@ def _touching(area: torch.Tensor, core: torch.Tensor) -> torch.Tensor:
     return torch.from_numpy(np.isin(lab, keep) & (lab > 0)).to(area.device).float()
 
 
-def find_object(att: torch.Tensor, canvas: torch.Tensor, core: torch.Tensor, threshold: float):
-    """Object region (128x128, 0/1) from a smoothed 0..1 attention map; parts must touch the mask."""
-    return _touching((att > threshold).float() * canvas, core)
+def find_object(att, canvas, core, high, low=None):
+    """Object region (0/1) from a 0..1 attention map: strong cells, plus weaker cells joined to them,
+    without holes. Strong parts must touch the mask."""
+    from scipy.ndimage import binary_fill_holes
+    strong = _touching((att > high).float() * canvas, core)
+    if low is not None and low < high and bool(strong.any()):
+        strong = _touching((att > low).float() * canvas, strong)
+    return torch.from_numpy(binary_fill_holes(strong.cpu().numpy() > 0)).to(att.device).float()
 
 
 class _Look:
@@ -105,11 +124,36 @@ class _Look:
     Source cells are positions in the cached prefix of all scales so far.
     """
 
-    def __init__(self, banks):
+    def __init__(self, banks, turn=None, start=0):
+        self.turn, self.start = turn, start              # extra rotation for source reading
         self.banks = [(w, b) for w, b in banks if float(w.max()) > 0 and b.numel()]
 
 
-def _self_attention(sa, x, sched, rope_grid, si, look: Optional[_Look]):
+def _turn(sched, weight, head_dim, device):
+    """cos/sin [2, cells, head_dim/2] that change full position angles into weight * angles."""
+    if weight == 1:
+        return None
+    half = head_dim // 2
+    freq = 1.0 / (10000.0 ** (torch.arange(0, half, 2, device=device).float() / half))
+    _, H, W = sched[-1]
+    out = []
+    for _, h, w in sched:
+        y = (torch.arange(h, device=device) * (H / h)).round()
+        x = (torch.arange(w, device=device) * (W / w)).round()
+        ang = torch.cat([(y[:, None] * freq)[:, None].expand(h, w, -1),
+                         (x[:, None] * freq)[None].expand(h, w, -1)], -1)
+        out.append(ang.reshape(h * w, -1))
+    ang = torch.cat(out) * (weight - 1)
+    return torch.stack([ang.cos(), ang.sin()])
+
+
+def _rotate(x, cs):
+    a, b = x.reshape(*x.shape[:-1], -1, 2).unbind(-1)
+    c, s = cs.to(x.dtype)
+    return torch.stack([c * a - s * b, s * a + c * b], -1).reshape(x.shape)
+
+
+def _self_attention(sa, x, sched, rope_grid, si, look: Optional[_Look], match=None):
     if getattr(sa, 'using_flash', False):
         raise RuntimeError('scale-role editing expects the non-flash attention layout')
     B, L, C = x.shape
@@ -126,12 +170,20 @@ def _self_attention(sa, x, sched, rope_grid, si, look: Optional[_Look]):
         q, k, v = q.contiguous(), k.contiguous(), v.contiguous()
     q, k = apply_rotary_emb(q, k, sched, rope_grid, sa.pad_to_multiplier,
                             sa.rope2d_normalized_by_hw, si)
+    if match is not None and B > 2:                              # where is each edited cell in the source?
+        t = match['turn']
+        a = _rotate(q[:1], t) @ _rotate(k[2:3], t).transpose(-1, -2) * sa.scale
+        match['sum'] = match.get('sum', 0) + a.softmax(-1).mean((0, 1)).float()
     if sa.caching:
         if sa.cached_k is None:
             sa.cached_k, sa.cached_v = k, v
         else:
-            k = sa.cached_k = torch.cat((sa.cached_k, k), dim=2)
-            v = sa.cached_v = torch.cat((sa.cached_v, v), dim=2)
+            k = torch.cat((sa.cached_k, k), dim=2)
+            v = torch.cat((sa.cached_v, v), dim=2)
+            if si < len(sched) - 1:                              # nothing reads the last scale's cache
+                sa.cached_k, sa.cached_v = k, v
+            else:
+                sa.cached_k = sa.cached_v = None
     if look is None or not look.banks or B < 3:
         out = sdpa(query=q, key=k, value=v, scale=sa.scale, attn_mask=None, dropout_p=0)
     else:
@@ -143,15 +195,26 @@ def _self_attention(sa, x, sched, rope_grid, si, look: Optional[_Look]):
             vs.append(v[2:3, :, cells].expand(2, -1, -1, -1))
             b = torch.where(weight > 1e-3, weight.clamp_min(1e-3).log(), float('-inf'))
             bias.append(b.to(q.dtype)[:, None].expand(L, cells.numel()))
+        qe = q[:2]
+        if look.turn is not None:
+            # Two position codes in one softmax: own cells use the first half, source cells the second.
+            qe = torch.cat([qe, _rotate(qe, look.turn[:, look.start:look.start + L])], -1)
+            ks = [torch.cat([ks[0], torch.zeros_like(ks[0])], -1)] + [
+                torch.cat([torch.zeros_like(kk), _rotate(kk, look.turn[:, c])], -1)
+                for kk, (_, c) in zip(ks[1:], look.banks)]
+        ke, ve, be = torch.cat(ks, 2), torch.cat(vs, 2), torch.cat(bias, 1)
+        del ks, vs, bias
         out = torch.cat([
-            sdpa(query=q[:2], key=torch.cat(ks, 2), value=torch.cat(vs, 2), scale=sa.scale,
-                 attn_mask=torch.cat(bias, 1)[None, None], dropout_p=0),
+            torch.cat([sdpa(query=qe[:, :, a:a + 512], key=ke, value=ve, scale=sa.scale,   # in pieces:
+                            attn_mask=be[None, None, a:a + 512], dropout_p=0)              # less memory
+                       for a in range(0, L, 512)], 2),
             sdpa(query=q[2:], key=k[2:], value=v[2:], scale=sa.scale, attn_mask=None, dropout_p=0)])
     out = out.transpose(1, 2).reshape(B, L, C)
     return sa.proj_drop(sa.proj(out))
 
 
-def _forward(model, x, gss, sched, rope_grid, si, packed, look, words=None, kvp_t=None, blocks=()):
+def _forward(model, x, gss, sched, rope_grid, si, packed, look, words=None, kvp_t=None, blocks=(),
+             match=None):
     """One scale through all blocks. Returns features and the object-word attention [L] or None."""
     att, n_att, li = None, 0, 0
     for ci, chunk in enumerate(_chunks(model)):
@@ -161,7 +224,8 @@ def _forward(model, x, gss, sched, rope_grid, si, packed, look, words=None, kvp_
             with torch.autocast('cuda', enabled=False):
                 g1, g2, s1, s2, b1, b2 = (blk.ada_gss + gss).float().unbind(2)
             h = _self_attention(blk.sa, blk.ln_wo_grad(x.float()) * s1.add(1) + b1,
-                                sched, rope_grid, si, look)
+                                sched, rope_grid, si, look if look and li in look.blocks else None,
+                                match if match and li in match['blocks'] else None)
             x = x + blk.drop_path(h.float() * g1)
             xn = blk.ca_norm(x)
             if words and li in blocks:
@@ -183,9 +247,16 @@ def _drop_source_row(model):
 @torch.no_grad()
 def scale_role_edit(model, vae, sched, vae_sched, src_bits, src_text, tgt_text, mask_hw,
                     cfg: ScaleRoleConfig, *, retain_object: bool, object_words: Sequence[int],
-                    background_edit: bool = False):
+                    background_edit: bool = False, recon=None, plate_bits=None, back_image=None, cutout=None,
+                    draft_bits=None, draft_mask=None):
     """Edit one image. `object_words`: token positions of the edited object in the target prompt.
 
+    plate_bits: tokens of the source with the old object removed (clean_plate). Cells inside the mask
+    that the new object does not cover return to it; without it they are drawn by the model.
+    draft_bits, draft_mask: second pass. Tokens of the placed draft are copied before refine_from,
+    and the object region is fixed to draft_mask.
+    cutout: optional function (image, outline, attention) -> sharp object mask, used after object_end.
+    recon: decoded source from an earlier run, to skip one decode.
     background_edit: the mask is the background, so the whole mask is redrawn, nothing outside it,
     and no source look is used.
     """
@@ -198,11 +269,15 @@ def scale_role_edit(model, vae, sched, vae_sched, src_bits, src_text, tgt_text, 
     if not bool(mask.any()):
         raise ValueError('empty edit mask')
     core = (_grid(mask, 128, 128) > 0).float()                   # regions live on a 128x128 grid
-    canvas = _dilate(core, int(round(cfg.grow * 128)))
+    canvas = _dilate(core, int(round((cfg.grow if retain_object else cfg.grow_added) * 128)))
     rim = 0 if background_edit else int(round(cfg.margin * 128))
     obj = core.clone()                                           # until attention says otherwise
     # Until the first look, leave the object room to settle.
-    area = canvas.clone() if cfg.object_start > max(3, cfg.source_scales + 1) else _dilate(core, rim)
+    if draft_bits is not None:
+        obj = (_grid(draft_mask.to(dev).float(), 128, 128) > 0.3).float()
+        d_codes = [_codes_from_bits(vae, draft_bits[k].to(dev).reshape(1, 1, h, w, -1))
+                   for k, (_, h, w) in enumerate(vae_sched)]
+    area = _dilate(obj, 1) if draft_bits is not None else canvas.clone() if cfg.object_start > max(3, cfg.source_scales + 1) else _dilate(core, rim)
     retain = bool(retain_object) and not background_edit
     w_bg = 0.0 if background_edit else float(cfg.look_background)
 
@@ -212,6 +287,9 @@ def scale_role_edit(model, vae, sched, vae_sched, src_bits, src_text, tgt_text, 
     enc = [tuple(t.float() for t in encode_text(model, kv)) for kv in (kv_t, kv_n, src_text[0])]
     cond = torch.cat([c for c, _ in enc])
     kvps = [k for _, k in enc]
+    away = float(cfg.away)
+    if away > 0:
+        cond, kvps = torch.cat([cond, cond[2:3]]), kvps + [kvps[2]]
     with torch.autocast('cuda', enabled=False):
         gss = model.shared_ada_lin(cond).float().contiguous()
     packed = pack_kv(kvps)
@@ -222,6 +300,27 @@ def scale_role_edit(model, vae, sched, vae_sched, src_bits, src_text, tgt_text, 
     ups = [_upsample_codes(c, vae_sched[-1], up_mode) for c in codes]
     src_total = torch.stack(ups).sum(0)
 
+    base = src_total                                             # what non-object cells return to
+    if plate_bits is not None:
+        plate = torch.stack([_upsample_codes(_codes_from_bits(
+            vae, plate_bits[k].to(dev).reshape(1, 1, h, w, -1)), vae_sched[-1], up_mode)
+            for k, (_, h, w) in enumerate(vae_sched)]).sum(0)
+        near = (_grid(_dilate(core, 4), fh, fw) > 0).to(plate).view(1, 1, 1, fh, fw)
+        if draft_bits is not None:                               # the placed draft already is the full scene
+            near = torch.ones_like(near)
+        base = src_total + near * (plate - src_total)
+
+    def decode(z):
+        im = ((vae.decode(z.squeeze(-3)) + 1) / 2)[0].permute(1, 2, 0)
+        return im.float().mul(255).clamp(0, 255)
+
+    sharp = shade = None
+    before = sum(a * b for _, a, b in sched[:cfg.object_end - 1])
+    here = sched[cfg.object_end - 1][1] * sched[cfg.object_end - 1][2]
+    match = dict(blocks=set(cfg.match_blocks),
+                 turn=_turn(sched, 0.3, _chunks(model)[0][0].sa.head_dim, dev)[:, before:before + here])
+    dim = _chunks(model)[0][0].sa.head_dim
+    turns = [_turn(sched, w, dim, dev) for w in (cfg.look_position, cfg.look_position_late)]
     seen = None                                                  # running attention map
     info, maps = [], {}
     summed = summed_src = None
@@ -233,7 +332,7 @@ def scale_role_edit(model, vae, sched, vae_sched, src_bits, src_text, tgt_text, 
             _, vh, vw = vae_sched[si]
             L = ph * pw
             rows = x.shape[0]
-            finding = (not background_edit and bool(words) and scale > cfg.source_scales
+            finding = (draft_bits is None and not background_edit and bool(words) and scale > cfg.source_scales
                        and cfg.object_start <= scale <= cfg.object_end)
             look = None
             if rows > 2 and scale > cfg.source_scales and not background_edit:
@@ -246,17 +345,22 @@ def scale_role_edit(model, vae, sched, vae_sched, src_bits, src_text, tgt_text, 
                     (on * _grid(obj if split else area, ph, pw).reshape(-1),
                      cells(mask, lambda g: g > 0.5)),
                     (bg * _grid(core * (1 - obj), ph, pw).reshape(-1),
-                     cells(core, lambda g: g == 0))])
+                     cells(core, lambda g: g == 0))],
+                    turns[split], sum(a * b for _, a, b in sched[:si]))
+                look.blocks = set(cfg.look_blocks)
             x, att = _forward(model, x.float(), gss[:rows], sched, model.rope2d_freqs_grid, si,
-                              packed, look, words if finding else None, kvps[0], cfg.attn_blocks)
+                              packed, look, words if finding else None, kvps[0], cfg.attn_blocks,
+                              match if scale == cfg.object_end and retain else None)
 
             if att is not None:
                 now = _smooth_up(_rescale(att.reshape(ph, pw), _grid(canvas, ph, pw) > 0), 128, 128)
                 seen = now if seen is None else 0.4 * seen + 0.6 * now
-                found = find_object(seen, canvas, core, cfg.object_threshold)
+                found = find_object(seen, canvas, core, cfg.object_threshold, cfg.object_low)
                 if bool(found.any()):
                     obj = found
-                    area = _dilate(torch.maximum(core, obj), rim)
+                    drawn = (obj if plate_bits is not None and scale >= cfg.plate_start
+                             else torch.maximum(core, obj))
+                    area = _dilate(drawn, rim)
                 maps[scale] = dict(attention=seen.cpu().numpy(), object=obj.cpu().numpy(),
                                    area=area.cpu().numpy())
 
@@ -264,17 +368,25 @@ def scale_role_edit(model, vae, sched, vae_sched, src_bits, src_text, tgt_text, 
             summed_src = ups[si] if summed_src is None else summed_src + ups[si]
             rec = dict(scale=scale, grid=[ph, pw])
 
-            if scale <= cfg.source_scales:
+            if draft_bits is not None and scale < cfg.refine_from:
+                rec['job'] = 'draft'
+                codes_edit = d_codes[si]
+            elif scale <= cfg.source_scales:
                 rec['job'] = 'scene'
                 codes_edit = codes[si]
             else:
                 lg = model.get_logits(x, cond[:rows]).float()
                 nb = lg.shape[-1] // 2
                 tau = max(float(cfg.tau), 1e-8)
-                mix = (cfg.cfg * lg[0:1] + (1 - cfg.cfg) * lg[1:2]) / tau
+                mix = cfg.cfg * lg[0:1] + (1 - cfg.cfg) * lg[1:2]
+                if rows > 3:
+                    mix = mix + away * (1 - si / (n - 1)) * (lg[0:1] - lg[3:4])
+                mix = mix / tau
                 r = _vae_bits_to_token_bits(r_vae, model).to(dev).float().reshape(L, nb)
                 p1 = lambda row: lg[row].reshape(L, nb, 2).softmax(-1)[..., 1]
-                gate = _source_fit_gate(p1(0), p1(2), r, cfg.fit_scale) if rows > 2 else None
+                gate = _source_fit_gate(
+                    p1(0), p1(2), r, cfg.first_fit if cfg.first_fit > 0
+                    and scale == cfg.source_scales + 1 else cfg.fit_scale) if rows > 2 else None
                 if scale <= cfg.fit_end and gate is not None:
                     rec['job'] = 'shape'
                     # Object cells outside the mask hold only background bits: nothing to keep.
@@ -283,6 +395,9 @@ def scale_role_edit(model, vae, sched, vae_sched, src_bits, src_text, tgt_text, 
                     q = mix.reshape(L, nb, 2).softmax(-1)[..., 1]
                     anchor = torch.where(r > 0.5, cfg.source_rho, 1 - cfg.source_rho)
                     bits = anchor + g * (q - anchor)
+                    if scale in cfg.sampled:
+                        gen = torch.Generator().manual_seed(1000 * int(cfg.seed) + si)
+                        bits = (torch.rand(bits.shape, generator=gen).to(dev) < bits).float()
                 else:
                     rec['job'] = 'detail'
                     bits = _sample_bits(mix, ph, pw, nb, tau=1.0, top_k=int(cfg.top_k),
@@ -291,18 +406,48 @@ def scale_role_edit(model, vae, sched, vae_sched, src_bits, src_text, tgt_text, 
                     bits.reshape(L, nb), model, ph, pw))
 
                 # Background: the bits that close the remaining gap to the source.
-                rest = src_total if summed is None else src_total - summed
+                rest = base if summed is None else base - summed
                 rest = F.interpolate(rest, size=(1, vh, vw), mode=down_mode)
                 back = _codes_from_bits(vae, (rest.permute(0, 2, 3, 4, 1) > 0).float())
                 cell = (_grid(area, ph, pw) > 0).float()
                 cell = F.interpolate(cell[None, None], size=(vh, vw), mode='nearest')
                 cell = cell.reshape(1, 1, 1, vh, vw).to(back)
                 codes_edit = cell * codes_new + (1 - cell) * back
+                if scale <= cfg.inner_scales:                    # keep the body, free the surroundings
+                    keep = F.interpolate((_grid(mask, ph, pw) > 0.5).float()[None, None],
+                                         size=(vh, vw), mode='nearest').reshape(1, 1, 1, vh, vw)
+                    codes_edit = keep * codes[si] + (1 - keep) * codes_edit
                 rec['object'] = round(float(obj.mean()), 4)
                 rec['area'] = round(float(area.mean()), 4)
                 rec['outside_mask'] = round(float((obj * (1 - core)).mean()), 4)
             up = _upsample_codes(codes_edit, vae_sched[-1], up_mode)
             summed = up if summed is None else summed + up
+            if retain and cfg.tone > 0 and scale in cfg.tone_scales:
+                ob = (_grid(obj * area, fh, fw) > 0.5).to(summed).view(1, 1, 1, fh, fw)
+                ms = (_grid(mask, fh, fw) > 0.5).to(summed).view(1, 1, 1, fh, fw)
+                mean = lambda z, m: (z * m).sum((-1, -2), keepdim=True) / m.sum().clamp_min(1)
+                summed = summed + cfg.tone * ob * (mean(summed_src, ms) - mean(summed, ob))
+            if cutout is not None and plate_bits is not None and scale == cfg.object_end and seen is not None:
+                back_image = decode(base) if back_image is None else back_image.to(dev).float()
+                draft = decode(base + (_grid(area, fh, fw) > 0).to(summed) * (summed - base))
+                sharp = cutout(draft.round().to(torch.uint8).cpu().numpy(), obj.cpu(), seen.cpu())
+                if sharp is not None:
+                    sharp = sharp.to(dev)
+                    obj = (_grid(sharp, 128, 128) > 0.3).float()
+                    area = _dilate(obj, 1)
+                    # keep shadows, drop light halos: only darkening is taken over to the background
+                    lum = lambda z: F.avg_pool2d((z.mean(-1) * (1 - sharp))[None, None], 31, 1, 15,
+                                                 count_include_pad=False)[0, 0]
+                    shade = ((lum(draft) + 4) / (lum(back_image) + 4)).clamp(0.45, 1)
+                    shade = torch.where(shade > 0.93, torch.ones_like(shade), shade)
+                    # a shadow lies around the feet: nothing above the lower quarter of the object
+                    ys = sharp.amax(1).nonzero()[:, 0].float()
+                    top, bottom = float(ys.min()), float(ys.max())
+                    row = torch.arange(H, device=dev).float()
+                    foot = ((row - (bottom - 0.3 * (bottom - top))) / (0.1 * (bottom - top) + 1)).clamp(0, 1)
+                    shade = 1 - (1 - shade) * foot[:, None]
+                    shade = F.avg_pool2d(shade[None, None], 31, 1, 15, count_include_pad=False)[0, 0]
+                rec['cutout'] = sharp is not None
             info.append(rec)
             if scale == n or (cfg.stop_scale and scale >= cfg.stop_scale):
                 break
@@ -310,7 +455,7 @@ def scale_role_edit(model, vae, sched, vae_sched, src_bits, src_text, tgt_text, 
             keep_s = (scale + 1 <= cfg.fit_end or retain or w_bg > 0)
             if rows > 2 and keep_s:
                 tok_s = bits_to_tokens(model, summed_src, vae_sched[si + 1], up_mode)
-                x = torch.cat([tok, tok, tok_s])
+                x = torch.cat([tok, tok, tok_s] + [tok] * (rows > 3))
             else:
                 if rows > 2:
                     _drop_source_row(model)
@@ -321,18 +466,27 @@ def scale_role_edit(model, vae, sched, vae_sched, src_bits, src_text, tgt_text, 
 
     # Finish: the source everywhere outside the area, first in features, then in pixels.
     g_feat = (_grid(area, fh, fw) > 0).to(summed)
-    out = src_total + g_feat.view(1, 1, 1, fh, fw) * (summed - src_total)
+    out = base + g_feat.view(1, 1, 1, fh, fw) * (summed - base)
 
-    def decode(z):
-        im = ((vae.decode(z.squeeze(-3)) + 1) / 2)[0].permute(1, 2, 0)
-        return im.float().mul(255).clamp(0, 255)
-
-    recon, edited = decode(src_total), decode(out)
+    recon = decode(src_total) if recon is None else recon.to(dev).float()
+    if plate_bits is None:
+        back_image = recon
+    else:
+        back_image = decode(base) if back_image is None else back_image.to(dev).float()
+    edited = decode(out)
     h, w = edited.shape[:2]
     soft = _smooth_up(area, h, w)[..., None].to(edited)
     if background_edit:                                          # exact mask, never the object
         soft = F.interpolate(mask[None, None], size=(h, w), mode='nearest')[0, 0][..., None].to(edited)
-    edited = edited * soft + recon * (1 - soft)
+    if draft_bits is not None:
+        sharp = draft_mask.to(edited).float()
+        shade = torch.ones_like(sharp)
+    if sharp is not None:
+        soft = F.avg_pool2d(F.max_pool2d(sharp[None, None], 7, 1, 3), 7, 1, 3)[0, 0][..., None].to(edited)
+        back_image = back_image * shade[..., None]
+    edited = edited * soft + back_image * (1 - soft)
     to8 = lambda t: t.round().to(torch.uint8).cpu().numpy()
-    return dict(edited=to8(edited), recon=to8(recon), scales=info, maps=maps,
+    extra = dict(sharp=sharp, shade=shade, draft=edited, match=match.get('sum'), back_f=back_image,
+                 grid=sched[cfg.object_end - 1][1:])
+    return dict(extra=extra, edited=to8(edited), recon=to8(recon), back=to8(back_image), cutout=sharp is not None, scales=info, maps=maps,
                 area=(soft[..., 0].cpu().numpy() * 255).astype(np.uint8))

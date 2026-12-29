@@ -8,6 +8,7 @@ sys.path[:0] = [ROOT, os.path.join(ROOT, 'tools')]
 from test_pie_space_var import _install_stubs
 
 _install_stubs()
+from dataclasses import replace
 from functools import partial
 
 import numpy as np
@@ -18,6 +19,8 @@ import torch.nn.functional as F
 from infinity.models.basic import AdaLNBeforeHead, CrossAttnBlock
 from infinity.models.scale_role_editor import (ScaleRoleConfig, _touching, find_object,
                                                scale_role_edit)
+from infinity.models.object_place import match_colour
+from infinity.models.scale_role_pipeline import edit_image, edit_kind, recipe
 
 C, T5, NB = 16, 8, 4
 SCHED = [(1, s, s) for s in (1, 2, 4, 6, 8, 12, 16, 20, 24)]
@@ -86,6 +89,39 @@ def encode(z):
     return bits
 
 
+class Encoder(VAE):
+    """Tiny tokenizer that can also encode an image."""
+    def encode(self, x, scale_schedule):
+        z = F.interpolate(x, size=(24, 24), mode='area')
+        return None, None, None, encode(torch.cat([z, z[:, :1]], 1)[:, :, None])
+
+
+def box_cutout(image, *args, **kwargs):
+    m = torch.zeros(96, 96)
+    m[30:70, 30:66] = 1
+    return m
+
+
+def pipeline_test(model, vae, src, tgt):
+    cases = [('standing dog', 'sitting dog', 'dog', True, 'move'),
+             ('tennis ball', 'tomato', 'tomato', False, 'replace'),
+             ('a cat', 'a cat with a hat', 'hat', False, 'add')]
+    image = torch.rand(3, 96, 96) * 2 - 1
+    mask = torch.zeros(96, 96)
+    mask[36:60, 36:60] = 1
+    assert edit_kind('a', 'b', '', True, background=True) == 'background'
+    for s, t, o, retain, kind in cases:
+        assert edit_kind(s, t, o, retain) == kind
+        cfg = replace(recipe(kind), attn_blocks=(0, 1), look_blocks=(0, 1), match_blocks=(0, 1), top_k=0)
+        r = edit_image(model, Encoder(), SCHED, image, src, tgt, mask, kind=kind, object_words=[1, 2],
+                       cutout=box_cutout, seeds=(0, 1), config=cfg)
+        assert r['edited'].shape == (96, 96, 3) and len(r['drafts']) == (0 if kind == 'add' else 2)
+    grey = torch.full((96, 96, 3), 60.)
+    red = torch.zeros(96, 96, 3) + torch.tensor([200., 40., 40.])
+    got = match_colour(grey, mask, red, mask, 1.0)
+    assert (got[48, 48] - red[0, 0]).abs().max() < 1 and (got[0, 0] == grey[0, 0]).all()
+
+
 def main():
     torch.manual_seed(0)
     model, vae = Model().eval(), VAE()
@@ -124,6 +160,8 @@ def main():
     assert len(run(stop_scale=6)['scales']) == 6
     assert run(source_scales=0)['scales'][0]['job'] == 'shape'
     assert run(retain=False, look_background=0.)['scales'][-1]['job'] == 'detail'   # S pass dropped
+
+    pipeline_test(model, vae, src, tgt)
 
     t = torch.zeros(8, 8)
     t[0, 0] = t[4, 4] = t[4, 5] = 1
