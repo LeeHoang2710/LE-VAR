@@ -49,3 +49,5 @@ wandb
 !datasets/
 !datasets/final_dataset_IMBA/
 !datasets/final_dataset_IMBA/**
+external/
+outputs/
