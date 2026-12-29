@@ -108,6 +108,7 @@ def test_space_var_mock():
         def __init__(self):
             self.lfq = LFQ()
             self.z_interplote_up = 'trilinear'
+            self.z_interplote_down = 'area'
 
     class FakeVAE(nn.Module):
         def __init__(self):
@@ -235,6 +236,20 @@ def test_space_var_mock():
                                  src_bits, src_cond, tgt_cond, mask, cfg_nod)
         assert out_nod['edited'].shape == (16, 16, 3)
         assert 'dyn_support_mean' not in out_nod['scales'][2]
+
+    # Closed loop: outside the mask every pixel is the source reconstruction.
+    cfg_l = SpaceVarConfig(edit_end=2, gate_mode='fit', edit_strength=1.0, full_cells=True,
+                           closed_loop=True, source_scales=1, pixel_gate=True,
+                           use_dynamic_mask=False, use_cgma=False, top_k=0, seed=0)
+    out_l = space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
+                           src_cond, tgt_cond, mask, cfg_l)
+    keep = mask.cpu().numpy() < 0.5
+    assert keep.any()
+    assert (out_l['edited'][keep] == out_l['recon'][keep]).all()
+    # An empty mask changes nothing.
+    out_0 = space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
+                           src_cond, tgt_cond, torch.zeros_like(mask), cfg_l)
+    assert (out_0['edited'] == out_0['recon']).all()
 
 
 if __name__ == '__main__':

@@ -134,6 +134,10 @@ esac
   --contrast_gate "${CONTRAST_GATE:-0.05}" \
   --use_soft_edit "${USE_SOFT_EDIT:-1}" \
   --use_residual_gate "${USE_RESIDUAL_GATE:-1}" \
+  --full_cells "${FULL_CELLS:-0}" \
+  --closed_loop "${CLOSED_LOOP:-0}" \
+  --source_scales "${SOURCE_SCALES:-0}" \
+  --pixel_gate "${PIXEL_GATE:-0}" \
   --use_dynamic_mask "${USE_DYNAMIC_MASK:-1}" \
   --dyn_start "${DYN_START:-3}" \
   --dyn_tau "${DYN_TAU:-0.50}" \

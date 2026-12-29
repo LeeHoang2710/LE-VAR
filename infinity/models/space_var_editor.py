@@ -53,11 +53,16 @@ from infinity.models.mln_mask import (
 class SpaceVarConfig:
     edit_end: int = 7                   # 1-based last edit scale; scales edit_end+1..K refine
     source_rho: float = 0.80            # source-bit anchor probability
-    gate_mode: str = 'shift'            # 'shift' (new) or 'contrast' (previous best)
+    gate_mode: str = 'shift'            # 'shift', 'contrast' (previous best) or 'fit'
+    full_cells: bool = False            # edit weight 1 for every cell the mask touches
     edit_strength: float = 0.5          # contrast mode only: blend strength
-    contrast_gate: float = 0.05         # contrast mode only: prompt-contrast gate scale
+    contrast_gate: float = 0.05         # contrast/fit modes: gate scale
     use_soft_edit: bool = True          # continuous expected-bit edit state
     use_residual_gate: bool = True
+    closed_loop: bool = False           # re-encode cells outside the mask toward the source
+    source_scales: int = 0              # closed loop only: copy this many first scales
+    pixel_gate: bool = False            # keep the decoded source at every pixel outside the mask
+    stop_scale: int = 0                 # quick trials: decode after this 1-based scale (0 = all)
     use_dynamic_mask: bool = True       # expand target support outside source mask
     dyn_start: int = 3                  # 1-based first scale where dynamic support applies
     dyn_tau: float = 0.50               # token demand threshold for demand expansion
@@ -99,6 +104,28 @@ class MaskPyramid:
 
     def final(self, vh: int, vw: int) -> torch.Tensor:
         return self.at(vh, vw)
+
+
+def _source_fit_gate(q_t, q_ref, src_tok, scale: float):
+    """How much worse the source bit fits the edit than it fitted the original image.
+
+    q_t: P(bit=1 | target prompt, edited prefix); q_ref: P(bit=1 | source prompt, source prefix).
+    Returns 0 where the source bit still fits (keep it) and 1 where it no longer does.
+    """
+    fit_ref = torch.where(src_tok > 0.5, q_ref, 1.0 - q_ref)
+    fit_t = torch.where(src_tok > 0.5, q_t, 1.0 - q_t)
+    drop = (fit_ref - fit_t).clamp_min(0.0)
+    return (drop / float(scale)).clamp(0.0, 1.0) if float(scale) > 0 else (drop > 0).to(drop)
+
+
+def _keep_outside(edited, recon, mask):
+    """Both decoded from the VAE; the 1-px blend stays inside the given mask."""
+    m = mask.detach().float()
+    if tuple(m.shape) != tuple(edited.shape[:2]):
+        m = F.interpolate(m[None, None], size=edited.shape[:2], mode='nearest')[0, 0]
+    m = (m > 0.5).float()
+    k = (m * F.avg_pool2d(m[None, None], 3, 1, 1, count_include_pad=False)[0, 0]).cpu().numpy()[..., None]
+    return np.round(edited * k + recon * (1.0 - k)).astype(np.uint8)
 
 
 def _token_target_support(u, tau: float):
@@ -251,6 +278,8 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
     The retain_object flag is intentionally not used: the same rule applies to all cases.
     """
     device = src_bits[0].device
+    if cfg.source_scales and not cfg.closed_loop:
+        raise ValueError('source_scales needs closed_loop')
     n = len(scale_schedule)
     edit_end = max(1, min(int(cfg.edit_end), n))
     edit_si_end = edit_end                   # si < edit_end are edit scales (1-based 1..edit_end)
@@ -280,11 +309,13 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
     cond_tgt, cond_null, cond_src = cond_tgt.float(), cond_null.float(), cond_src.float()
     kvp_tgt, kvp_null, kvp_src = kvp_tgt.float(), kvp_null.float(), kvp_src.float()
     gate_mode = str(cfg.gate_mode).lower()
-    if gate_mode not in ('shift', 'contrast'):
+    if gate_mode not in ('shift', 'contrast', 'fit'):
         raise ValueError(f'unknown gate_mode: {cfg.gate_mode}')
     use_contrast = gate_mode == 'contrast'
-    # Row S (source prefix) is needed only when CGMA source attention is enabled.
-    use_source_row = bool(cfg.use_cgma) and float(cfg.cgma_lambda) > 0
+    use_fit = gate_mode == 'fit'
+    # Row S (source prefix) is needed by CGMA source attention and by the fit gate.
+    use_cgma = bool(cfg.use_cgma) and float(cfg.cgma_lambda) > 0
+    use_source_row = use_cgma or use_fit
     # contrast: E(target), U(null), C(source-on-edit-prefix) [, S(source prefix)]
     # shift:    E(target), U(null) [, S(source prefix)]
     row_conds = [cond_tgt, cond_null]
@@ -300,6 +331,12 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
         gss = model.shared_ada_lin(cond_rows.float()).float().contiguous()
     packed_rows = pack_kv(row_kvs)
     src_row = (len(row_conds) - 1) if use_source_row else -1
+
+    src_total = None
+    for k, (_, h_k, w_k) in enumerate(vae_scale_schedule):
+        up_k = _upsample_codes(_codes_from_bits(
+            vae, src_bits[k].to(device).reshape(1, 1, h_k, w_k, -1)), final_size, up_mode)
+        src_total = up_k if src_total is None else src_total + up_k
 
     _reset_kv_cache(model, True)
     stage = cond_rows.unsqueeze(1) + model.pos_start.expand(cond_rows.shape[0], 1, -1)
@@ -318,10 +355,14 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
             mask_np[si] = m_tok.detach().float().cpu().numpy()
             # 1x1 and 2x2 cannot separate edit/background; use a full edit gate there.
             m_eff = torch.ones_like(m_tok) if si < 2 else m_tok
+            if cfg.full_cells and si >= 2:
+                # The residual gate already limits the write to the mask at the final grid,
+                # so a partly covered cell does not need a weaker edit as well.
+                m_eff = (m_tok > 0).float()
 
             in_edit = si < edit_si_end
             cgma_block = None
-            if use_source_row and in_edit:
+            if use_cgma and in_edit:
                 # Optional source-attention mixing (disabled for IMBA SPACE-VAR).
                 gamma = (float(cfg.cgma_lambda) *
                          (1.0 - m_eff.to(device=device, dtype=torch.float32))).clamp(0.0, 1.0)
@@ -345,6 +386,9 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                 # shift mode only needs E/U logits (Q_cfg); contrast also needs C (Q_s).
                 if use_contrast:
                     logits_rows = model.get_logits(stage[:3], cond_rows[:3]).float()
+                elif use_fit:
+                    pick = [0, 1, src_row]
+                    logits_rows = model.get_logits(stage[pick], cond_rows[pick]).float()
                 else:
                     logits_rows = model.get_logits(stage[:2], cond_rows[:2]).float()
                 L = int(logits_rows.shape[1])
@@ -371,7 +415,7 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                     u_tok = s_demand.mean(dim=-1).reshape(pn_h, pn_w)
                     support_tok = _token_target_support(u_tok, cfg.dyn_tau)
                     m_src_tok = m_tok.to(device=device, dtype=q_cfg.dtype)
-                    core_w = m_src_tok
+                    core_w = m_eff.to(m_src_tok) if cfg.full_cells else m_src_tok
                     m_prop_tok = masks_prop.at(pn_h, pn_w).to(device=device, dtype=q_cfg.dtype)
                     halo_tok = (m_prop_tok - m_src_tok).clamp(0.0, 1.0)
                     sup_tok = torch.maximum(halo_tok, support_tok.to(device=device, dtype=q_cfg.dtype))
@@ -397,6 +441,12 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                             if float(cfg.contrast_gate) > 0 else 1.0)
                     w = (m_core_flat * float(cfg.edit_strength) * gate).clamp(0.0, 1.0)
                     info['contrast_mean'] = float(e.mean().item())
+                elif use_fit:
+                    q_t = logits_rows[0].reshape(L, n_bits, 2).softmax(-1)[..., 1]
+                    q_ref = logits_rows[2].reshape(L, n_bits, 2).softmax(-1)[..., 1]
+                    gate = _source_fit_gate(q_t, q_ref, src_tok, cfg.contrast_gate)
+                    w = (m_core_flat * float(cfg.edit_strength) * gate).clamp(0.0, 1.0)
+                    info['misfit_mean'] = float(gate.mean().item())
                 else:
                     # New self-gated bit update: target-CFG flip demand s = |Q_cfg - r_src|.
                     s = s_demand
@@ -428,8 +478,22 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                                            _vae_bits_to_token_bits(bits_src_vae, model).float()
                                            .reshape(bits_tok.shape)).float().mean().item())
 
+            if cfg.closed_loop:
+                # Same step as the tokenizer's encoder: outside the mask, encode what is still
+                # missing to reach the source, given everything written so far.
+                rest = src_total if summed_edit is None else src_total - summed_edit
+                rest = F.interpolate(rest, size=(1, vh, vw), mode=vae.quantizer.z_interplote_down)
+                codes_back = _codes_from_bits(vae, (rest.permute(0, 2, 3, 4, 1) > 0).float())
+                cell = (torch.ones_like(m_tok) if si < 2 else (m_tok > 0).float())
+                if si < int(cfg.source_scales):
+                    cell = torch.zeros_like(m_tok)
+                cell = F.interpolate(cell[None, None], size=(vh, vw), mode='nearest')
+                cell = cell.reshape(1, 1, 1, vh, vw).to(codes_edit)
+                codes_edit = cell * codes_edit + (1.0 - cell) * codes_back
             up_edit = _upsample_codes(codes_edit, final_size, up_mode)
-            if cfg.use_residual_gate:
+            if cfg.closed_loop:
+                c_out = up_edit
+            elif cfg.use_residual_gate:
                 res_mask = dyn_fin if cfg.use_dynamic_mask else masks.final(fh, fw)
                 g5 = res_mask.to(up_edit.device, up_edit.dtype).reshape(1, 1, 1, fh, fw)
                 c_out = up_src + g5 * (up_edit - up_src)
@@ -437,6 +501,8 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
                 c_out = up_edit
             summed_edit = c_out if summed_edit is None else summed_edit + c_out
             scales_info.append(info)
+            if cfg.stop_scale and si + 1 >= int(cfg.stop_scale):
+                break
 
             if si != n - 1:
                 tok_edit = bits_to_tokens(model, summed_edit, vae_scale_schedule[si + 1], up_mode)
@@ -471,12 +537,20 @@ def space_var_edit(model, vae, scale_schedule, vae_scale_schedule, src_bits,
         _reset_kv_cache(model, False)
 
     assert summed_edit is not None
+    summed_src = src_total
+    if cfg.closed_loop or cfg.stop_scale:
+        g_end = masks.final(fh, fw).to(summed_edit)
+        if cfg.closed_loop:
+            g_end = (g_end > 0).to(summed_edit)
+        summed_edit = src_total + g_end.reshape(1, 1, 1, fh, fw) * (summed_edit - src_total)
     recon_img = vae.decode(summed_src.squeeze(-3))
     recon = ((recon_img + 1) / 2)[0].permute(1, 2, 0).mul(255).clamp(0, 255)
     recon = recon.to(torch.uint8).cpu().numpy()
     img = vae.decode(summed_edit.squeeze(-3))
     img = ((img + 1) / 2)
     edited = img[0].permute(1, 2, 0).mul(255).clamp(0, 255).to(torch.uint8).cpu().numpy()
+    if cfg.pixel_gate:
+        edited = _keep_outside(edited, recon, mask_hw)
     return dict(edited=edited, recon=recon, scales=scales_info, masks=mask_np)
 
 
@@ -496,6 +570,8 @@ def space_var_edit_batch(model, vae, scale_schedule, vae_scale_schedule,
       masks: list (per case) of {si: np.ndarray}.
     The same gate_mode / CGMA / residual-gate rules as space_var_edit apply.
     """
+    if cfg.closed_loop or cfg.stop_scale:
+        raise NotImplementedError('closed_loop / stop_scale: use batch_size=1')
     device = src_bits[0].device
     n_cases = len(tgt_text_conds)
     if len(src_text_conds) != n_cases:
@@ -530,9 +606,10 @@ def space_var_edit_batch(model, vae, scale_schedule, vae_scale_schedule,
     total_blocks = len([b for ch in _chunks(model) for b in ch])
 
     gate_mode = str(cfg.gate_mode).lower()
-    if gate_mode not in ('shift', 'contrast'):
+    if gate_mode not in ('shift', 'contrast', 'fit'):
         raise ValueError(f'unknown gate_mode: {cfg.gate_mode}')
     use_contrast = gate_mode == 'contrast'
+    use_fit = gate_mode == 'fit'
     rows_per_case = 4 if use_contrast else 3
 
     cond_rows_list = []
@@ -583,6 +660,8 @@ def space_var_edit_batch(model, vae, scale_schedule, vae_scale_schedule,
             for j in range(n_cases):
                 mask_np[j][si] = m_tok_stack[j].detach().float().cpu().numpy()
             m_eff = torch.ones_like(m_tok_stack) if si < 2 else m_tok_stack
+            if cfg.full_cells and si >= 2:
+                m_eff = (m_tok_stack > 0).float()
 
             in_edit = si < edit_si_end
             cgma_block = None
@@ -613,12 +692,16 @@ def space_var_edit_batch(model, vae, scale_schedule, vae_scale_schedule,
                     for j in range(n_cases):
                         base = j * rows_per_case
                         sel.extend([base, base + 1, base + 2])
+                elif use_fit:
+                    for j in range(n_cases):
+                        base = j * rows_per_case
+                        sel.extend([base, base + 1, base + rows_per_case - 1])
                 else:
                     for j in range(n_cases):
                         base = j * rows_per_case
                         sel.extend([base, base + 1])
                 logits_rows = model.get_logits(stage[sel], cond_rows[sel]).float()
-                n_logit_rows = 3 if use_contrast else 2
+                n_logit_rows = 3 if (use_contrast or use_fit) else 2
                 L = int(logits_rows.shape[1])
                 n_bits = int(logits_rows.shape[-1] // 2)
                 logits_rows = logits_rows.reshape(n_cases, n_logit_rows, L, 2 * n_bits)
@@ -644,7 +727,7 @@ def space_var_edit_batch(model, vae, scale_schedule, vae_scale_schedule,
                     u_tok = s_demand.mean(dim=-1).reshape(n_cases, pn_h, pn_w)
                     support_tok = _token_target_support(u_tok, cfg.dyn_tau)
                     m_src_tok = m_tok_stack.to(device=device, dtype=q_cfg.dtype)
-                    core_w = m_src_tok
+                    core_w = m_eff.to(m_src_tok) if cfg.full_cells else m_src_tok
                     m_prop_stack = torch.stack(
                         [m.at(pn_h, pn_w) for m in masks_prop], dim=0).to(
                         device=device, dtype=q_cfg.dtype)
@@ -678,6 +761,13 @@ def space_var_edit_batch(model, vae, scale_schedule, vae_scale_schedule,
                     cm = e.mean(dim=(1, 2))
                     for j in range(n_cases):
                         infos[j]['contrast_mean'] = float(cm[j].item())
+                elif use_fit:
+                    q_t = logits_rows[:, 0].reshape(n_cases, L, n_bits, 2).softmax(-1)[..., 1]
+                    q_ref = logits_rows[:, 2].reshape(n_cases, L, n_bits, 2).softmax(-1)[..., 1]
+                    gate = _source_fit_gate(q_t, q_ref, src_tok, cfg.contrast_gate)
+                    w = (m_core_flat * float(cfg.edit_strength) * gate).clamp(0.0, 1.0)
+                    for j in range(n_cases):
+                        infos[j]['misfit_mean'] = float(gate[j].mean().item())
                 else:
                     s = s_demand
                     w = (m_core_flat * s).clamp(0.0, 1.0)
@@ -785,4 +875,6 @@ def space_var_edit_batch(model, vae, scale_schedule, vae_scale_schedule,
     img = vae.decode(summed_edit.squeeze(-3))
     img = ((img + 1) / 2)
     edited = img.permute(0, 2, 3, 1).mul(255).clamp(0, 255).to(torch.uint8).cpu().numpy()
+    if cfg.pixel_gate:
+        edited = np.stack([_keep_outside(edited[j], recon[j], mask_list[j]) for j in range(n_cases)])
     return dict(edited=edited, recon=recon, scales=scales_info, masks=mask_np)

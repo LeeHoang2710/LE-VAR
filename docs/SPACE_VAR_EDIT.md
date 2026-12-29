@@ -122,3 +122,34 @@ Options:
 
 Outputs per case: `edited.png`, `compare.png`, `meta.json`; plus
 `OUT_DIR/compare_sheet.png` (or split sheets for larger runs).
+
+## Closed-loop version (experimental, off by default)
+
+Aimed at two faults of the contrast version: ghosts of the old object and deletions that do nothing.
+
+1. `SOURCE_SCALES=2`: scales 1-2 are copied from the source.
+2. `GATE_MODE=fit`: from scale 3 a source bit inside the mask is kept only while it fits the
+   edited image as well as it fitted the original: `P(source bit | target prompt, edited prefix)`
+   against `P(source bit | source prompt, source prefix)`.
+3. `CLOSED_LOOP=1`: cells the mask touches are written whole; the other cells encode what is
+   still missing to reach the source, as the tokenizer's encoder does. The mask is applied once,
+   at the end, instead of cutting the edit at every scale.
+4. `PIXEL_GATE=1`: outside the mask every pixel is the VAE reconstruction of the source.
+
+```bash
+SOURCE_SCALES=2 GATE_MODE=fit CLOSED_LOOP=1 FULL_CELLS=1 PIXEL_GATE=1 EDIT_STRENGTH=1.0 \
+USE_DYNAMIC_MASK=0 USE_CGMA=0 BATCH_SIZE=1 CASES=all OUT_DIR=outputs/space_var_loop \
+  bash scripts/pie_space_var.sh
+```
+
+Seen on 6 PIE-Bench cases, one seed, judged by eye (CPU, fp32):
+
+- better than the contrast version: dog to lion, horse to zebra, crossed arms, flower removal
+  (dark traces remain); plane removal is only slightly better and still fails;
+- worse: orange to black cat. With 2 copied scales the cat shrinks; with 3, 4 or 5 it stays
+  orange. Colour edits need to start at scale 1.
+- ruled out as the cause of the ghosts: the source anchor (they remain without it) and the
+  final 16-px write-back (it matters only for thin objects).
+
+`PIXEL_GATE=1` puts background PSNR at the VAE limit whatever the edit does, so compare
+background scores only between runs that use the same setting.

@@ -48,13 +48,22 @@ def build_parser():
                    choices=['all', 'true', 'false'])
     p.add_argument('--source_rho', type=float, default=0.80)
     p.add_argument('--gate_mode', type=str, default='shift',
-                   choices=['shift', 'contrast'],
-                   help='shift = self-gated s=|Q_cfg-r_src|; contrast = previous best version')
+                   choices=['shift', 'contrast', 'fit'],
+                   help='shift = self-gated s=|Q_cfg-r_src|; contrast = previous best version; '
+                        'fit = keep a source bit only while it still fits the edited image')
     p.add_argument('--edit_strength', type=float, default=0.5,
                    help='contrast mode only')
     p.add_argument('--contrast_gate', type=float, default=0.05,
                    help='contrast mode only')
     p.add_argument('--use_soft_edit', type=int, default=1)
+    p.add_argument('--full_cells', type=int, default=0,
+                   help='edit weight 1 for every cell the mask touches')
+    p.add_argument('--closed_loop', type=int, default=0,
+                   help='re-encode cells outside the mask toward the source (batch_size 1)')
+    p.add_argument('--source_scales', type=int, default=0,
+                   help='closed_loop only: copy this many first scales from the source')
+    p.add_argument('--pixel_gate', type=int, default=0,
+                   help='keep the decoded source at every pixel outside the mask')
     p.add_argument('--use_residual_gate', type=int, default=1)
     p.add_argument('--use_dynamic_mask', type=int, default=1,
                    help='expand target edit support outside source mask by demand')
@@ -218,6 +227,8 @@ def make_compare_sheet(items, out_dir, retain_labels, cols=2, cell_width=900,
 
 def main():
     args = build_parser().parse_args()
+    if args.closed_loop and args.batch_size > 1:
+        raise SystemExit('closed_loop runs one case at a time: use BATCH_SIZE=1')
     device = 'cuda'
     pie_root = args.pie_root
     mapping = json.loads(open(osp.join(pie_root, 'mapping_file.json')).read())
@@ -248,6 +259,8 @@ def main():
         contrast_gate=float(args.contrast_gate),
         use_soft_edit=bool(args.use_soft_edit),
         use_residual_gate=bool(args.use_residual_gate),
+        full_cells=bool(args.full_cells), closed_loop=bool(args.closed_loop),
+        source_scales=int(args.source_scales), pixel_gate=bool(args.pixel_gate),
         use_dynamic_mask=bool(args.use_dynamic_mask),
         dyn_start=int(args.dyn_start), dyn_tau=float(args.dyn_tau),
         dyn_dilate=int(args.dyn_dilate),
@@ -317,6 +330,10 @@ def main():
                                             contrast_gate=cfg.contrast_gate,
                                             use_soft_edit=cfg.use_soft_edit,
                                             use_residual_gate=cfg.use_residual_gate,
+                                            full_cells=cfg.full_cells,
+                                            closed_loop=cfg.closed_loop,
+                                            source_scales=cfg.source_scales,
+                                            pixel_gate=cfg.pixel_gate,
                                             use_dynamic_mask=cfg.use_dynamic_mask,
                                             dyn_start=cfg.dyn_start,
                                             dyn_tau=cfg.dyn_tau,
@@ -470,6 +487,10 @@ def main():
                                     contrast_gate=cfg.contrast_gate,
                                     use_soft_edit=cfg.use_soft_edit,
                                     use_residual_gate=cfg.use_residual_gate,
+                                    full_cells=cfg.full_cells,
+                                    closed_loop=cfg.closed_loop,
+                                    source_scales=cfg.source_scales,
+                                    pixel_gate=cfg.pixel_gate,
                                     use_dynamic_mask=cfg.use_dynamic_mask,
                                     dyn_start=cfg.dyn_start,
                                     dyn_tau=cfg.dyn_tau,
