@@ -53,7 +53,7 @@ def recipe(kind, small_change=False):
         return c
     c = ScaleRoleConfig(source_scales=2, grow_added=0.0, look=0.0, look_background=0.0,
                         sampled=() if kind == 'add' else (3, 4, 5), **common)
-    return replace(c, source_scales=1, away=2.0, sampled=(2, 3, 4)) if kind == 'replace' else c
+    return replace(c, source_scales=1, away=2.0, grow_added=0.04) if kind == 'replace' else c
 
 
 def where_to(kind, extra, mask, size=1.0):
@@ -75,10 +75,11 @@ def where_to(kind, extra, mask, size=1.0):
 @torch.no_grad()
 def edit_image(model, vae, sched, image, src_text, tgt_text, mask, *, kind, object_words,
                cutout=None, seeds=(0,), pick=None, config=None, colour=0.8,
-               size=1.0, drafts_only=False):
+               size=1.0, lift=0.0, drafts_only=False):
     """image [3,H,W] in [-1,1]; mask [H,W]. `pick(drafts) -> index` chooses a draft (default: first
     draft with a clean cutout). colour: 0..1, how far a moved object takes the source object's colour
-    statistics before the refine step. size: extra resize factor set by hand.
+    statistics before the refine step. size: extra resize factor set by hand;
+    lift: height above the ground set by hand (jumps), share of the image height.
     Returns dict(edited, drafts, ...), images uint8 [H,W,3]."""
     dev = image.device
     cfg = config or recipe(kind)
@@ -113,7 +114,7 @@ def edit_image(model, vae, sched, image, src_text, tgt_text, mask, *, kind, obje
                                      ((image + 1) * 127.5).permute(1, 2, 0).float().cpu(),
                                      mask.float().cpu(), colour)
             comp, m, sh = place(drawn, x['sharp'].float().cpu(),
-                                x['shade'].float().cpu(), back.cpu(), f, foot, centre)
+                                x['shade'].float().cpu(), back.cpu(), f, foot, centre, lift * mask.shape[0])
             d.update(placed=comp.clamp(0, 255).byte().numpy(), image=comp, mask=m, shade=sh)
         drafts.append(d)
     if drafts_only:

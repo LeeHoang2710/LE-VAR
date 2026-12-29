@@ -1,9 +1,9 @@
 """Remove an object from an image by copying patches of the same image (no learned model).
 
 Coarse-to-fine patch voting: every masked patch looks for its nearest fully known patch, masked pixels
-become the average of the patches that cover them, and the last level copies pixels at full size.
+become the average of the patches that cover them. That average is too smooth for grass or fur, so the
+full-size image is tiled with large blocks of real pixels that agree with it and with their neighbours.
 """
-import numpy as np
 import torch
 import torch.nn.functional as F
 
@@ -19,6 +19,55 @@ def _nearest(query, bank, chunk=2048):
     return torch.cat(out)
 
 
+def _quilt(image, hole, guide, gen, block=0.06, candidates=6000):
+    """Fill the hole with blocks of real pixels. guide: the smooth coarse solution, same size."""
+    H, W = hole.shape
+    dev, q = image.device, 4                                      # blocks are compared at 1/4 size
+    b = max(4 * q, int(round(block * W / (2 * q))) * 2 * q)
+    ph, pw = -H % q, -W % q
+    pad = lambda z: F.pad(z[None], (0, pw, 0, ph), mode='replicate')[0]
+    out, gd, hl = pad(image).clone(), pad(guide), pad(hole[None])[0]
+    HH, WW = hl.shape
+    down = lambda z: F.avg_pool2d(z[None], q)[0]
+    small, small_g, n = down(out), down(gd), b // q
+    ok = F.max_pool2d(hl[None, None], b, q)[0, 0] == 0             # block starts without a hole pixel
+    pos = ok.nonzero()
+    if pos.shape[0] == 0:
+        return guide
+    pos = pos[torch.randperm(pos.shape[0], generator=gen)[:candidates].to(dev)]
+    bank = torch.stack([small[:, y:y + n, x:x + n] for y, x in pos.tolist()])
+    blur = lambda z: F.adaptive_avg_pool2d(z, 3)
+    bank_low = blur(bank)
+    used = torch.zeros(pos.shape[0], device=dev)
+    ready = (down(hl[None])[0] == 0).float()                       # cells that hold final pixels
+    ramp = torch.minimum(torch.arange(b) + 1, b - torch.arange(b)).float().to(dev) / (b / 2)
+    win = (ramp[:, None] * ramp[None]) ** 3                        # steep: narrow seams, little blur
+    acc, ws = torch.zeros_like(out), torch.zeros(HH, WW, device=dev)
+    known = (hl == 0).float()
+    for ty in range(0, HH - b + q, b // 2):
+        for tx in range(0, WW - b + q, b // 2):
+            ty_, tx_ = min(ty, HH - b) // q * q, min(tx, WW - b) // q * q
+            if not bool(hl[ty_:ty_ + b, tx_:tx_ + b].any()):
+                continue
+            cy, cx = ty_ // q, tx_ // q
+            r = ready[cy:cy + n, cx:cx + n]
+            seam = (((bank - small[:, cy:cy + n, cx:cx + n]) ** 2).mean(1) * r).sum((1, 2)) / r.sum().clamp_min(1)
+            tone = ((bank_low - blur(small_g[:, cy:cy + n, cx:cx + n][None])) ** 2).mean((1, 2, 3))
+            row = ((pos[:, 0] - cy).float() * q / H) ** 2          # texture size changes with depth
+            k = int((seam + 2 * tone + 4 * row + 0.02 * used).argmin())
+            sy, sx = (pos[k] * q).tolist()
+            used += torch.exp(-((pos - pos[k]).float() ** 2).sum(1) / (n / 2) ** 2)
+            acc[:, ty_:ty_ + b, tx_:tx_ + b] += win * out[:, sy:sy + b, sx:sx + b]
+            ws[ty_:ty_ + b, tx_:tx_ + b] += win
+            part = slice(ty_, ty_ + b), slice(tx_, tx_ + b)
+            now = acc[(slice(None),) + part] / ws[part].clamp_min(1e-9)
+            now = torch.where(known[part] > 0, out[(slice(None),) + part], now)
+            small[:, cy:cy + n, cx:cx + n] = down(now)
+            ready[cy:cy + n, cx:cx + n] = 1
+    full = torch.where(hl > 0, acc / ws.clamp_min(1e-9), out)
+    return full[:, :H, :W]
+
+
 @torch.no_grad()
 def clean_plate(image, mask, sizes=(32, 64, 128), patch=7, steps=(12, 6, 3), grow=0.015, max_bank=20000):
     """image [3,H,W] in [-1,1], mask [H,W] (1 = remove). Returns the filled image, same size."""
@@ -28,7 +77,7 @@ def clean_plate(image, mask, sizes=(32, 64, 128), patch=7, steps=(12, 6, 3), gro
     hole = F.max_pool2d((mask > 0.5).float()[None, None], 2 * r + 1, 1, r)[0, 0]
     if not bool(hole.any()) or float(hole.mean()) > 0.9:
         return image.clone()
-    gen, prev, last = torch.Generator().manual_seed(0), None, None
+    gen, prev = torch.Generator().manual_seed(0), None
     for size, n in zip(sizes, steps):
         h, w = max(8, round(size * H / max(H, W))), max(8, round(size * W / max(H, W)))
         m = (F.adaptive_max_pool2d(hole[None, None], (h, w))[0, 0] > 0)
@@ -61,26 +110,32 @@ def clean_plate(image, mask, sizes=(32, 64, 128), patch=7, steps=(12, 6, 3), gro
             c = F.fold(torch.ones_like(P.T)[None], (h + patch - 1, w + patch - 1), patch)[0]
             v = (s / c)[:, patch // 2:patch // 2 + h, patch // 2:patch // 2 + w]
             fill = torch.where(m, v, x)
-        prev, last = fill, (h, w, todo, nn)
-    # Full size: move whole blocks by the offsets of the last level, blended with a smooth window.
-    h, w, todo, nn = last
-    sy, sx = H / h, W / w
-    k = int(np.ceil(max(sy, sx)))
-    win1 = torch.hann_window(3 * k + 2, periodic=False)[1:-1].to(dev)
-    win = win1[:, None] * win1[None]
-    acc, ws = torch.zeros_like(image), torch.zeros(H, W, device=dev)
-    pad = F.pad(image[None], [2 * k] * 4, mode='replicate')[0]
-    acc, ws = F.pad(acc, [2 * k] * 4), F.pad(ws, [2 * k] * 4)
-    for t, q in zip(todo.tolist(), nn.tolist()):
-        ty, tx = int((t // w) * sy) + k, int((t % w) * sx) + k
-        qy, qx = int((q // w) * sy) + k, int((q % w) * sx) + k
-        acc[:, ty:ty + 3 * k, tx:tx + 3 * k] += win * pad[:, qy:qy + 3 * k, qx:qx + 3 * k]
-        ws[ty:ty + 3 * k, tx:tx + 3 * k] += win
-    full = (acc / ws.clamp_min(1e-6))[:, 2 * k:2 * k + H, 2 * k:2 * k + W]
+        prev = fill
+    guide = F.interpolate(prev[None], size=(H, W), mode='bilinear')[0]
+    full = _quilt(image, hole, guide, gen)
+
+    def blur(z, k):                                               # box blur twice
+        for _ in range(2):
+            z = F.pad(z[None], [k] * 4, mode='replicate')
+            z = F.avg_pool2d(F.avg_pool2d(z, (2 * k + 1, 1), 1), (1, 2 * k + 1), 1)[0]
+        return z
+
     # keep the overall colour of the smooth solution
-    low = lambda z: F.interpolate(F.interpolate(z[None], size=(h // 4, w // 4), mode='area'),
-                                  size=(H, W), mode='bilinear')[0]
-    full = full + 0.7 * (low(F.interpolate(prev[None], size=(H, W), mode='bilinear')[0]) - low(full))
+    k = max(1, W // 64)
+    full = full + 0.7 * (blur(guide, k) - blur(full, k))
+    # Blocks would show on a plain wall or blurred water: where the image has no texture, use the
+    # smooth solution, blurred a little inside the hole.
+    detail = lambda z: (z - blur(z, max(1, W // 256))).abs().mean(0, keepdim=True)
+    # the object's own edge is not background texture: measure a little away from the hole
+    keep = 1 - F.max_pool2d(hole[None, None], 2 * (W // 64) + 1, 1, W // 64)[0]
+    known = blur(detail(image) * keep, W // 16) / blur(keep, W // 16).clamp_min(1e-3)
+    far = blur(keep, W // 16) < 1e-3                              # deep inside: use the whole rim
+    ring = F.max_pool2d(hole[None, None], 2 * (W // 32) + 1, 1, W // 32)[0] * keep
+    rim = blur(detail(image) * keep, W // 64)[ring > 0]
+    known = torch.where(far, rim.median() if rim.numel() else known.new_zeros(()), known)
+    texture = blur(((known - 0.007) / 0.003).clamp(0, 1), k)
+    plain = blur(torch.where(hole[None] > 0, guide, image), 2 * k)
+    full = texture * full + (1 - texture) * plain
     soft = F.avg_pool2d(F.pad(hole[None, None], [r // 2] * 4, mode='replicate'), 2 * (r // 2) + 1, 1)[0, 0]
     soft = torch.minimum(soft * 2, torch.ones_like(soft)) * hole
     return (image * (1 - soft) + full * soft).clamp(-1, 1)

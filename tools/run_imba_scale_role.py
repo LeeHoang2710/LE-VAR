@@ -39,6 +39,7 @@ def parse():
     p.add_argument('--prompts', default='', help='JSON {id: [source, target]} replacing the IMBA prompts')
     p.add_argument('--colour', type=float, default=0.8, help='colour matching of a moved object, 0..1')
     p.add_argument('--size', default='', help='manual resize per case, e.g. 0:0.85')
+    p.add_argument('--lift', default='', help='height above the ground per case, e.g. 1:0.1 (jumps)')
     p.add_argument('--drafts_only', type=int, default=0, help='1: save the placed drafts, skip refine')
     p.add_argument('--set', action='append', default=[], metavar='FIELD=VALUE')
     p.add_argument('--cpu_threads', type=int, default=0)
@@ -51,6 +52,9 @@ def overrides(cls, items):
     types, out = {f.name: type(f.default) for f in dataclasses.fields(cls)}, {}
     for it in items:
         k, v = it.split('=', 1)
+        if k == 'sampled':                                       # scales, e.g. sampled=3,4 or sampled=
+            out[k] = tuple(int(x) for x in v.split(',') if x)
+            continue
         if types.get(k) not in (int, float):
             raise SystemExit(f'unknown or unsupported option: {k}')
         out[k] = types[k](v)
@@ -133,7 +137,8 @@ def main():
     changes = overrides(ScaleRoleConfig, a.set)
     seeds = [int(x) for x in a.seeds.split(',')]
     pick = {int(k): int(v) for k, v in (x.split(':') for x in a.pick.split(',') if x)}
-    size = {int(k): float(v) for k, v in (x.split(':') for x in a.size.split(',') if x)}
+    size, lift = ({int(k): float(v) for k, v in (x.split(':') for x in t.split(',') if x)}
+                  for t in (a.size, a.lift))
     small = {int(x) for x in a.small_change_ids.split(',') if x}
     prompts = json.load(open(a.prompts)) if a.prompts else {}
     cutout = None
@@ -183,7 +188,7 @@ def main():
                 o = edit_image(model, vae, sched, inp, pack(c['src']), pack(c['tgt']),
                                torch.from_numpy(mask.astype('f4')), kind=kind, object_words=words,
                                cutout=cutout, seeds=[pick[idx]] if idx in pick else seeds,
-                               config=cfg, colour=a.colour, size=size.get(idx, 1.0),
+                               config=cfg, colour=a.colour, size=size.get(idx, 1.0), lift=lift.get(idx, 0.0),
                                drafts_only=bool(a.drafts_only))
             os.makedirs(d, exist_ok=True)
             src = ((inp.float() + 1) * 127.5).clamp(0, 255).byte().permute(1, 2, 0).cpu().numpy()
