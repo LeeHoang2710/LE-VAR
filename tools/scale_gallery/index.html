@@ -30,21 +30,22 @@ const S=(c,k)=>`scales/source/${encodeURIComponent(c.source)}_${pad(k,2)}.jpg`,T
 const kind=c=>c.object==='background'?'bg':c.retain?'keep':'change',names={bg:'change background',keep:'keep object',change:'change or add object'};
 function el(t,o={},...ch){const e=Object.assign(document.createElement(t),o);e.append(...ch);return e}
 function pic(src,alt,fn){const i=el('img',{src,alt,loading:'lazy'});if(fn){i.tabIndex=0;i.onclick=fn;i.onkeydown=e=>{if(e.key==='Enter')fn()}}return i}
-function card(c){const n=c.scales.length,ks=[...Array(n).keys()].map(i=>i+1);
+const count=c=>c.shown||c.scales.length;
+function card(c){const n=count(c),ks=[...Array(n).keys()].map(i=>i+1);
  const row=(name,f)=>el('tr',{},el('th',{className:'r',textContent:name}),...ks.map(k=>el('td',{},pic(f(c,k),`${name}, scale ${k}`,()=>show(c,k)))));
  const src=row('source',S),tgt=row('target',T);
  src.insertBefore(el('td',{className:'m'},pic(`scales/mask/${pad(c.id,3)}.png`,'edit area')),src.children[1]);tgt.insertBefore(el('td'),tgt.children[1]);
  const head=el('tr',{},el('th'),el('th',{textContent:'edit area'}),...ks.map(k=>el('th',{textContent:`scale ${k} (${c.scales[k-1]}×${c.scales[k-1]})`})));
- const ch=el('tr',{},el('th',{className:'r',textContent:'changed'}),el('td'),...c.changed.map(v=>el('td',{textContent:`${Math.round(v[0]*100)} / ${Math.round(v[1]*100)} %`})));
+ const ch=el('tr',{},el('th',{className:'r',textContent:'changed'}),el('td'),...c.changed.slice(0,n).map(v=>el('td',{textContent:`${Math.round(v[0]*100)} / ${Math.round(v[1]*100)} %`})));
  const pr=el('p',{className:'pr'},c.source_prompt+' → ',el('b',{textContent:c.target_prompt}));
  return el('section',{id:'case-'+c.id},el('h2',{textContent:`${pad(c.id,3)}`}),pr,el('p',{className:'meta',textContent:`${names[kind(c)]} · average shift outside the edit area: ${c.background_shift} of 255`}),el('div',{className:'wrap'},el('table',{},head,src,tgt,ch)))}
 function show(c,n){cur=c;k=n;$('a').src=S(c,k);$('b').src=T(c,k);$('t').textContent=`target ${pad(c.id,3)}, scale ${k}`;if(!$('d').open)$('d').showModal()}
-const step=d=>show(cur,Math.min(cur.scales.length,Math.max(1,k+d)));$('l').onclick=()=>step(-1);$('r').onclick=()=>step(1);$('x').onclick=()=>$('d').close();
+const step=d=>show(cur,Math.min(count(cur),Math.max(1,k+d)));$('l').onclick=()=>step(-1);$('r').onclick=()=>step(1);$('x').onclick=()=>$('d').close();
 $('d').onkeydown=e=>{if(e.key==='ArrowLeft')step(-1);if(e.key==='ArrowRight')step(1)};
 function filter(){const g=$('g').value,q=$('q').value.trim().toLowerCase();for(const[c,e]of seen.values())e.hidden=!((!g||kind(c)===g)&&(!q||`${pad(c.id,3)} ${c.source_prompt} ${c.target_prompt}`.toLowerCase().includes(q)))}
 $('g').onchange=$('q').oninput=filter;
 async function load(){try{const j=await(await fetch('progress.json?'+Date.now())).json();
- for(const c of j.cases)if(!seen.has(c.id)){const e=card(c);seen.set(c.id,[c,e]);const next=[...seen.keys()].filter(i=>i>c.id).sort((a,b)=>a-b)[0];$('c').insertBefore(e,next===undefined?null:seen.get(next)[1])}
+ for(const c of j.cases)if(!seen.has(c.id)||count(seen.get(c.id)[0])<count(c)){if(seen.has(c.id))seen.get(c.id)[1].remove();const e=card(c);seen.set(c.id,[c,e]);const next=[...seen.keys()].filter(i=>i>c.id).sort((a,b)=>a-b)[0];$('c').insertBefore(e,next===undefined?null:seen.get(next)[1])}
  $('p').max=j.total;$('p').value=j.cases.length;$('s').textContent=`${j.cases.length} of ${j.total} cases ready (${j.updated})`+(j.running?'':', finished')+(j.missing.length?` · no target image for ${j.missing.map(i=>pad(i,3)).join(', ')}`:'');filter();
  if(j.running||!j.cases.length)setTimeout(load,15000)}catch(e){$('s').textContent='Cannot read progress, retrying';setTimeout(load,15000)}}
 load();

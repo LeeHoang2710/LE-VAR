@@ -27,6 +27,8 @@ p.add_argument('--vae', default='weights/infinity_vae_d32reg.pth')
 p.add_argument('--data_root', default='data/IMBA/final_dataset_IMBA')
 p.add_argument('--source_prompt_file', default='data/IMBA/source_prompts.json')
 p.add_argument('--ids', default='', help='comma list; default all')
+p.add_argument('--scales', type=int, default=13, help='decode only the first N scales; '
+               'a later run with a larger N adds the rest')
 p.add_argument('--jobs', type=int, default=8)
 p.add_argument('--threads', type=int, default=10)
 p.add_argument('--tile', type=int, default=512)
@@ -67,7 +69,6 @@ from run_infinity import load_visual_tokenizer, transform
 DEV = 'cuda' if CUDA else 'cpu'
 vae = load_visual_tokenizer(argparse.Namespace(
     vae_type=32, apply_spatial_patchify=0, vae_path=A.vae)).eval()
-N = 13
 
 
 def save_json(obj, path):
@@ -133,7 +134,7 @@ def main():
         """Encode ahead of the decoders so they never wait."""
         torch.set_num_threads(A.threads)
         for i in todo:
-            if i in done:
+            if i in done and done[i].get('shown', 13) >= A.scales:
                 continue
             ahead.acquire()
             try:
@@ -144,12 +145,12 @@ def main():
                     size, sched = layout(Image.open(src_path))
                     x, bits, lat = encode(src_path, size, sched)
                     jobs = [pool.submit(decode, z, osp.join(A.out, f'scales/source/{key}_{k + 1:02d}.jpg'))
-                            for k, z in enumerate(lat)]
+                            for k, z in enumerate(lat[:A.scales])]
                     sources[key] = (size, sched, x, bits, jobs)
                 size, sched, xs, bs, src_jobs = sources[key]
                 xt, bt, lat = encode(osp.join(A.targets, f'{i:03d}.png'), size, sched)
                 jobs = [pool.submit(decode, z, osp.join(A.out, f'scales/target/{i:03d}_{k + 1:02d}.jpg'))
-                        for k, z in enumerate(lat)]
+                        for k, z in enumerate(lat[:A.scales])]
                 stem = r.get('alter_mask') or osp.splitext(r['img_name'])[0]
                 m = Image.open(osp.join(A.data_root, 'masks', f'{stem}.png')).convert('L')
                 m = m.resize(Image.open(src_path).size, Image.NEAREST).convert('RGB')
@@ -169,7 +170,7 @@ def main():
                 case = dict(id=i, source=key, source_prompt=prompts[i]['source_prompt'],
                             target_prompt=r['target_text'], object=r['object'],
                             retain=bool(r['retain_object']), changed=rows,
-                            background_shift=round(shift, 1), scales=[h for _, h, _ in sched])
+                            background_shift=round(shift, 1), shown=min(A.scales, len(sched)), scales=[h for _, h, _ in sched])
                 item = (i, case, src_jobs + jobs, None)
             except Exception as e:
                 item = (i, None, [], repr(e))
@@ -181,7 +182,7 @@ def main():
             ready.notify()
 
     threading.Thread(target=prepare, daemon=True).start()
-    t0, n, failed = time.time(), 0, []
+    t0, failed = time.time(), []
     while True:
         with ready:
             while not queue:
@@ -196,8 +197,8 @@ def main():
             for j in jobs:
                 j.result()
             done[i] = case
-            n += 1
-            print(f'[{time.time() - t0:6.0f}s] case {i:03d} shown, {len(done)}/{len(todo)}', flush=True)
+            ok = sum(c.get('shown', 13) >= A.scales for c in done.values())
+            print(f'[{time.time() - t0:6.0f}s] case {i:03d} shown, {ok}/{len(todo)}', flush=True)
         except Exception as e:
             failed.append(i)
             print(f'case {i:03d} FAILED: {e}', flush=True)
