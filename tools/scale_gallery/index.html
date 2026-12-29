@@ -1,0 +1,51 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>IMBA: image after each scale</title>
+<style>
+:root{color-scheme:light;--ink:#1c1f24;--mute:#667;--line:#dde1e7}
+*{box-sizing:border-box}body{margin:0;font:15px/1.45 system-ui,sans-serif;color:var(--ink);background:#f5f6f8}
+header{position:sticky;top:0;z-index:5;background:#fff;border-bottom:1px solid var(--line);padding:12px 20px}
+h1{font-size:19px;margin:0 0 6px}.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+select,input{font:inherit;padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:#fff;color:inherit}
+progress{width:180px;height:10px}main{padding:16px 20px 60px}.note{color:var(--mute);font-size:13px;margin:0 0 14px;max-width:95ch}
+section{background:#fff;border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin-bottom:16px}
+h2{font-size:16px;margin:0}.pr{margin:2px 0 8px}.pr b{color:#a11}.meta{color:var(--mute);font-size:13px}
+.wrap{overflow-x:auto}table{border-collapse:separate;border-spacing:4px}th{font-weight:500;font-size:12px;color:var(--mute);text-align:center;white-space:nowrap}
+th.r{text-align:right;color:var(--ink);font-size:13px;padding-right:6px}td{padding:0;text-align:center;font-size:12px;color:var(--mute);white-space:nowrap}
+td img{width:132px;height:132px;display:block;object-fit:cover;cursor:zoom-in;background:#e9ecf0}td.m img{cursor:default}
+dialog{border:0;padding:0;background:#111;color:#eee;max-width:98vw;max-height:98vh}dialog::backdrop{background:#000b}
+.big{display:flex;gap:6px;padding:6px}.big img{width:min(47vw,82vh);display:block}.big figcaption{text-align:center;padding:4px}figure{margin:0}
+.nav{display:flex;justify-content:center;gap:10px;padding:0 0 8px}.nav button{font:inherit;padding:5px 14px}
+</style></head><body>
+<header><h1>IMBA: source and target image after each scale</h1><div class="bar">
+<progress id="p" max="1" value="0" aria-label="Finished cases"></progress><span id="s" role="status">Loading…</span>
+<select id="g" aria-label="Edit group"><option value="">All edits</option><option value="keep">Change pose, keep object</option><option value="change">Change or add object</option><option value="bg">Change background</option></select>
+<input id="q" type="search" placeholder="Search prompt or number" aria-label="Search">
+<a href="dataset.html">Dataset gallery</a></div></header>
+<main><p class="note">New cases appear here by themselves. Column k adds scales 1 to k of a finished image, so this shows how the VAE splits the image, not how Infinity would draw it. Percentages are bits that differ from the source, inside / outside the edit area. Compare inside with outside: even an unchanged area differs a lot, and colours at scales 1–2 are mostly noise. Click a picture to compare it large, then use the arrow keys.</p>
+<div id="c"></div></main>
+<dialog id="d"><div class="big"><figure><img id="a" alt="Source"><figcaption>source</figcaption></figure><figure><img id="b" alt="Target"><figcaption id="t"></figcaption></figure></div><div class="nav"><button id="l">← scale</button><button id="r">scale →</button><button id="x">Close</button></div></dialog>
+<script>
+const $=i=>document.getElementById(i),pad=(n,k)=>String(n).padStart(k,'0'),seen=new Map();let cur,k=1;
+const S=(c,k)=>`scales/source/${encodeURIComponent(c.source)}_${pad(k,2)}.jpg`,T=(c,k)=>`scales/target/${pad(c.id,3)}_${pad(k,2)}.jpg`;
+const kind=c=>c.object==='background'?'bg':c.retain?'keep':'change',names={bg:'change background',keep:'keep object',change:'change or add object'};
+function el(t,o={},...ch){const e=Object.assign(document.createElement(t),o);e.append(...ch);return e}
+function pic(src,alt,fn){const i=el('img',{src,alt,loading:'lazy'});if(fn){i.tabIndex=0;i.onclick=fn;i.onkeydown=e=>{if(e.key==='Enter')fn()}}return i}
+function card(c){const n=c.scales.length,ks=[...Array(n).keys()].map(i=>i+1);
+ const row=(name,f)=>el('tr',{},el('th',{className:'r',textContent:name}),...ks.map(k=>el('td',{},pic(f(c,k),`${name}, scale ${k}`,()=>show(c,k)))));
+ const src=row('source',S),tgt=row('target',T);
+ src.insertBefore(el('td',{className:'m'},pic(`scales/mask/${pad(c.id,3)}.png`,'edit area')),src.children[1]);tgt.insertBefore(el('td'),tgt.children[1]);
+ const head=el('tr',{},el('th'),el('th',{textContent:'edit area'}),...ks.map(k=>el('th',{textContent:`scale ${k} (${c.scales[k-1]}×${c.scales[k-1]})`})));
+ const ch=el('tr',{},el('th',{className:'r',textContent:'changed'}),el('td'),...c.changed.map(v=>el('td',{textContent:`${Math.round(v[0]*100)} / ${Math.round(v[1]*100)} %`})));
+ const pr=el('p',{className:'pr'},c.source_prompt+' → ',el('b',{textContent:c.target_prompt}));
+ return el('section',{id:'case-'+c.id},el('h2',{textContent:`${pad(c.id,3)}`}),pr,el('p',{className:'meta',textContent:`${names[kind(c)]} · average shift outside the edit area: ${c.background_shift} of 255`}),el('div',{className:'wrap'},el('table',{},head,src,tgt,ch)))}
+function show(c,n){cur=c;k=n;$('a').src=S(c,k);$('b').src=T(c,k);$('t').textContent=`target ${pad(c.id,3)}, scale ${k}`;if(!$('d').open)$('d').showModal()}
+const step=d=>show(cur,Math.min(cur.scales.length,Math.max(1,k+d)));$('l').onclick=()=>step(-1);$('r').onclick=()=>step(1);$('x').onclick=()=>$('d').close();
+$('d').onkeydown=e=>{if(e.key==='ArrowLeft')step(-1);if(e.key==='ArrowRight')step(1)};
+function filter(){const g=$('g').value,q=$('q').value.trim().toLowerCase();for(const[c,e]of seen.values())e.hidden=!((!g||kind(c)===g)&&(!q||`${pad(c.id,3)} ${c.source_prompt} ${c.target_prompt}`.toLowerCase().includes(q)))}
+$('g').onchange=$('q').oninput=filter;
+async function load(){try{const j=await(await fetch('progress.json?'+Date.now())).json();
+ for(const c of j.cases)if(!seen.has(c.id)){const e=card(c);seen.set(c.id,[c,e]);const next=[...seen.keys()].filter(i=>i>c.id).sort((a,b)=>a-b)[0];$('c').insertBefore(e,next===undefined?null:seen.get(next)[1])}
+ $('p').max=j.total;$('p').value=j.cases.length;$('s').textContent=`${j.cases.length} of ${j.total} cases ready (${j.updated})`+(j.running?'':', finished')+(j.missing.length?` · no target image for ${j.missing.map(i=>pad(i,3)).join(', ')}`:'');filter();
+ if(j.running||!j.cases.length)setTimeout(load,15000)}catch(e){$('s').textContent='Cannot read progress, retrying';setTimeout(load,15000)}}
+load();
+</script></body></html>
