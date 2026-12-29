@@ -8,7 +8,7 @@
 #
 # Settings (environment variables):
 #   CASES=50                    number of cases, spread over the 10 edit types
-#   VARIANTS=mln,nomask,recon   see tools/check_mln_official.py
+#   VARIANTS=mln,mlnfix,mlngt,nomask,recon   see tools/check_mln_official.py
 #   OUT=outputs/mln_official    results
 #   WORK=external/mln_official  MLN code, its own Python env, weights
 #   PIE_ROOT=data/PIE_Bench     taken from the cpam branch of this repo if missing
@@ -17,7 +17,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 WORK="$(realpath -m "${WORK:-external/mln_official}")"; PIE_ROOT="${PIE_ROOT:-data/PIE_Bench}"
-OUT="${OUT:-outputs/mln_official}"; CASES="${CASES:-50}"; VARIANTS="${VARIANTS:-mln,nomask,recon}"
+OUT="${OUT:-outputs/mln_official}"; CASES="${CASES:-50}"; VARIANTS="${VARIANTS:-mln,mlnfix,mlngt,nomask,recon}"
 MLN_COMMIT=3824c2121f20ddf68ce0292f2f53a09872bc0a06
 CODE="$WORK/MLN"; ENV="$WORK/env"; W="$WORK/weights"; PY="$ENV/bin/python"
 STEPS=" ${*:-code env weights data run report} "

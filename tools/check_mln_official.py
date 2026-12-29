@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Run the official MLN code on PIE-Bench cases and check it against the authors' numbers.
 
-  run     <out>/<variant>/<case id>/edited.png (+ mask.png for mln)
+  run     <out>/<variant>/<case id>/edited.png (+ mask.png, and words.txt for mlnfix)
   report  <out>/report.md, per_case.csv, sheet_*.jpg
 
 Variants: mln     the release exactly as is: image + two prompts, no mask given to it
+          mlnfix  same, but the mask compares the right words (see fixed_mask)
+          mlngt   same, but with PIE's own edit mask: the edit area is right by construction,
+                  so what still fails is not the mask's fault
           nomask  same nudging with the whole image editable and no background repair
                   (the release's own global_edit=True) -> what the mask and repair contribute
           recon   source tokens decoded without any edit -> what tokenization alone costs
@@ -12,7 +15,7 @@ The report adds 'source' (the untouched image), the CLIP score of doing nothing.
 
 Use scripts/check_mln_official.sh, which sets up the environment.
 """
-import argparse, csv, json, os, os.path as osp, sys, time
+import argparse, csv, difflib, json, os, os.path as osp, sys, time
 import numpy as np
 import torch
 from PIL import Image
@@ -21,11 +24,14 @@ sys.path.insert(0, osp.dirname(osp.abspath(__file__)))
 from eval_pie_bench import mask_decode
 
 # columns: structure, PSNR, LPIPS, MSE, SSIM, CLIP whole, CLIP edited
+MASKED = ('mln', 'mlnfix', 'mlngt')       # variants that find or get an edit mask
+ALL = 'mln,mlnfix,mlngt,nomask,recon'
 METRICS = ['structure_distance', 'psnr_unedit_part', 'lpips_unedit_part', 'mse_unedit_part', 'ssim_unedit_part',
            'clip_similarity_target_image', 'clip_similarity_target_image_edit_part']
 HEAD = ['Structure ↓', 'PSNR ↑', 'LPIPS ×10³ ↓', 'MSE ×10⁴ ↓', 'SSIM ×10² ↑', 'CLIP whole ↑', 'CLIP edited ↑']
 SCALE = [1, 1, 1e3, 1e4, 1e2, 1, 1]
 README_512 = [.0125, 27.52, 41.07, 32.77, 86.01, 24.96, 21.55]     # MLN repo README, 700 images, 512 px
+PAPER_IOU = .63                                                     # paper, Table 5, q=80, 512 px
 PAPER = [None, 29.70, 36.50, 23.30, 86.80, 26.15, 22.72]           # as listed in our comparison table
 
 
@@ -46,6 +52,53 @@ def prompts(row):
     return [str(row[k]).replace('[', '').replace(']', '') for k in ('original_prompt', 'editing_prompt')]
 
 
+# Entries of the release's stop-word list that name things or poses. Skipping them hides the edited
+# word in prompts such as "cat -> dog".
+NOT_STOPWORDS = {'cat</w>', 'cup</w>', 'ocean</w>', 'rocks</w>', 'standing</w>'}
+
+
+def word_pairs(src, tgt, stop):
+    """Content tokens of both prompts, matched by word: [(source position or None, target position or None)]."""
+    S, T = ([(i, w) for i, w in enumerate(x[:77]) if w not in stop] for x in (src, tgt))
+    out = []
+    for _, i0, i1, j0, j1 in difflib.SequenceMatcher(None, [w for _, w in S], [w for _, w in T], autojunk=False).get_opcodes():
+        for k in range(max(i1 - i0, j1 - j0)):
+            out.append((S[i0 + k][0] if i0 + k < i1 else None, T[j0 + k][0] if j0 + k < j1 else None))
+    return out
+
+
+def token_maps(s, si, f_hat, cond):
+    """Attention map of every text token [77, pn, pn], averaged exactly like the release's word_attention."""
+    maps, pn = [], s.patch_nums[si]
+    s._forward(si, f_hat, cond, both=False, attn=maps)
+    return torch.cat(maps, 0)[:30].mean(1)[3:27].mean(0).T.reshape(-1, pn, pn)
+
+
+def fixed_mask(model, image, c_src, c_tgt, src, tgt):
+    """MLN's mask (paper Eq. 7-8) with the word selection of the release repaired; the rest is unchanged.
+    The release (1) reads each word's map one token too early, because it drops the start token from the
+    word list but not from the maps, (2) uses the source word positions for the target prompt too, so an
+    inserted word misaligns all later ones, and (3) skips content words such as 'cat' as stop words."""
+    from methods.switti_backbone import STOPWORDS
+    s, last = model.s, len(model.s.patch_nums) - 1
+    f = s.vae.img_to_fhat(image)[last - 1]
+    A, B = (token_maps(s, last, f.clone(), c) for c in (c_src, c_tgt))
+    tok = s.clip[0].tokenizer
+    ws, wt = (tok.convert_ids_to_tokens(tok([x])['input_ids'][0]) for x in (src, tgt))
+    pairs = word_pairs(ws, wt, STOPWORDS - NOT_STOPWORDS) or word_pairs(ws, wt, set())
+    zero = torch.zeros_like(A[0])
+    d = torch.stack([((zero if i is None else A[i]) - (zero if j is None else B[j])).abs() for i, j in pairs])
+    d = (d / d.max()).mean(0)
+    d = (d / d.max()).float()
+    words = [('-' if i is None else ws[i], '-' if j is None else wt[j]) for i, j in pairs]
+    return (d > torch.quantile(d, model.p['q'])).float()[None, None].to(s.dtype), words
+
+
+def pie_mask(row, grid=32):
+    m = np.asarray(Image.fromarray((mask_decode(row['mask'], (512, 512)) * 255).astype('u1')).resize((grid, grid), Image.BOX))
+    return m > 127 if (m > 127).any() else m == m.max()
+
+
 def run(a, mapping, ids):
     sys.path.insert(0, a.mln_dir)
     from methods import switti_backbone as sb
@@ -56,11 +109,16 @@ def run(a, mapping, ids):
     t0 = time.time()
     model = MLN(512)
     print(f'loaded in {time.time() - t0:.0f}s', flush=True)
-    masks, find = [], model.edit_mask
-    def keep_mask(*x):
-        masks.append(find(*x))
-        return masks[-1]
-    model.edit_mask = keep_mask
+    released, now = model.edit_mask, {}      # now: variant, prompts and mask of the current edit
+    def edit_mask(image, c_src, c_tgt, source_prompt):
+        if now['v'] == 'mlnfix':
+            now['mask'], now['words'] = fixed_mask(model, image, c_src, c_tgt, now['src'], now['tgt'])
+        elif now['v'] == 'mlngt':
+            now['mask'] = torch.from_numpy(pie_mask(now['row'])).to(image.device, image.dtype)[None, None]
+        else:
+            now['mask'] = released(image, c_src, c_tgt, source_prompt)
+        return now['mask']
+    model.edit_mask = edit_mask
 
     for n, cid in enumerate(ids, 1):
         src, tgt = prompts(mapping[cid])
@@ -81,11 +139,16 @@ def run(a, mapping, ids):
                         f = s.add_scale(si, f, s.token_embed(si, idx))
                     out = (s.vae.fhat_to_img(f).float().clamp(-1, 1) + 1) / 2
             else:
+                now.clear()
+                now.update(v=v, src=src, tgt=tgt, row=mapping[cid])
                 out = model.edit(x, src, tgt, global_edit=v == 'nomask', seed=a.seed)
             os.makedirs(d, exist_ok=True)
-            if v == 'mln':
-                m = masks.pop()[0, 0].float().cpu().numpy()
+            if v in MASKED:
+                m = now['mask'][0, 0].float().cpu().numpy()
                 Image.fromarray((m * 255).astype('u1')).save(osp.join(d, 'mask.png'))
+            if v == 'mlnfix':
+                with open(osp.join(d, 'words.txt'), 'w') as f:
+                    f.writelines(f'{p}\t{q}\n' for p, q in now['words'])
             assert torch.isfinite(out).all()
             arr = (out[0].permute(1, 2, 0).float().clamp(0, 1).cpu().numpy() * 255).astype(np.uint8)
             Image.fromarray(arr).save(osp.join(d, 'tmp.png'))
@@ -108,7 +171,8 @@ def sheets(a, mapping, ids, variants):
     S, H = 256, 34
     for p in range(0, len(ids), 10):
         part = ids[p:p + 10]
-        cols = ['source + PIE mask', 'MLN mask'] + variants
+        found = [v for v in ('mln', 'mlnfix') if v in variants]
+        cols = ['source + PIE mask'] + [v + ' mask' for v in found] + variants
         im = Image.new('RGB', (S * len(cols), (S + H) * len(part)), 'white')
         dr = ImageDraw.Draw(im)
         for r, cid in enumerate(part):
@@ -122,8 +186,8 @@ def sheets(a, mapping, ids, variants):
                 B = A.copy(); B[m] = B[m] * .55 + np.array(c) * .45
                 return Image.fromarray(B.astype('u1'))
             gt = mask_decode(row['mask'], (512, 512)) > 0
-            mm = np.asarray(Image.open(osp.join(a.out_dir, 'mln', cid, 'mask.png')).resize((512, 512), Image.NEAREST)) > 127
-            tiles = [tint(gt, (255, 0, 0)), tint(mm, (0, 255, 90))] + \
+            mm = [np.asarray(Image.open(osp.join(a.out_dir, v, cid, 'mask.png')).resize((512, 512), Image.NEAREST)) > 127 for v in found]
+            tiles = [tint(gt, (255, 0, 0))] + [tint(m, (0, 255, 90)) for m in mm] + \
                 [Image.open(osp.join(a.out_dir, v, cid, 'edited.png')) for v in variants]
             for c, t in enumerate(tiles):
                 im.paste(t.resize((S, S), Image.LANCZOS), (c * S, y + H))
@@ -155,12 +219,12 @@ def report(a, mapping, ids):
             d = np.abs(T.astype(float) - S).mean(2)
             r = dict(id=cid, type=row['editing_type_id'], variant=v, **dict(zip(METRICS, vals)),
                      change_inside=d[M > 0].mean(), change_outside=d[M == 0].mean() if local else np.nan)
-            if v == 'mln' and local:
-                g = np.asarray(Image.fromarray((M * 255).astype('u1')).resize((32, 32), Image.BOX)) > 127
+            if v in MASKED and local:
+                g = pie_mask(row)
                 m = np.asarray(Image.open(osp.join(a.out_dir, v, cid, 'mask.png'))) > 127
-                if g.any() and m.any():
-                    r.update(mask_area=g.mean(), mask_precision=g[m].mean(), mask_recall=m[g].mean(),
-                             mask_iou=(g & m).sum() / (g | m).sum())
+                r.update(mask_area=g.mean(), mask_precision=g[m].mean(), mask_recall=m[g].mean(),
+                         mask_iou=(g & m).sum() / (g | m).sum(),
+                         mask_iou_best=min(g.sum(), m.sum()) / max(g.sum(), m.sum()))
             rows.append(r); R[cid, v] = r
         if n % 10 == 0 or n == len(done):
             print(f'scored {n}/{len(done)}', flush=True)
@@ -198,19 +262,29 @@ def report(a, mapping, ids):
     for v in variants:
         L.append(f'- mean pixel change (0-255), {v}: {np.nanmean(col(v, "change_inside")):.1f} inside the PIE mask, '
                  f'{np.nanmean(col(v, "change_outside")):.1f} outside')
-    p, ar = col('mln', 'mask_precision'), col('mln', 'mask_area')
-    ok = np.isfinite(p)
-    L.append(f'- MLN mask vs PIE mask ({ok.sum()} local edits): precision {p[ok].mean():.2f} (random placement {ar[ok].mean():.2f}), '
-             f'recall {np.nanmean(col("mln", "mask_recall")):.2f}, IoU {np.nanmean(col("mln", "mask_iou")):.2f}; '
-             f'better than random in {(p[ok] > ar[ok]).sum()}/{ok.sum()}')
-    L += ['', '## MLN by edit type\n', '| Type | n | PSNR | CLIP whole gain | CLIP edited gain | Mask precision / random |', '|---|---:|---:|---:|---:|---:|']
+    found = [v for v in ('mln', 'mlnfix') if v in variants]
+    ar = col('mln', 'mask_area')
+    ok = np.isfinite(ar)
+    L += ['', f'Mask against the PIE mask, {ok.sum()} local edits. Both masks always cover 20% of the image, so even perfect '
+          f'placement could only reach IoU {np.nanmean(col("mln", "mask_iou_best")):.2f}; the paper reports {PAPER_IOU:.2f}.\n',
+          '| Mask | Precision | Recall | IoU | Better than random |', '|---|---:|---:|---:|---:|',
+          f'| random placement | {ar[ok].mean():.2f} | 0.20 | – | – |']
+    for v in found:
+        p = col(v, 'mask_precision')
+        L.append(f'| {v} | {p[ok].mean():.2f} | {np.nanmean(col(v, "mask_recall")):.2f} | {np.nanmean(col(v, "mask_iou")):.2f} '
+                 f'| {(p[ok] > ar[ok]).sum()}/{ok.sum()} |')
+    L += ['', '## By edit type\n', 'Each cell: ' + ' / '.join(v for v in variants if v != 'recon') + '. Mask precision: random / ' + ' / '.join(found) + '.\n',
+          '| Type | n | PSNR | CLIP whole gain | CLIP edited gain | Mask precision |', '|---|---:|---:|---:|---:|---:|']
     names = 'random,change object,add object,delete object,change content,change pose,change color,change material,change background,change style'.split(',')
     ty = np.array([int(mapping[c]['editing_type_id']) for c in done])
-    mean = lambda x: f'{np.nanmean(x):.2f}' if np.isfinite(x).any() else '–'
+    mean = lambda x, f='.2f': format(np.nanmean(x), f) if np.isfinite(x).any() else '–'
     for t in sorted(set(ty)):
-        s = ty == t
-        g = [(col('mln', k) - col('source', k))[s] for k in METRICS[-2:]]
-        L.append(f'| {t} {names[t]} | {s.sum()} | {mean(col("mln", METRICS[1])[s])} | {g[0].mean():+.2f} | {g[1].mean():+.2f} | {mean(p[s])} / {mean(ar[s])} |')
+        k = ty == t
+        cell = lambda g, f='.2f': ' / '.join(mean(g(v)[k], f) for v in variants if v != 'recon')
+        L.append(f'| {t} {names[t]} | {k.sum()} | {cell(lambda v: col(v, METRICS[1]))} '
+                 f'| {cell(lambda v: col(v, METRICS[5]) - col("source", METRICS[5]), "+.2f")} '
+                 f'| {cell(lambda v: col(v, METRICS[6]) - col("source", METRICS[6]), "+.2f")} '
+                 f'| {" / ".join([mean(ar[k])] + [mean(col(v, "mask_precision")[k]) for v in found])} |')
     text = '\n'.join(L) + '\n'
     open(osp.join(a.out_dir, 'report.md'), 'w').write(text)
     sheets(a, mapping, done, variants)
@@ -227,7 +301,7 @@ def main():
     p.add_argument('--out_dir', default='outputs/mln_official')
     p.add_argument('--cases', type=int, default=50)
     p.add_argument('--ids', default='', help='comma-separated case ids instead of --cases')
-    p.add_argument('--variants', default='mln,nomask,recon')
+    p.add_argument('--variants', default=ALL)
     p.add_argument('--seed', type=int, default=42)
     a = p.parse_args()
     if 'mln' not in a.variants.split(','):
