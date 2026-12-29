@@ -4,13 +4,18 @@
   run     <out>/<variant>/<case id>/edited.png (+ mask.png, and words.txt for mlnfix)
   report  <out>/report.md, per_case.csv, sheet_*.jpg
 
-Variants: mln     the release exactly as is: image + two prompts, no mask given to it
-          mlnfix  same, but the mask compares the right words (see fixed_mask)
-          mlngt   same, but with PIE's own edit mask: the edit area is right by construction,
-                  so what still fails is not the mask's fault
-          nomask  same nudging with the whole image editable and no background repair
-                  (the release's own global_edit=True) -> what the mask and repair contribute
-          recon   source tokens decoded without any edit -> what tokenization alone costs
+Variants (Switti has 10 scales; "copied" ones are taken from the source image):
+  mln      the release exactly as is: image + two prompts, no mask given to it
+  paper    the method as written in the paper, see PAPER_STYLE below
+  papergt  paper, but with PIE's own edit mask: a wrong mask cannot be the reason it fails
+  free4    papergt, but only 4 scales copied and no pull to the source inside the mask
+  free2    the same with 2 scales copied -> do the copied scales block the edit?
+  recon    source tokens decoded without any edit -> what tokenization alone costs
+Older variants, still available:
+  mlnfix   mln, but its mask compares the right words (see fixed_mask)
+  mlngt    mln with PIE's own edit mask
+  nomask   mln with the whole image editable and no background repair (the release's global_edit=True)
+Style edits (type 9) use no mask and no background repair in every variant, as the paper specifies.
 The report adds 'source' (the untouched image), the CLIP score of doing nothing.
 
 Use scripts/check_mln_official.sh, which sets up the environment.
@@ -24,8 +29,33 @@ sys.path.insert(0, osp.dirname(osp.abspath(__file__)))
 from eval_pie_bench import mask_decode
 
 # columns: structure, PSNR, LPIPS, MSE, SSIM, CLIP whole, CLIP edited
-MASKED = ('mln', 'mlnfix', 'mlngt')       # variants that find or get an edit mask
-ALL = 'mln,mlnfix,mlngt,nomask,recon'
+MASKED = ('mln', 'mlnfix', 'mlngt', 'paper', 'papergt', 'free4', 'free2')       # variants that find or get an edit mask
+ALL = 'mln,paper,papergt,free4,free2,recon'
+# Paper vs release: 6 scales copied instead of 5 (Sec. 4, 6.3), guidance off from scale 8 instead of 9
+# (Sec. 6.3), no (1 - TV)^1.5 factor (Eq. 9), attention maps normalized one by one (Sec. 3.3).
+# alpha (Fig. 7), beta = 12, q = 0.80 and the repair (5 steps, tau 0.2) are the same in both.
+PAPER_STYLE = {                          # copied scales, pull inside the mask, mask
+    'paper': (6, True, 'words'), 'papergt': (6, True, 'pie'),
+    'free4': (4, False, 'pie'), 'free2': (2, False, 'pie')}
+PAPER_CFG_OFF = 8
+
+# The evenly spaced selection has 13 cases that cannot show whether an edit works. They are replaced by
+# cases of the same edit type, chosen from the source image, prompts and PIE mask before any result of
+# the new case was seen. Cases that are clear tests stay, also where MLN fails on them.
+SWAPS = {
+    '000000000014': ('000000000094', 'raised hands would be outside the picture'),
+    '000000000042': ('000000000062', 'the wolf is almost invisible in the source'),
+    '000000000070': ('000000000082', 'the source already looks sunny'),
+    '113000000006': ('121000000002', 'photo -> painting of a framed face: no clear target'),
+    '312000000003': ('312000000002', 'tiny scattered bats'),
+    '313000000006': ('321000000005', 'PIE marks the lamp, the prompt removes the chair'),
+    '413000000003': ('421000000002', 'wedding cookies: no clear target'),
+    '513000000003': ('511000000002', 'the prompt never mentions the spoons that should move'),
+    '522000000001': ('522000000000', 'the face is only a few pixels wide'),
+    '713000000003': ('721000000000', 'cottony couch: no clear target'),
+    '814000000002': ('811000000003', 'sunset with a blue sky contradicts itself'),
+    '911000000000': ('921000000003', 'the source already looks like a photo'),
+    '914000000002': ('924000000002', 'realistic photo of a fantasy scene: no clear target')}
 METRICS = ['structure_distance', 'psnr_unedit_part', 'lpips_unedit_part', 'mse_unedit_part', 'ssim_unedit_part',
            'clip_similarity_target_image', 'clip_similarity_target_image_edit_part']
 HEAD = ['Structure ↓', 'PSNR ↑', 'LPIPS ×10³ ↓', 'MSE ×10⁴ ↓', 'SSIM ×10² ↑', 'CLIP whole ↑', 'CLIP edited ↑']
@@ -74,7 +104,7 @@ def token_maps(s, si, f_hat, cond):
     return torch.cat(maps, 0)[:30].mean(1)[3:27].mean(0).T.reshape(-1, pn, pn)
 
 
-def fixed_mask(model, image, c_src, c_tgt, src, tgt):
+def fixed_mask(model, image, c_src, c_tgt, src, tgt, normalize=False):
     """MLN's mask (paper Eq. 7-8) with the word selection of the release repaired; the rest is unchanged.
     The release (1) reads each word's map one token too early, because it drops the start token from the
     word list but not from the maps, (2) uses the source word positions for the target prompt too, so an
@@ -86,6 +116,8 @@ def fixed_mask(model, image, c_src, c_tgt, src, tgt):
     tok = s.clip[0].tokenizer
     ws, wt = (tok.convert_ids_to_tokens(tok([x])['input_ids'][0]) for x in (src, tgt))
     pairs = word_pairs(ws, wt, STOPWORDS - NOT_STOPWORDS) or word_pairs(ws, wt, set())
+    if normalize:                        # paper: every attention map is scaled to [0, 1] first
+        A, B = ((m - m.amin((1, 2), True)) / (m.amax((1, 2), True) - m.amin((1, 2), True)).clamp(min=1e-9) for m in (A, B))
     zero = torch.zeros_like(A[0])
     d = torch.stack([((zero if i is None else A[i]) - (zero if j is None else B[j])).abs() for i, j in pairs])
     d = (d / d.max()).mean(0)
@@ -97,6 +129,62 @@ def fixed_mask(model, image, c_src, c_tgt, src, tgt):
 def pie_mask(row, grid=32):
     m = np.asarray(Image.fromarray((mask_decode(row['mask'], (512, 512)) * 255).astype('u1')).resize((grid, grid), Image.BOX))
     return m > 127 if (m > 127).any() else m == m.max()
+
+
+def is_style(row):
+    return str(row['editing_type_id']) == '9'
+
+
+def edit_with(model, image, src, tgt, mask, copied, alphas, cfg_off, gamma, seed, repair=True, coarse='bilinear'):
+    """The release's editing loop with its settings as arguments; the sampling and nudging step is the
+    release's own. gamma = 0 switches its (1 - TV)^gamma factor off."""
+    from methods.mln import BETA, CFG
+    s = model.s
+    s.seed = seed
+    cond = s.encode_prompt(tgt, src)                 # source prompt as the negative, as in both releases
+    idx, f = s.vae.img_to_idxBl(image), s.empty_fhat()
+    for si, pn in enumerate(s.patch_nums):
+        if si < copied:
+            h = s.token_embed(si, idx[si])
+        else:
+            m = mask if coarse == 'bilinear' else torch.nn.functional.interpolate(mask, size=(pn, pn), mode=coarse)
+            h = s.step(si, f.clone(), cond, CFG, cfg_off, idx[si], alphas[si], BETA, m, gamma)
+        f = s.add_scale(si, f, h)
+    if repair:
+        f = model.refine(image, f, mask)
+    return (s.vae.fhat_to_img(f).float().clamp(-1, 1) + 1) / 2
+
+
+@torch.inference_mode()
+def paper_edit(model, x, row, v, seed):
+    """One edit with a PAPER_STYLE variant -> image, mask, word pairs."""
+    s, (src, tgt), (copied, pull, kind) = model.s, prompts(row), PAPER_STYLE[v]
+    image, words, style = x.to('cuda', s.dtype), [], is_style(row)
+    grid = s.patch_nums[-1]
+    if style:
+        mask = torch.ones(1, 1, grid, grid, device='cuda', dtype=s.dtype)
+    elif kind == 'pie':
+        mask = torch.from_numpy(pie_mask(row, grid)).to(image.device, s.dtype)[None, None]
+    else:
+        mask, words = fixed_mask(model, image, s.encode_prompt(src, tgt), s.encode_prompt(tgt, src), src, tgt, normalize=True)
+    alphas = model.p['alphas'] if pull else [0.] * len(s.patch_nums)
+    # small coarse grids: average the mask, so that a thin edit area is not skipped
+    return edit_with(model, image, src, tgt, mask, copied, alphas, PAPER_CFG_OFF, 0., seed, repair=not style,
+                     coarse='bilinear' if pull else 'area'), mask, words
+
+
+def settings(v, row):
+    """Saved with every result, so that results made with other settings are redone."""
+    if v in PAPER_STYLE:
+        return f'{v} {PAPER_STYLE[v]} cfg_off={PAPER_CFG_OFF} style={is_style(row)}'
+    return f'{v} style' if is_style(row) and v in MASKED else v
+
+
+def finished(d, v, row):
+    if not osp.isfile(osp.join(d, 'edited.png')):
+        return False
+    f = osp.join(d, 'settings.txt')                  # missing in results of the first script version
+    return (open(f).read() if osp.isfile(f) else v) == settings(v, row)
 
 
 def run(a, mapping, ids):
@@ -128,7 +216,7 @@ def run(a, mapping, ids):
         x = torch.from_numpy(np.array(img)).float().permute(2, 0, 1)[None] / 127.5 - 1
         for v in a.variants.split(','):
             d = osp.join(a.out_dir, v, cid)
-            if osp.isfile(osp.join(d, 'edited.png')):
+            if finished(d, v, mapping[cid]):
                 continue
             t0 = time.time()
             if v == 'recon':
@@ -138,20 +226,28 @@ def run(a, mapping, ids):
                     for si, idx in enumerate(s.vae.img_to_idxBl(y)):
                         f = s.add_scale(si, f, s.token_embed(si, idx))
                     out = (s.vae.fhat_to_img(f).float().clamp(-1, 1) + 1) / 2
+            elif v in PAPER_STYLE:
+                now.clear()
+                out, now['mask'], now['words'] = paper_edit(model, x, mapping[cid], v, a.seed)
             else:
                 now.clear()
                 now.update(v=v, src=src, tgt=tgt, row=mapping[cid])
-                out = model.edit(x, src, tgt, global_edit=v == 'nomask', seed=a.seed)
+                out = model.edit(x, src, tgt, seed=a.seed,
+                                 global_edit=v == 'nomask' or (v in MASKED and is_style(mapping[cid])))
             os.makedirs(d, exist_ok=True)
+            if osp.isfile(osp.join(d, 'edited.png')):
+                os.remove(osp.join(d, 'edited.png'))
             if v in MASKED:
-                m = now['mask'][0, 0].float().cpu().numpy()
+                m = now['mask'][0, 0].float().cpu().numpy() if 'mask' in now else np.ones((32, 32))
                 Image.fromarray((m * 255).astype('u1')).save(osp.join(d, 'mask.png'))
-            if v == 'mlnfix':
+            if now.get('words') and v != 'recon':
                 with open(osp.join(d, 'words.txt'), 'w') as f:
                     f.writelines(f'{p}\t{q}\n' for p, q in now['words'])
             assert torch.isfinite(out).all()
             arr = (out[0].permute(1, 2, 0).float().clamp(0, 1).cpu().numpy() * 255).astype(np.uint8)
             Image.fromarray(arr).save(osp.join(d, 'tmp.png'))
+            with open(osp.join(d, 'settings.txt'), 'w') as f:
+                f.write(settings(v, mapping[cid]))
             os.replace(osp.join(d, 'tmp.png'), osp.join(d, 'edited.png'))
             print(f'[{n}/{len(ids)}] {cid} {v} {time.time() - t0:.1f}s', flush=True)
     if torch.cuda.is_available():
@@ -171,7 +267,7 @@ def sheets(a, mapping, ids, variants):
     S, H = 256, 34
     for p in range(0, len(ids), 10):
         part = ids[p:p + 10]
-        found = [v for v in ('mln', 'mlnfix') if v in variants]
+        found = [v for v in ('mln', 'mlnfix', 'paper') if v in variants]
         cols = ['source + PIE mask'] + [v + ' mask' for v in found] + variants
         im = Image.new('RGB', (S * len(cols), (S + H) * len(part)), 'white')
         dr = ImageDraw.Draw(im)
@@ -197,9 +293,11 @@ def sheets(a, mapping, ids, variants):
 def report(a, mapping, ids):
     from eval_pie_bench import MetricsCalculator
     variants = a.variants.split(',')
-    done = [c for c in ids if all(osp.isfile(osp.join(a.out_dir, v, c, 'edited.png')) for v in variants)]
+    done = [c for c in ids if all(finished(osp.join(a.out_dir, v, c), v, mapping[c]) for v in variants)]
     if not done:
         sys.exit('no finished cases')
+    if len(done) < len(ids):
+        print(f'WARNING: only {len(done)} of {len(ids)} cases are finished')
     calc = MetricsCalculator('cuda' if torch.cuda.is_available() else 'cpu')
     rows, R = [], {}
     for n, cid in enumerate(done, 1):
@@ -235,8 +333,10 @@ def report(a, mapping, ids):
     col = lambda v, k: np.array([R[c, v].get(k, np.nan) for c in done], float)
     fmt = lambda x, i: '–' if x is None or not np.isfinite(x) else f'{x:.4f}' if i == 0 else f'{x:.2f}'
     L = [f'# Official MLN on {len(done)} PIE-Bench cases\n',
-         f'Unmodified release at commit `3824c21`, Switti 512 px, seed {a.seed}. '
-         'Cases follow the proportions of the 10 edit types. '
+         f'`mln` is the unmodified release (commit `3824c21`); the other rows are explained in docs/MLN_OFFICIAL_CHECK.md. Switti 512 px, seed {a.seed}. '
+         + ('Evenly spaced cases, in the proportions of the 10 edit types. ' if a.case_set == 'even' else
+            f'{len(set(done) & {n for n, _ in SWAPS.values()})} unclear cases were replaced (see SWAPS), so these averages '
+            'are not a fair match for the 700-image rows; use CASE_SET=even or CASES=700 for that. ') +
          'Brackets: 95% bootstrap interval over cases.\n',
          '| | ' + ' | '.join(HEAD) + ' |', '|---|' + '---:|' * len(HEAD),
          '| MLN paper, 700 images | ' + ' | '.join(fmt(x, i) for i, x in enumerate(PAPER)) + ' |',
@@ -262,10 +362,10 @@ def report(a, mapping, ids):
     for v in variants:
         L.append(f'- mean pixel change (0-255), {v}: {np.nanmean(col(v, "change_inside")):.1f} inside the PIE mask, '
                  f'{np.nanmean(col(v, "change_outside")):.1f} outside')
-    found = [v for v in ('mln', 'mlnfix') if v in variants]
+    found = [v for v in ('mln', 'mlnfix', 'paper') if v in variants]
     ar = col('mln', 'mask_area')
     ok = np.isfinite(ar)
-    L += ['', f'Mask against the PIE mask, {ok.sum()} local edits. Both masks always cover 20% of the image, so even perfect '
+    L += ['', f'Mask against the PIE mask, {ok.sum()} local edits. These masks always cover 20% of the image, so even perfect '
           f'placement could only reach IoU {np.nanmean(col("mln", "mask_iou_best")):.2f}; the paper reports {PAPER_IOU:.2f}.\n',
           '| Mask | Precision | Recall | IoU | Better than random |', '|---|---:|---:|---:|---:|',
           f'| random placement | {ar[ok].mean():.2f} | 0.20 | – | – |']
@@ -300,6 +400,8 @@ def main():
     p.add_argument('--pie_root', default='data/PIE_Bench')
     p.add_argument('--out_dir', default='outputs/mln_official')
     p.add_argument('--cases', type=int, default=50)
+    p.add_argument('--case_set', choices=['clear', 'even'], default='clear',
+                   help="clear: replace the unclear test cases listed in SWAPS")
     p.add_argument('--ids', default='', help='comma-separated case ids instead of --cases')
     p.add_argument('--variants', default=ALL)
     p.add_argument('--seed', type=int, default=42)
@@ -312,6 +414,11 @@ def main():
         if isinstance(r['mask'], str):
             r['mask'] = r['mask'].strip('[]').replace(',', ' ')
     ids = [x for x in a.ids.split(',') if x] or pick_cases(mapping, a.cases)
+    if a.case_set == 'clear' and a.cases == 50 and not a.ids:
+        ids = [SWAPS[c][0] if c in SWAPS else c for c in ids]
+        assert len(set(ids)) == 50
+    else:
+        a.case_set = 'even'
     (run if a.step == 'run' else report)(a, mapping, ids)
 
 

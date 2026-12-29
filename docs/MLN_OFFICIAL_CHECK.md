@@ -25,74 +25,90 @@ CASES=2 bash scripts/check_mln_official.sh     # setup plus a 2-case trial
 bash scripts/check_mln_official.sh run report  # all 50 cases
 ```
 
-If `/workspace/LE-VAR` already exists: `git fetch origin camp-mask && git switch camp-mask && git pull`.
+Already ran an earlier version? Then only this; finished edits that are still valid are reused:
+
+```bash
+cd /workspace/LE-VAR && git pull && bash scripts/check_mln_official.sh run report
+```
 
 The script fetches MLN, builds a separate Python environment (LE-VAR's stays as it is), downloads the
-weights, takes PIE-Bench from the `cpam` branch, then edits and scores. If it stops, run it again:
-finished downloads and edits are skipped. Already ran an earlier version? `git pull`, then
-`bash scripts/check_mln_official.sh run report`: only the missing columns are computed. `CASES=700` runs the full benchmark.
+weights, takes PIE-Bench from the `cpam` branch, then edits and scores. If it stops, run it again.
 
 ## 3. Results
 
-In `outputs/mln_official/`, also packed as `outputs/mln_official.tar.gz`:
+In `outputs/mln_official/`, also packed as `outputs/mln_official.tar.gz`: `report.md` (scores with 95%
+intervals), `sheet_1.jpg` … `sheet_5.jpg` (all results side by side), `per_case.csv`, and per case the
+full-size `edited.png`, `mask.png` and `words.txt` (word pairs behind the mask).
 
-| File | Content |
-|---|---|
-| `report.md` | scores next to the authors' numbers, with 95% intervals |
-| `sheet_1.jpg` … | source with PIE mask, MLN's mask, and each result side by side |
-| `per_case.csv` | all scores per case |
+Switti has 10 scales. "Copied" scales are taken from the source image unchanged.
 
-Cases follow the proportions of the 10 edit types and are evenly spaced, not hand-picked. Rows:
+| Column | Copied scales | Pull to the source inside the mask | Mask |
+|---|---:|---|---|
+| `mln` | 5 | α, weakened by `(1−TV)^1.5` | the release's |
+| `paper` | 6 | α | the paper's, with matching words |
+| `papergt` | 6 | α | PIE's |
+| `free4` | 4 | none | PIE's |
+| `free2` | 2 | none | PIE's |
+| `recon` | 10 | – | – (tokenization only) |
 
-| Row | Meaning |
-|---|---|
-| `mln` | the release as is: image and two prompts, PIE's mask is never given to it |
-| `mlnfix` | same, with the mask's word selection repaired: the method as the paper describes it |
-| `mlngt` | same, with PIE's own mask: the edit area is right by construction |
-| `nomask` | same nudging, whole image editable, no background repair (the release's `global_edit=True`) |
-| `recon` | source tokens decoded without any edit: the loss from tokenization alone |
-| `source` | the untouched image: the CLIP score of doing nothing |
+`mln` is the authors' unmodified code. The older columns `mlnfix`, `mlngt` and `nomask` are still
+available: `VARIANTS=mln,mlnfix,mlngt,nomask,recon`. Style edits (type 9) use no mask and no background
+repair in every column, as the paper specifies; the first version of this script did not do that.
 
-## 4. Is it legit?
+## 4. How to read it
 
-1. **Reproduces:** the README values fall inside the 95% intervals of the `mln` row. With 50 cases
-   the intervals are wide, so a match is good evidence but not proof; use `CASES=700` for a close call.
-2. **Really edits:** the CLIP gain over the untouched source is clearly above 0. High PSNR alone can
-   come from barely changing the image.
-3. **The mask matters:** mask precision is clearly above random placement, and `mln` beats `nomask`
-   on background scores without losing most of the CLIP gain.
-4. **Looks right:** check the sheets, especially pose (5), delete (3) and background (8).
+1. **`papergt` better than `paper`:** the mask is a weak part.
+2. **`free4` or `free2` edits where `papergt` does not:** the copied scales and the pull to the source
+   block the edit. This is the main suspicion for color, background, pose and style.
+3. **`free2` fails too:** Switti cannot do the edit with this setup, whatever the settings.
+4. `free4` and `free2` are tests of the cause, not MLN. Expect more change inside the mask, including
+   identity and texture.
 
-Judge the released code by `mln` and the method itself by `mlnfix`. If `mlngt` edits well where `mlnfix`
-does not, the mask is the weak part. If `mlngt` fails too, the nudging is.
+## 5. Paper against released code
 
-## 5. What `mlnfix` repairs
+| | Paper | Release `3824c21` |
+|---|---|---|
+| Copied scales (512 px) | 6 (Sec. 4, 6.2, 6.3) | 5 |
+| Pull inside the mask, scales 7–10 | 6, 3, 1.5, 0.5 (Fig. 7) | same, plus 8 at scale 6 |
+| Pull outside the mask, β | 12 | 12 |
+| Factor `(1−TV)^1.5` on both | not mentioned (Eq. 9) | yes |
+| Guidance switched off at scale | 8 (Sec. 6.3) | 9 |
+| Attention maps scaled to [0, 1] | each map (Sec. 3.3) | the differences only |
+| Words compared for the mask | not specified | wrong token, wrong partner, skips `cat`, `cup`, `ocean`, `rocks`, `standing` |
+| Mask threshold, repair steps, τ | 0.80, 5, 0.2 | same |
 
-Only the choice of words for the mask changes. The threshold, layers, nudging and background repair
-are the release's own.
+Not settled by the paper, so `paper` is a best reading, not a guaranteed copy:
 
-1. **Wrong token.** `word_attention` drops the start token from the word list but not from the attention
-   maps, so every word reads the map of the token before it. Fixed: each word reads its own map.
-2. **Wrong partner.** The source prompt's word positions are used for the target prompt too, so an added
-   word misaligns all later ones (349 of the 700 PIE prompt pairs differ in token count). Fixed: words are
-   matched by text; an added or removed word is compared with an empty map.
-3. **Skipped objects.** `cat`, `cup`, `ocean`, `rocks` and `standing` are in the release's stop-word list.
-   Fixed: they count as content words.
+- Scale numbers may count from 0 or 1; Fig. 10 names 7 as the starting scale where the text says 6.
+- The guidance strength and the negative prompt are not given; both releases use 8 and the source prompt.
+- Its tables disagree: PSNR 29.7 (Table 1) and 24.7 (Table 8) for the chosen settings, LPIPS 36.5 (Table 1)
+  and 118 (Table 5) ×10⁻³. Keeping the top 20% also cannot give 10.6% coverage or 63% IoU.
 
-`mlnfix/<case id>/words.txt` lists the word pairs that were compared.
+The three paper settings that differ (more copied scales, no weakening factor, less guidance) all make
+edits weaker, so `paper` may well change the image **less** than `mln`.
 
-This improves the mask but cannot guarantee it. With the same matching on Infinity-2B attention maps
-(29 PIE object edits, last scale), mask precision rose from 0.34 to 0.47, against 0.23 for random
-placement. The six background edits stayed below random on average, and swaps such as horse -> dragon can cancel out
-because both words attend to the same object. Switti may behave differently; the report measures it.
+## 6. The 50 cases
 
-## 6. Known before running
+The first selection was evenly spaced over PIE-Bench. 13 cases that could not show whether an edit works
+were replaced by cases of the same edit type. Replacements were chosen from the source image, prompts
+and PIE mask, before seeing any result for them. Clear cases on which MLN fails were kept.
 
-- The repo's README scores are lower than the paper's as listed in our comparison table: PSNR 27.52
-  against 29.70, CLIP whole 24.96 against 26.15. Compare with the README first, since that describes
-  the released code.
-- The paper's mask table (q = 80: coverage 10.6%, IoU 63%) does not fit its own formula: keeping the top
-  20% always covers 20%. The report gives the best IoU that is possible at that size.
-- The released nudging has a factor `(1 − TV)^1.5` that is not in the paper's equation.
-- Scoring uses `tools/eval_pie_bench.py`, the evaluator used for SPACE-VAR on the `cpam` branch.
-  Small differences from the authors' evaluator are possible.
+| Removed | Why | Replacement |
+|---|---|---|
+| a man with his hands hanging down standing by a house → a man with his hands rasing standing by a house | raised hands would be outside the picture | a cat is sitting on a red blanket → a cat is sitting on a blue blanket |
+| a black wolf is standing on rocks in a dark forest → a white wolf is standing on rocks in a dark forest | the wolf is almost invisible in the source | a rabbit is sitting in a pile of colorful eggs → a cat is sitting in a pile of colorful eggs |
+| the city of dresden, germany, europe → a sunny day of the city of dresden, germany, europe | the source already looks sunny | a cute dog holding a red heart → a cute dog holding a pink heart |
+| a woman's face is framed in a large photo on a wall → a woman's face is framed in a large painting on a wall | photo -> painting of a framed face: no clear target | a horse in a grass field → a zebra in a grass field |
+| a cartoon woman in a red cloak walking through the woods with bat → a cartoon woman in a red cloak walking through the woods | tiny scattered bats | a cartoon character with a backpack → a cartoon character |
+| a painting of an orange chair and a lamp in a living room → a painting of a lamp in a living room | PIE marks the lamp, the prompt removes the chair | an elephant walking on the beach with a dark sky → a beach under a dark sky |
+| christmas cookies in a box and a cup of tea → wedding cookies in a box and a cup of tea | wedding cookies: no clear target | a white horse running in the dirt → a white unicorn running in the dirt |
+| coffee cups arranged around on a table that looks like 9 o'clock → coffee cups arranged around on a table that looks like 6 o'clock | the prompt never mentions the spoons that should move | a light brown bear sitting on the ground → a light brown bear stand on the ground |
+| a young girl in traditional clothing making bread → a young girl in traditional clothing making bread looking at the camera | the face is only a few pixels wide | a man with black shirt and hands down → a man with black shirt and crossed arms |
+| a couch with a green curtain and a window → a cottony couch with a green curtain and a window | cottony couch: no clear target | a photo of a horse in the field → a photo of a bronze horse in the field |
+| sunset over mountains with a pink sky → sunset over mountains with a blue sky | sunset with a blue sky contradicts itself | a digital painting of a cat with big eyes in front of yellow background → a digital painting of a cat with big eyes in front of blue background |
+| a cat and a bunny → a photo of a cat and a bunny | the source already looks like a photo | a bernese mountain dog is sitting in the grass → stained glass window of a bernese mountain dog is sitting in the grass |
+| halloween night in the city → realistic photo of halloween night in the city | realistic photo of a fantasy scene: no clear target | a lake with mountains in the background → cartoon of a lake with mountains in the background |
+
+These averages are therefore not a fair match for the authors' 700-image numbers. For that, use the even
+selection or everything: `CASE_SET=even OUT=outputs/mln_even` or `CASES=700`. Scoring uses
+`tools/eval_pie_bench.py`, the evaluator used for SPACE-VAR on the `cpam` branch.

@@ -8,7 +8,8 @@
 #
 # Settings (environment variables):
 #   CASES=50                    number of cases, spread over the 10 edit types
-#   VARIANTS=mln,mlnfix,mlngt,nomask,recon   see tools/check_mln_official.py
+#   VARIANTS=mln,paper,papergt,free4,free2,recon   see tools/check_mln_official.py
+#   CASE_SET=clear              'even': do not replace unclear test cases (fair comparison with the README)
 #   OUT=outputs/mln_official    results
 #   WORK=external/mln_official  MLN code, its own Python env, weights
 #   PIE_ROOT=data/PIE_Bench     taken from the cpam branch of this repo if missing
@@ -17,7 +18,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 WORK="$(realpath -m "${WORK:-external/mln_official}")"; PIE_ROOT="${PIE_ROOT:-data/PIE_Bench}"
-OUT="${OUT:-outputs/mln_official}"; CASES="${CASES:-50}"; VARIANTS="${VARIANTS:-mln,mlnfix,mlngt,nomask,recon}"
+OUT="${OUT:-outputs/mln_official}"; CASES="${CASES:-50}"; CASE_SET="${CASE_SET:-clear}"; VARIANTS="${VARIANTS:-mln,paper,papergt,free4,free2,recon}"
 MLN_COMMIT=3824c2121f20ddf68ce0292f2f53a09872bc0a06
 CODE="$WORK/MLN"; ENV="$WORK/env"; W="$WORK/weights"; PY="$ENV/bin/python"
 STEPS=" ${*:-code env weights data run report} "
@@ -98,7 +99,7 @@ if want data; then
 fi
 
 export CLIP_MODEL="$W/openai/clip-vit-large-patch14" TORCH_HOME="$WORK/torch" HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false
-ARGS=(--mln_dir "$CODE" --weights "$W" --pie_root "$PIE_ROOT" --out_dir "$OUT" --cases "$CASES" --variants "$VARIANTS")
+ARGS=(--mln_dir "$CODE" --weights "$W" --pie_root "$PIE_ROOT" --out_dir "$OUT" --cases "$CASES" --case_set "$CASE_SET" --variants "$VARIANTS")
 if want run; then step "editing"; "$PY" tools/check_mln_official.py run "${ARGS[@]}"; fi
 if want report; then
   step "scoring"; "$PY" tools/check_mln_official.py report "${ARGS[@]}"
