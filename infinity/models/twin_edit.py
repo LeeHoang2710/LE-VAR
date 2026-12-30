@@ -34,7 +34,7 @@ class TwinConfig:
     where: float = 0.25                 # the edit is where the evidence reaches this share of its strongest places
     cover: float = 0.7                  # an edit that covers more of the mask than this is a new object: use all of it
     missed: float = 0.25                # a cutout of a new object that misses more of the evidence is not complete
-    stand: float = 0.15                 # a new object is stretched down to where the old one stood, by at most this share
+    stand: float = 0.15                 # stretch a new object down to where the old one stood, by at most this share
     reach: float = 0.2                  # new colours are averaged over this share of the image width; 0 = all
     repaint: float = 20.0               # the source in its new colour must be this much more likely to be used
     away: float = 2.0                   # push away from the source prompt, for edits in place
@@ -49,7 +49,7 @@ class TwinConfig:
     draft_end: int = 8                  # last scale of a draft
     smallest: float = 0.65              # a draft shows another view (only the head) and is not used, if its twin must
     larger: float = 2.0                 # shrink below `smallest`, or if its object covers `larger` times the old area
-    same: float = 100.0                 # weight of "still the same object" (0..1) next to `likely` when a draft is picked
+    same: float = 100.0                 # weight of "still the same object" (0..1) next to `likely` in the pick
     trim: float = 0.003                 # taken off the rim of a cutout (it is a little loose), share of width
     depth: int = 0                      # force the number of copied scales of the drafts; 0 = measure it
     extra: dict = field(default_factory=dict)   # changes to the pass settings, for ablations
@@ -63,11 +63,11 @@ PAINTED = dict(replace=(3,), background=(4, 3))
 NEW = ('replace', 'background')             # kinds that do not have to keep their object
 
 
-def draft_config(depth, seed, end, extra):
-    """Pose drafts: the body is copied up to scale 4, its surroundings only up to `depth`."""
+def draft_config(depth, seed, end, extra, body=4):
+    """Pose drafts: the body is copied up to scale `body`, its surroundings only up to `depth`."""
     c = ScaleRoleConfig(look_blocks=CONTENT_BLOCKS, look_position=0.4, look_position_late=0.4,
                         look_background=0.0, look=0.0, look_start=6, seed=int(seed), stop_scale=end,
-                        source_scales=depth, inner_scales=4, object_start=5, sampled=(3, 4, 5),
+                        source_scales=depth, inner_scales=body, object_start=5, sampled=(3, 4, 5),
                         grow=0.35, grow_added=0.35)   # a draft can be 1.3x too large: leave room for all of it
     return replace(c, **dict(extra))
 
@@ -125,7 +125,8 @@ def rows_of(area):
 def on_clean_scene(drawn, image, mask, maps, before, cutout, most=0.25, drop=0.0):
     """A new object is often smaller than the old one, and the drawing leaves a pale ghost of the old one beside it.
     Cut the new object out, guided by the evidence, and put it on the empty scene. drawn [H,W,3] 0..255.
-    The drawing is kept as it is if the cutout misses more than `most` of the evidence: then parts are missing.
+    The drawing is kept as it is if the cutout misses more than `most` of the evidence, or if the part that would go
+    differs from the empty scene more than the object does: then it is no ghost, but a missing part.
     The new object stands where the old one stood: a gap below it of up to `drop` of the old height is closed by
     stretching the object a little; its top stays, because it may touch something there."""
     grid = F.adaptive_avg_pool2d(mask[None, None].float().cpu(), maps.shape[-2:])[0, 0]
@@ -140,14 +141,19 @@ def on_clean_scene(drawn, image, mask, maps, before, cutout, most=0.25, drop=0.0
     lost = float((e * (1 - near)).sum() / e.sum())
     if lost > most:
         return drawn, lost
+    empty = ((clean_plate(image, mask).permute(1, 2, 0) + 1) * 127.5).to(drawn)
+    rim = lambda x: F.avg_pool2d(F.max_pool2d(x[None, None], 7, 1, 3), 7, 1, 3, count_include_pad=False)[0, 0]
+    kept, differs = rim(seen) > 0.5, (drawn - empty).abs().mean(-1)
+    gone = (mask.to(drawn) > 0.5) & ~kept
+    if bool(gone.any()) and float(differs[gone].mean()) > float(differs[kept].mean()):
+        return drawn, lost
     (top, base), (first, last) = rows_of(mask), rows_of(seen)
     if 0 < base - last <= drop * (base - top + 1):
         both = torch.cat([drawn, seen[..., None]], -1).permute(2, 0, 1)
         long = F.interpolate(both[None, :, first:last + 1], size=(base - first + 1, both.shape[-1]), mode='bilinear')[0]
         both = torch.cat([both[:, :first], long, both[:, base + 1:]], 1).permute(1, 2, 0)
         drawn, seen = both[..., :3], (both[..., 3] > 0.5).to(drawn)
-    empty = ((clean_plate(image, mask).permute(1, 2, 0) + 1) * 127.5).to(drawn)
-    soft = F.avg_pool2d(F.max_pool2d(seen[None, None], 7, 1, 3), 7, 1, 3, count_include_pad=False)[0, 0][..., None]
+    soft = rim(seen)[..., None]
     return drawn * soft + empty * (1 - soft), lost
 
 
@@ -438,16 +444,16 @@ def edit_by_moving(model, vae, sched, image, bits, source, target, mask, kind, c
     ground, W = box_of(m)[2], m.shape[1]
 
     # Step 2: drafts, scales 1-8.
-    def draft(which, depth, seed):
-        if (which, depth, seed) not in cache:
+    def draft(which, depth, seed, body=4):
+        if (which, depth, seed, body) not in cache:
             text, words = target if which == 'target' else source
-            r = run(text, words, draft_config(depth, seed, cfg.draft_end, cfg.extra), plate_bits=plate_bits,
+            r = run(text, words, draft_config(depth, seed, cfg.draft_end, cfg.extra, body), plate_bits=plate_bits,
                     cutout=cutout, back_image=back)
             x = r['extra']
-            cache[which, depth, seed] = None if x['sharp'] is None else dict(
+            cache[which, depth, seed, body] = None if x['sharp'] is None else dict(
                 image=torch.from_numpy(r['edited']).float(), mask=whole(x['sharp'].float().cpu(), m),
                 shade=x['shade'].float().cpu())
-        return cache[which, depth, seed]
+        return cache[which, depth, seed, body]
 
     # Step 3: how many source scales to copy? Two keep the object best. One is needed when two block the
     # edit: then the target draft leaves the old outline much more than its twin does.
@@ -461,8 +467,8 @@ def edit_by_moving(model, vae, sched, image, bits, source, target, mask, kind, c
         return 1 if left[1] - left[2] > cfg.unlock else 2
 
     # Step 4: undo what the model got wrong, measured on the twin.
-    def correct(depth, seed, size=1.0, match=None):
-        t, s = draft('target', depth, seed), draft('source', depth, seed)
+    def correct(depth, seed, body, size=1.0, match=None):
+        t, s = draft('target', depth, seed, body), draft('source', depth, seed, body)
         if t is None or s is None:
             return None
         f, sy, sx = align(s['mask'], m)
@@ -475,13 +481,13 @@ def edit_by_moving(model, vae, sched, image, bits, source, target, mask, kind, c
         foot = min(foot, ground)                                 # nothing sinks below the old ground line
         drawn = match_colour(t['image'], t['mask'], real, m, cfg.colour)
         comp, pm, sh = place(drawn, t['mask'], t['shade'], back, f, foot, centre, trim=round(cfg.trim * W))
-        return dict(depth=depth, seed=seed, image=comp, mask=pm, shade=sh, scale=f, shift=[round(sy), round(sx)],
-                    draft=t['image'], twin=s['image'])
+        return dict(depth=depth, seed=seed, body=body, image=comp, mask=pm, shade=sh, scale=f,
+                    shift=[round(sy), round(sx)], draft=t['image'], twin=s['image'])
 
     # Scales 1-7 of the placed draft, then the model draws again (`end` = 0: all scales).
     def redraw(p, end=0, carry=0.0):
         b = encode(signed(p['image']))
-        c = replace(draft_config(p['depth'], p['seed'], end, cfg.extra), sampled=(), carry=carry)
+        c = replace(draft_config(p['depth'], p['seed'], end, cfg.extra, p['body']), sampled=(), carry=carry)
         return run(target[0], target[1], c, plate_bits=b, back_image=back * p['shade'][..., None], draft_bits=b,
                    draft_mask=p['mask'], images=(image, signed(p['image'])))
 
@@ -495,27 +501,40 @@ def edit_by_moving(model, vae, sched, image, bits, source, target, mask, kind, c
         drafts = [(log['depth'], k) for k in cfg.seeds]
     else:                                                        # the outline says nothing about a crack or a rider
         drafts = [(d, k) for d in ((cfg.depth,) if cfg.depth else (2, 1)) for k in cfg.seeds[:3]]
-    tries = []
-    for depth, seed in drafts:
-        if (p := correct(depth, seed)) is None:
-            continue
-        match = find_parts(p)
-        size, same = part_size(*match), recognised(*match, p['mask'], m)
-        p = correct(depth, seed, 1 / min(max(size, 1.0), 1.5), match)
-        p.update(size=size, cut=cut_off(p['mask'], m) or cut_off(draft('target', depth, seed)['mask'], m))
-        p.update(region=torch.maximum(m, p['mask']), same=same, area=float(p['mask'].sum() / m.sum()))
-        if p['area'] < cfg.larger:                               # else a close-up
-            tries.append(p)
-    if not tries:                                                # no clean cutout
-        return dict(edited=None, gain=0.0, log=log, shots={}, tries=[])
-
-    # Step 6: refine every draft. Keep the picture that fits the target prompt best and still shows the same object.
     before = fit(real)
-    for p in tries:
-        p['done'] = redraw(p)
-        maps = fit(p['done']['edited'])
-        p.update(gain=edit_gain(maps, before, p['region']), likely=likely(maps, p['region']))
-    p = max(tries, key=lambda q: (not q['cut'], q['likely'] + cfg.same * q['same']))
+
+    def attempt(body):
+        tries = []
+        for depth, seed in drafts:
+            if (p := correct(depth, seed, body)) is None:
+                continue
+            match = find_parts(p)
+            size, same = part_size(*match), recognised(*match, p['mask'], m)
+            p = correct(depth, seed, body, 1 / min(max(size, 1.0), 1.5), match)
+            p.update(size=size, cut=cut_off(p['mask'], m) or cut_off(draft('target', depth, seed, body)['mask'], m))
+            p.update(region=torch.maximum(m, p['mask']), same=same, area=float(p['mask'].sum() / m.sum()))
+            if p['area'] >= cfg.larger:                          # a close-up
+                continue
+            # Step 6: refine every draft and score it.
+            p['done'] = redraw(p)
+            maps = fit(p['done']['edited'])
+            p.update(gain=edit_gain(maps, before, p['region']), likely=likely(maps, p['region']))
+            tries.append(p)
+        return tries
+
+    # If no draft shows the new pose, the copied body blocks it: copy 2 instead of 4 scales of the body, and use the
+    # whole drafts that show it now. If there is still none, the object stays as it is.
+    tries, clear = attempt(4), cfg.kept * cfg.visible
+    pool = tries
+    if kind == 'move' and not any(p['gain'] >= clear for p in tries):
+        free = attempt(2)
+        tries, pool = tries + free, [p for p in free if p['gain'] >= clear and not p['cut']]
+    log['tries'] = [{k: round(float(q[k]), 3) for k in ('depth', 'seed', 'body', 'scale', 'size', 'area', 'same', 'cut',
+                                                        'likely', 'gain')} for q in tries]
+    if not pool:                                                 # no clean cutout, or the pose does not show
+        return dict(edited=None, gain=0.0, log=log, shots={}, tries=tries)
+    # The best picture fits the target prompt and still shows the same object.
+    p = max(pool, key=lambda q: (not q['cut'], q['likely'] + cfg.same * q['same']))
 
     # Step 7: the real coat, unless the edit suffers from it.
     if cfg.carry > 0:
@@ -523,9 +542,8 @@ def edit_by_moving(model, vae, sched, image, bits, source, target, mask, kind, c
         lost = p['gain'] - edit_gain(fit(worn['edited']), before, p['region'])
         log.update(lost=round(lost), carried=lost < cfg.worse)
         p['done'] = worn if lost < cfg.worse else p['done']
-    log['tries'] = [{k: round(float(q[k]), 3) for k in ('depth', 'seed', 'scale', 'size', 'area', 'same', 'cut', 'likely', 'gain')}
-                    for q in tries]
-    log.update(depth=p['depth'], seed=int(p['seed']), scale=round(p['scale'], 3), shift=p['shift'], gain=round(p['gain']))
+    log.update(depth=p['depth'], seed=int(p['seed']), body=p['body'], scale=round(p['scale'], 3), shift=p['shift'],
+               gain=round(p['gain']))
     shots = {k: v.clamp(0, 255).byte().numpy()
              for k, v in dict(target=p['draft'], twin=p['twin'], placed=p['image'], plate=back).items()}
     return dict(p['done'], gain=p['gain'], likely=p['likely'], same=p['same'], cut=p['cut'], log=log,

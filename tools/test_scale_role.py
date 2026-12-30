@@ -264,6 +264,11 @@ def twin_test(model, src, tgt):
     kept, lost = on_clean_scene(drawn, grey, whole, spot, none, lambda *a: half)
     assert lost > 0.25 and (kept == drawn).all()
     assert (on_clean_scene(drawn, grey, whole, spot, none, lambda *a: None)[0] == drawn).all()
+    strong = drawn.clone()                                       # what would go is stronger than the object: a missing part
+    strong[24:34, 24:72] = 255
+    strong[60:72, 24:72] = 0
+    strong[36:60, 36:60] = 110
+    assert (on_clean_scene(strong, grey, whole, spot, none, lambda *a: new)[0] == strong).all()
     # small gaps of the mask are closed, large ones stay; right outside the mask the source comes back
     from infinity.models.twin_edit import snug
     big = torch.zeros(500, 500)
@@ -285,7 +290,7 @@ def twin_test(model, src, tgt):
     assert go('add', visible=1e9, shows=-1e9, same=1e9)['log']['placed'] in (True, False)       # both ways are compared
     source = ((image + 1) * 127.5).permute(1, 2, 0).round().clamp(0, 255)
     for kind in steps:
-        r = go(kind)
+        r = go(kind, **(dict(visible=-1e9) if kind == 'move' else {}))
         assert r['edited'].shape == (96, 96, 3) and r['log']['kind'] == kind
         assert first[kind] <= set(r['steps']) <= first[kind] | more.get(kind, set()) | {'joined'}, (kind, r['steps'].keys())
         assert kind != 'move' or 'twin' in r['shots']
@@ -306,15 +311,18 @@ def twin_test(model, src, tgt):
         torch.stack(torch.meshgrid(torch.arange(h), torch.arange(w), indexing='ij'), -1).float(), obj * 1.0)
     T.edit_in_place = lambda *a, **k: dict(real_place(*a, **k), gain=-1e9)    # never stay
     try:
-        with_coat, without = (go('move', shows=-1e9, worse=1e9, extra=dict(same_colour=1e9)),
-                              go('move', shows=-1e9, carry=0.))
+        with_coat, without = (go('move', visible=-1e9, shows=-1e9, worse=1e9, extra=dict(same_colour=1e9)),
+                              go('move', visible=-1e9, shows=-1e9, carry=0.))
         assert with_coat['log']['placed'] and with_coat['log']['carried']
         assert (with_coat['edited'] != without['edited']).any(), 'carry has no effect'
-        assert go('move', worse=-1e9)['log']['carried'] is False              # dropped when it costs the edit
+        assert go('move', visible=-1e9, worse=-1e9)['log']['carried'] is False              # dropped when it costs the edit
     finally:
         E.match_flow, T.edit_in_place = real_flow, real_place
     assert go('move', shows=1e9)['log']['placed'] is False                     # the new pose never shows
     assert go('move', unlock=-9.)['log']['depth'] == 1
+    bodies = lambda r: {q['body'] for q in r['log']['tries']}                  # the body is freed only when no draft shows
+    r = go('move', visible=1e9)                                               # still none: the object stays as it is
+    assert bodies(r) == {4, 2} and r['log']['placed'] is False and bodies(go('move', visible=-1e9)) == {4}
     assert go('move', cutout=lambda *a, **k: None)['log']['placed'] is False  # stays in place
     for rule in (dict(smallest=9.0), dict(larger=0.0)):                       # every draft shows another view
         r = go('move', **rule)
