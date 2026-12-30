@@ -54,7 +54,7 @@ def _config(kind, depth, seed, end):
                        sampled=(3, 4, 5))
     if kind == 'replace':                                        # new object: only the first scale
         return replace(c, source_scales=1, look=0.0, sampled=(3, 4, 5))
-    if kind == 'add':
+    if kind in ('add', 'change'):
         return replace(c, source_scales=2, grow_added=0.0, look=0.0)
     return replace(c, source_scales=2)                           # background
 
@@ -146,7 +146,7 @@ def seen_share(field, conf, mask, n=24, sure=0.5):
 def twin_edit(model, vae, sched, image, source, target, mask, *, kind, cutout, cfg=TwinConfig(),
               drafts_only=False):
     """image [3,H,W] in [-1,1]; mask [H,W]. source, target: (text features, object word positions).
-    kind: 'move' (same object), 'replace', 'add' or 'background'. Returns dict(edited, ...)."""
+    kind: 'move' (same object), 'replace', 'add', 'change' (same object, new look) or 'background'. Returns dict(edited, ...)."""
     dev = image.device
     encode = lambda x: vae.encode(x[None].to(dev), scale_schedule=sched)[3]
     signed = lambda x: (x / 127.5 - 1).permute(2, 0, 1).clamp(-1, 1)
@@ -160,7 +160,7 @@ def twin_edit(model, vae, sched, image, source, target, mask, *, kind, cutout, c
         cache.setdefault('recon', torch.from_numpy(r['recon']))
         return r
 
-    if kind in ('add', 'background'):                            # nothing to remove or to put back
+    if kind in ('add', 'change', 'background'):                            # nothing to remove or to put back
         c = draft_config(kind, 2, cfg.seeds[0], 0, {**cfg.extra, **cfg.final})
         return dict(run(target[0], target[1], c), log=dict(kind=kind))
 

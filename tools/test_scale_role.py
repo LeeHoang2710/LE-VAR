@@ -176,7 +176,7 @@ def twin_test(model, src, tgt):
     go = lambda kind, cutout=box_cutout, **k: twin_edit(
         model, Encoder(), SCHED, image, (src, [1, 2]), (tgt, [1, 2]), mask, kind=kind, cutout=cutout,
         cfg=TwinConfig(seeds=(0, 1), extra=small, **k))
-    for kind in ('move', 'replace', 'add', 'background'):
+    for kind in ('move', 'replace', 'add', 'change', 'background'):
         r = go(kind)
         assert r['edited'].shape == (96, 96, 3) and r['log']['kind'] == kind
         assert ('twin' in r.get('shots', {})) == (kind == 'move')
