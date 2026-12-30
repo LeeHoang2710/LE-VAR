@@ -15,16 +15,16 @@
 <g fill="#222" text-anchor="middle">
 <text x="365" y="40" font-weight="600" fill="#3c8f5a">Every edit: in place</text>
 <text x="115" y="92" font-weight="600">Input</text><text x="115" y="116">image, mask,</text><text x="115" y="136">source prompt,</text><text x="115" y="156">target prompt</text>
-<text x="365" y="92" font-weight="600">1. Draw a few versions</text><text x="365" y="116">copy 4, 3 or 2 source scales,</text><text x="365" y="136">the target prompt draws</text><text x="365" y="156">the other scales</text>
-<text x="625" y="92" font-weight="600">2. Score</text><text x="625" y="116">the model reads each picture</text><text x="625" y="136">with both prompts:</text><text x="625" y="156">gain and likely</text>
-<text x="885" y="92" font-weight="600">3. Keep one, finish it</text><text x="885" y="116">most copied scales that still</text><text x="885" y="136">show the edit; bring back</text><text x="885" y="156">the real coat or object</text>
+<text x="365" y="92" font-weight="600">1. Copy, then draw</text><text x="365" y="116">copy 4 source scales, draw</text><text x="365" y="136">the rest. Edit not visible?</text><text x="365" y="156">Copy 3, then 2, then 1</text>
+<text x="625" y="92" font-weight="600">2. Score</text><text x="625" y="116">the model reads the picture</text><text x="625" y="136">with both prompts: is the</text><text x="625" y="156">edit visible, and where?</text>
+<text x="885" y="92" font-weight="600">3. Keep the rest</text><text x="885" y="116">use only the edited part;</text><text x="885" y="136">source pixels elsewhere;</text><text x="885" y="156">real coat or object back</text>
 <text x="1095" y="112" font-weight="600">Result</text><text x="1095" y="136">edited image</text>
-<text x="395" y="258" fill="#8a5a10">only for a new pose; used if the pose does not show in place</text>
-<text x="115" y="480" font-weight="600" fill="#c78a2c">New pose: by moving</text>
+<text x="365" y="258" fill="#8a5a10">same object, but no edit visible with 3 or more copied scales</text>
+<text x="115" y="480" font-weight="600" fill="#c78a2c">Draw the object anew</text>
 <text x="115" y="358" font-weight="600">A. Empty scene</text><text x="115" y="382">object removed,</text><text x="115" y="402">hole filled with</text><text x="115" y="422">nearby texture</text>
-<text x="320" y="358" font-weight="600">B. Twin drafts</text><text x="320" y="382">same noise, target</text><text x="320" y="402">and source prompt,</text><text x="320" y="422">6 seeds</text>
+<text x="320" y="358" font-weight="600">B. Twin drafts</text><text x="320" y="382">same noise, target</text><text x="320" y="402">and source prompt,</text><text x="320" y="422">6 pairs</text>
 <text x="510" y="358" font-weight="600">C. Undo mistakes</text><text x="510" y="382">size and place,</text><text x="510" y="402">measured on the</text><text x="510" y="422">twin</text>
-<text x="700" y="358" font-weight="600">D. Pick a seed</text><text x="700" y="382">drop close-ups,</text><text x="700" y="402">keep the most</text><text x="700" y="422">likely draft</text>
-<text x="890" y="358" font-weight="600">E. Refine</text><text x="890" y="382">redraw scales 8-13</text><text x="890" y="402">with the real coat</text><text x="890" y="422">of the object</text>
+<text x="700" y="358" font-weight="600">D. Refine</text><text x="700" y="382">scales 8-13 of</text><text x="700" y="402">every draft are</text><text x="700" y="422">drawn again</text>
+<text x="890" y="358" font-weight="600">E. Pick one</text><text x="890" y="382">likely, and still the</text><text x="890" y="402">same object; then</text><text x="890" y="422">the real coat</text>
 </g>
 </svg>
