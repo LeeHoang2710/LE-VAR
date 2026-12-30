@@ -24,6 +24,7 @@ import torch.nn.functional as F
 from torch.nn.functional import scaled_dot_product_attention as sdpa
 
 from infinity.models.basic import apply_rotary_emb
+from infinity.models.object_cutout import fill_gaps
 from infinity.models.mln_mask import (_chunks, _reset_kv_cache, _sample_bits, bits_to_tokens,
                                       ca_probs, encode_text, pack_kv)
 from infinity.models.space_var_editor import (_codes_from_bits, _source_fit_gate,
@@ -63,6 +64,7 @@ class ScaleRoleConfig:
     carry_from: int = 8             # first scale that uses it
     match_scales: Sequence[int] = (7, 8, 9)     # scales whose Q (edit) and K (source) give the matches
     match_position: float = 0.4     # share of the position angles used for matching
+    same_colour: float = 45.0       # no carrying where source and drawing differ more than this (0..255, smoothed)
     keep_edit: float = 2.5          # no carrying where the two prompts disagree this much (x median)
     edit_scales: Sequence[int] = (6, 7, 8, 9, 10)   # scales that measure the disagreement
     look_background: float = 1.0    # weight of source-background cells for uncovered cells
@@ -183,6 +185,18 @@ def match_flow(att, h, w, obj, src, sigma=0.05):
         agree = torch.exp(-torch.cdist(flow, move) ** 2 / (2 * (0.06 * w) ** 2))
         wt = k * ok[None] * agree
     conf = wt.sum(1) / (k * o[None]).sum(1).clamp_min(1e-6) * o
+    # A part that turned to the other side matches as a mirror image: its old look does not fit any more.
+    # Local linear map (edit -> source) of the two-way matches: keep turns and mild stretches only.
+    near = torch.exp(-torch.cdist(yx, yx) ** 2 / (2 * (1.5 * sigma * w) ** 2)) * ok[None]
+    near = near / near.sum(1, keepdim=True).clamp_min(1e-6)
+    e, z = yx - (near @ yx)[:, None], pos - (near @ pos)[:, None]
+    eye = torch.eye(2).to(att)
+    exx = torch.einsum('ij,ija,ijb->iab', near, e, e) + 0.05 * eye
+    ezx = torch.einsum('ij,ija,ijb->iab', near, z, e) + 0.05 * eye
+    m = (ezx @ torch.linalg.inv(exx.float()).to(ezx)).float()
+    det = m[:, 0, 0] * m[:, 1, 1] - m[:, 0, 1] * m[:, 1, 0]
+    low = torch.linalg.svdvals(m)[:, 1] * det.sign()
+    conf = conf * ((low - 0.3) / 0.2).clamp(0, 1)
     return (yx + flow).view(h, w, 2), conf.view(h, w)
 
 
@@ -311,7 +325,8 @@ def scale_role_edit(model, vae, sched, vae_sched, src_bits, src_text, tgt_text, 
         obj = (_grid(draft_mask.to(dev).float(), 128, 128) > 0.3).float()
         d_codes = [_codes_from_bits(vae, draft_bits[k].to(dev).reshape(1, 1, h, w, -1))
                    for k, (_, h, w) in enumerate(vae_sched)]
-    area = _dilate(obj, 1) if draft_bits is not None else canvas.clone() if cfg.object_start > max(3, cfg.source_scales + 1) else _dilate(core, rim)
+    area = (_dilate(obj, 1) if draft_bits is not None else
+            canvas.clone() if cfg.object_start > max(3, cfg.source_scales + 1) else _dilate(core, rim))
     retain = bool(retain_object) and not background_edit
     w_bg = 0.0 if background_edit else float(cfg.look_background)
 
@@ -368,7 +383,12 @@ def scale_role_edit(model, vae, sched, vae_sched, src_bits, src_text, tgt_text, 
             g = g * (1 - (say / say[on].median().clamp_min(1e-6) - cfg.keep_edit) / 0.5).clamp(0, 1)
         g, a = cfg.carry * g, size(cfg.carry * g, H, W)
         src_im, draft_im = (z[None].to(dev).float() for z in images)
-        got = vae.encode((a * warp(src_im, H, W) + (1 - a) * draft_im).clamp(-1, 1), scale_schedule=vae_sched)[3]
+        moved, q = warp(src_im, H, W), max(1, W // 64)
+        soft = lambda z: F.avg_pool2d(z, 2 * q + 1, 1, q, count_include_pad=False)
+        far = soft((soft(moved) - soft(draft_im)).abs().amax(1, keepdim=True)) * 127.5
+        same = ((cfg.same_colour - far) / (0.3 * cfg.same_colour) + 1).clamp(0, 1)
+        g, a = g * F.interpolate(same, size=(fh, fw), mode='area'), a * same
+        got = vae.encode((a * moved + (1 - a) * draft_im).clamp(-1, 1), scale_schedule=vae_sched)[3]
         return sum(_upsample_codes(_codes_from_bits(vae, got[k].to(dev).reshape(1, 1, h, w, -1)), vae_sched[-1],
                                    up_mode) for k, (_, h, w) in enumerate(vae_sched)), g
 
@@ -515,7 +535,7 @@ def scale_role_edit(model, vae, sched, vae_sched, src_bits, src_text, tgt_text, 
                 draft = decode(base + (_grid(area, fh, fw) > 0).to(summed) * (summed - base))
                 sharp = cutout(draft.round().to(torch.uint8).cpu().numpy(), obj.cpu(), seen.cpu())
                 if sharp is not None:
-                    sharp = sharp.to(dev)
+                    sharp = fill_gaps(sharp.to(dev), draft, back_image, obj)
                     obj = (_grid(sharp, 128, 128) > 0.3).float()
                     area = _dilate(obj, 1)
                     # keep shadows, drop light halos: only darkening is taken over to the background
@@ -565,7 +585,8 @@ def scale_role_edit(model, vae, sched, vae_sched, src_bits, src_text, tgt_text, 
         sharp = draft_mask.to(edited).float()
         shade = torch.ones_like(sharp)
     if sharp is not None:
-        soft = F.avg_pool2d(F.max_pool2d(sharp[None, None], 7, 1, 3), 7, 1, 3)[0, 0][..., None].to(edited)
+        soft = F.max_pool2d(sharp[None, None], 7, 1, 3)
+        soft = F.avg_pool2d(soft, 7, 1, 3, count_include_pad=False)[0, 0][..., None].to(edited)
         back_image = back_image * shade[..., None]
     edited = edited * soft + back_image * (1 - soft)
     to8 = lambda t: t.round().to(torch.uint8).cpu().numpy()
@@ -573,3 +594,35 @@ def scale_role_edit(model, vae, sched, vae_sched, src_bits, src_text, tgt_text, 
                  grid=sched[cfg.object_end - 1][1:])
     return dict(extra=extra, edited=to8(edited), recon=to8(recon), back=to8(back_image), cutout=sharp is not None, scales=info, maps=maps,
                 area=(soft[..., 0].cpu().numpy() * 255).astype(np.uint8))
+
+
+@torch.no_grad()
+def prompt_fit(model, vae, sched, bits, texts, last=10):
+    """How well does a picture fit each prompt, judged by the model itself? No drawing, one pass.
+
+    The picture's own bits are fed in, scale by scale, and the model says how likely they are under each prompt.
+    bits: tokens of the picture; texts: list of text features.
+    Returns the mean log-probability per bit at each place, [prompts, 64, 64], averaged over scales 2..last."""
+    dev, where = bits[0].device, 0
+    enc = [tuple(t.float() for t in encode_text(model, t[0])) for t in texts]
+    n, cond, kvps = len(enc), torch.cat([c for c, _ in enc]), [k for _, k in enc]
+    with torch.autocast('cuda', enabled=False):
+        gss = model.shared_ada_lin(cond).float().contiguous()
+    packed, up, total = pack_kv(kvps), vae.quantizer.z_interplote_up, 0
+    _reset_kv_cache(model, True)
+    x = cond.unsqueeze(1) + model.pos_start.expand(n, 1, -1)
+    try:
+        for si, (_, h, w) in enumerate(sched[:last]):
+            x, _ = _forward(model, x.float(), gss, sched, model.rope2d_freqs_grid, si, packed, None)
+            r = bits[si].to(dev).reshape(1, 1, h, w, -1)
+            if si:
+                lg = model.get_logits(x, cond).float().reshape(n, h * w, -1, 2).log_softmax(-1)
+                t = _vae_bits_to_token_bits(r, model).to(dev).long().reshape(1, h * w, -1, 1).expand(n, -1, -1, 1)
+                lp = lg.gather(-1, t)[..., 0].mean(-1).view(1, n, h, w)
+                where = where + F.interpolate(lp, size=(64, 64), mode='bilinear', align_corners=False)[0]
+            total = total + _upsample_codes(_codes_from_bits(vae, r), sched[-1], up)
+            if si + 1 < min(last, len(sched)):
+                x = bits_to_tokens(model, total, sched[si + 1], up).repeat(n, 1, 1)
+    finally:
+        _reset_kv_cache(model, False)
+    return where / (min(last, len(sched)) - 1)

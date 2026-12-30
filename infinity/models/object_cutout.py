@@ -67,3 +67,37 @@ class Cutout:
         size = np.bincount(lab.ravel())
         size[0] = 0
         return torch.from_numpy(binary_fill_holes(np.isin(lab, np.nonzero(size > 0.05 * size.max())[0])))
+
+
+def fill_gaps(mask, image, empty, outline, reach=0.04, differs=8.0):
+    """Give a cutout back the pieces the segmenter left out (a collar between head and body).
+
+    The draft was drawn on a known empty background, so a pixel belongs to the object if it lies in a gap of the
+    cutout, inside the attention outline, and differs from that background. mask [H,W] 0/1; image, empty
+    [H,W,3] 0..255; outline on any grid. reach: widest gap, share of the image width."""
+    H, W = mask.shape
+    r, k = max(1, int(round(reach * W / 2))), max(1, W // 128)
+    box = lambda z, q: F.avg_pool2d(z, 2 * q + 1, 1, q, count_include_pad=False)
+    grow = lambda z, q: F.max_pool2d(F.max_pool2d(z, (2 * q + 1, 1), 1, (q, 0)), (1, 2 * q + 1), 1, (0, q))
+    m = mask[None, None].float()
+    pad = F.pad(m, [r] * 4)
+    closed = (1 - grow(1 - grow(pad, r), r))[..., r:-r, r:-r]
+    diff = box((image - empty).permute(2, 0, 1)[None].float(), k).abs().mean(1, keepdim=True) > differs
+    near = F.interpolate(torch.as_tensor(outline)[None, None].to(m), size=(H, W), mode='bilinear') > 0.3
+    new = closed * diff * near * (1 - m)
+    new = grow(1 - grow(1 - new, k // 2 + 1), k // 2 + 1)         # no crumbs
+    return torch.maximum(m, new)[0, 0]
+
+
+def whole(mask, source, small=0.02):
+    """Drop loose pieces: the object has no more separate parts than the source object had. Both [H,W] 0/1."""
+    from scipy.ndimage import label
+    lab, n = label(source.cpu().numpy() > 0.5)
+    size = np.bincount(lab.ravel())[1:]
+    parts = max(1, int((size > small * max(1, size.sum())).sum())) if n else 1
+    lab, n = label(mask.cpu().numpy() > 0.5)
+    if n <= parts:
+        return mask
+    size = np.bincount(lab.ravel())
+    size[0] = 0
+    return mask * torch.from_numpy(np.isin(lab, np.argsort(size)[-parts:])).to(mask)

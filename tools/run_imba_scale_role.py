@@ -34,7 +34,7 @@ def parse():
     p.add_argument('--overwrite', type=int, default=0)
     p.add_argument('--sam', default='', help='SAM 2.1 folder (transformers format); enables drafts')
     p.add_argument('--method', default='twin', choices=['twin', 'staged'])
-    p.add_argument('--seeds', default='', help='comma list (default: 0,1,2 for twin, 0 for staged)')
+    p.add_argument('--seeds', default='', help='comma list (default: 0,1,2,3,4,5 for twin, 0 for staged)')
     p.add_argument('--pick', default='', help='chosen seed per case, e.g. 0:6,9:7 (default: first usable)')
     p.add_argument('--small_change_ids', default='', help='cases that keep the pose, e.g. 40')
     p.add_argument('--prompts', default='', help='JSON {id: [source, target]} replacing the IMBA prompts')
@@ -79,15 +79,14 @@ def object_positions(tokens, content, object_prompt):
     return hit or list(content)
 
 
-def run_twin(model, vae, sched, image, source, target, mask, kind, cutout, seeds, colour, changes, drafts_only):
+def run_twin(model, vae, sched, image, source, target, mask, kind, cutout, seeds, colour, changes):
     """twin_edit with the result fields the runners save."""
     from infinity.models.twin_edit import TwinConfig, twin_edit
     r = twin_edit(model, vae, sched, image, source, target, mask, kind=kind, cutout=cutout,
-                  cfg=TwinConfig(seeds=tuple(seeds), colour=colour, extra=changes),
-                  drafts_only=drafts_only and kind in ('move', 'replace'))
-    r.pop('redraw', None), r.pop('tries', None)                  # only for experiments
-    shots = r.get('shots', {})
-    r['drafts'] = [dict(seed=k, draft=shots[k], note={}) for k in ('target', 'twin', 'placed', 'plate') if k in shots]
+                  cfg=TwinConfig(seeds=tuple(seeds), colour=colour, extra=changes))
+    r.pop('tries', None), r.pop('maps', None)                    # only for experiments
+    shots = {**{f'copy{n}': x for n, x in r.pop('steps').items()}, **r.pop('shots', {})}
+    r['drafts'] = [dict(seed=k, draft=x, note={}) for k, x in shots.items()]
     blank = image.new_zeros(image.shape[1:]).byte().cpu().numpy()
     return dict(dict(edited=None, recon=((image + 1) * 127.5).clamp(0, 255).byte().permute(1, 2, 0).cpu().numpy(),
                      area=blank, maps={}, scales=[]), note=r['log'], **r)
@@ -150,7 +149,7 @@ def main():
     from infinity.models.scale_role_editor import ScaleRoleConfig
     from infinity.models.scale_role_pipeline import edit_image, edit_kind, recipe
     changes = overrides(ScaleRoleConfig, a.set)
-    seeds = [int(x) for x in (a.seeds or ('0,1,2' if a.method == 'twin' else '0')).split(',')]
+    seeds = [int(x) for x in (a.seeds or ('0,1,2,3,4,5' if a.method == 'twin' else '0')).split(',')]
     if a.method == 'twin' and not a.sam:
         raise SystemExit('--method twin needs --sam')
     if a.method == 'twin' and (a.pick or a.size or a.lift or a.small_change_ids):
@@ -209,7 +208,7 @@ def main():
                     e = text[c['src']]
                     swords = object_positions(e['tokens'], e['content'], row.get('object_prompt'))
                     o = run_twin(model, vae, sched, inp, (pack(c['src']), swords), (pack(c['tgt']), words), m,
-                                 kind, cutout, seeds, a.colour, changes, bool(a.drafts_only))
+                                 kind, cutout, seeds, a.colour, changes)
                 else:
                     o = edit_image(model, vae, sched, inp, pack(c['src']), pack(c['tgt']), m, kind=kind,
                                    object_words=words, cutout=cutout, seeds=[pick[idx]] if idx in pick else seeds,

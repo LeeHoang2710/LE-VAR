@@ -181,7 +181,7 @@ def remote_main(fin, fout):
                     o = run_twin(model, vae, job['sched'], torch.from_numpy(job['image']).cuda(),
                                  (text(job['src']), job['swords']), (text(job['tgt']), job['words']),
                                  torch.from_numpy(job['mask']).cuda(), job['kind'], cutout, job['seeds'],
-                                 job['colour'], job['changes'], job['drafts_only'])
+                                 job['colour'], job['changes'])
                 else:
                     o = edit_image(model, vae, job['sched'], torch.from_numpy(job['image']).cuda(), text(job['src']),
                                    text(job['tgt']), torch.from_numpy(job['mask']).cuda(), kind=job['kind'],
@@ -329,7 +329,7 @@ def main():
             image=image.numpy(), mask=mask.astype('f4'), sched=[(1, x, y) for _, x, y in res['scales']],
             src=text[c['src']]['feat'].detach().numpy(), tgt=enc['feat'].detach().numpy(), kind=kind,
             words=R.object_positions(enc['tokens'], enc['content'], row.get('object_prompt')),
-            config=dataclasses.asdict(cfg), seeds=j.get('seeds', [0, 1, 2] if a.method == 'twin' else [0]), size=j.get('size', 1.0),
+            config=dataclasses.asdict(cfg), seeds=j.get('seeds', list(range(6)) if a.method == 'twin' else [0]), size=j.get('size', 1.0),
             lift=j.get('lift', 0.0), colour=j.get('colour', 0.8), drafts_only=bool(a.drafts_only)))
 
     t0 = time.time()

@@ -123,8 +123,10 @@ def pipeline_test(model, vae, src, tgt):
 
 
 def twin_test(model, src, tgt):
-    from infinity.models.twin_edit import (TwinConfig, align, cut_off, iou, part_size, seen_share,
-                                           stay_shift, twin_edit)
+    from infinity.models.object_cutout import fill_gaps, whole as no_loose
+    from infinity.models.scale_role_editor import prompt_fit
+    from infinity.models.twin_edit import (TwinConfig, align, cut_off, edit_gain, iou, likely, no_double, part_size,
+                                           recolour, stay_shift, twin_edit)
     # align finds the size and shift between two outlines
     a, b = torch.zeros(256, 256), torch.zeros(256, 256)
     a[60:180, 40:200] = a[180:220, 40:70] = 1
@@ -156,7 +158,53 @@ def twin_test(model, src, tgt):
     m1, m2 = torch.zeros(96, 96), torch.zeros(96, 96)
     m1[24:72, 24:72] = m2[24:72, 60:] = 1
     assert cut_off(m2, m1) and not cut_off(m2, m2) and not cut_off(m1, m2)
-    assert seen_share(yx, sure, m1) > 0.95 and seen_share(yx, sure * (yx[..., 1] < 0.4), m1) < 0.5
+
+    # a mirrored part is not trusted
+    mirror = torch.full((n * n, n * n), 1e-4)
+    for y in range(2, 8):
+        for x in range(2, 8):
+            mirror[y * n + x, (y + 2) * n + 13 - x - 1] = 1
+    old2 = torch.zeros(n, n)
+    old2[4:10, 5:11] = 1
+    assert match_flow(mirror, n, n, obj, old2, sigma=0.1)[1].max() < 0.05
+
+    # a gap between two parts of a cutout is closed where the draft differs from the empty background
+    empty = torch.full((96, 96, 3), 100.)
+    drawn = empty.clone()
+    drawn[20:80, 30:60] = 200
+    torn = torch.zeros(96, 96)
+    torn[20:48, 30:60] = torn[51:80, 30:60] = 1
+    whole = fill_gaps(torn, drawn, empty, torch.ones(12, 12))
+    assert whole[48:51, 32:58].min() == 1 and whole[:, :28].max() == 0
+    assert fill_gaps(torn, empty, empty, torch.ones(12, 12))[48:51].max() == 0
+
+    # a loose piece is dropped if the source object is one piece, and kept if it has two
+    two = torch.zeros(96, 96)
+    two[10:60, 10:60] = two[70:85, 70:85] = 1
+    assert no_loose(two, m1).sum() == 2500 and no_loose(two, two).sum() == two.sum()
+
+    # scores: a strong change in a small part of the region counts, a picture equal to the source gains nothing
+    src_maps = torch.zeros(2, 64, 64)
+    edit_maps = src_maps.clone()
+    edit_maps[0, 20:30, 20:30] = 0.1
+    region = torch.ones(96, 96)
+    assert edit_gain(src_maps, src_maps, region) == 0 and 5 < edit_gain(edit_maps, src_maps, region) < 100
+    assert likely(edit_maps, region) > likely(src_maps, region)
+    grey, red = torch.zeros(3, 96, 96), torch.zeros(3, 96, 96) + torch.tensor([.6, -.4, -.4])[:, None, None]
+    new = recolour(grey, red, m1)
+    assert (new[:, 48, 48] - red[:, 0, 0]).abs().max() < 1e-3 and new[:, 2, 2].abs().max() == 0
+    # a redrawn object that sticks out behind the real one is filled with scene
+    scene, obj, drawn = torch.full((128, 128, 3), 200.), torch.zeros(128, 128), torch.zeros(128, 128)
+    obj[50:90, 50:80], drawn[42:90, 44:80] = 1, 1
+    scene[drawn > 0] = 20.
+    clean = no_double(scene, obj, lambda *a: drawn)
+    assert (clean[(drawn > 0) & (obj == 0)] - 200).abs().max() < 12, (clean[(drawn > 0) & (obj == 0)] - 200).abs().max()
+    assert (clean[:30] == 200).all() and no_double(scene, obj, lambda *a: None) is scene
+    # local colours: a draft that is red on the left and grey on the right colours only the left side
+    half = red.clone()
+    half[:, :, 48:] = 0
+    new = recolour(grey, half, torch.ones(96, 96), 0.1)
+    assert new[0, 48, 4] > 0.55 and new[0, 48, 91] < 0.05, (new[0, 48, 4], new[0, 48, 91])
 
     # the filled hole meets a smooth background without a seam
     from infinity.models.clean_plate import clean_plate
@@ -173,19 +221,45 @@ def twin_test(model, src, tgt):
     mask = torch.zeros(96, 96)
     mask[36:60, 36:60] = 1
     small = dict(attn_blocks=(0, 1), look_blocks=(0, 1), match_blocks=(0, 1), top_k=0)
-    go = lambda kind, cutout=box_cutout, **k: twin_edit(
+    go = lambda kind, cutout=box_cutout, extra={}, **k: twin_edit(
         model, Encoder(), SCHED, image, (src, [1, 2]), (tgt, [1, 2]), mask, kind=kind, cutout=cutout,
-        cfg=TwinConfig(seeds=(0, 1), extra=small, **k))
-    for kind in ('move', 'replace', 'add', 'change', 'background'):
+        cfg=TwinConfig(**{**dict(seeds=(0, 1), smallest=0.0, larger=1e9), **k}, extra={**small, **extra}))
+    fits = prompt_fit(model, Encoder(), SCHED, Encoder().encode(image[None], None)[3], [tgt, src])
+    assert fits.shape == (2, 64, 64) and (fits < 0).all()
+    steps = dict(move={'4'}, change={'4', '3'}, add={'3', '2'}, replace={'3', '3c', '2'},
+                 background={'4', '4c', '3', '3c'})
+    source = ((image + 1) * 127.5).permute(1, 2, 0).round().clamp(0, 255)
+    for kind in steps:
         r = go(kind)
-        assert r['edited'].shape == (96, 96, 3) and r['log']['kind'] == kind
+        assert r['edited'].shape == (96, 96, 3) and r['log']['kind'] == kind and set(r['steps']) == steps[kind]
         assert ('twin' in r.get('shots', {})) == (kind == 'move')
+        if kind == 'background':                                 # mask = background: the object is untouched
+            inner = mask.numpy() == 0
+            inner = -F.max_pool2d(-torch.from_numpy(inner).float()[None, None], 17, 1, 8)[0, 0].numpy() > 0  # soft rim
+            assert inner.mean() > 0.3
+            assert np.abs(r['edited'][inner].astype(int) - source.numpy()[inner]).max() <= 1
     r = go('move')
     assert r['log']['depth'] == 2 and set(r['log']['change']) == {1, 2}      # same outline: nothing is blocked
     assert (r['edited'] == go('move')['edited']).all(), 'not repeatable'
-    assert (r['edited'] != go('move', carry=0.)['edited']).any(), 'carry has no effect'
+    # carrying: with sure matches (every place comes from itself) the source object must come through
+    import infinity.models.scale_role_editor as E
+    import infinity.models.twin_edit as T
+    real_flow, real_place = E.match_flow, T.edit_in_place
+    E.match_flow = lambda att, h, w, obj, old, **k: (
+        torch.stack(torch.meshgrid(torch.arange(h), torch.arange(w), indexing='ij'), -1).float(), obj * 1.0)
+    T.edit_in_place = lambda *a, **k: dict(real_place(*a, **k), gain=-1e9)    # never stay
+    try:
+        with_coat, without = go('move', worse=1e9, extra=dict(same_colour=1e9)), go('move', carry=0.)
+        assert with_coat['log']['placed'] and with_coat['log']['carried']
+        assert (with_coat['edited'] != without['edited']).any(), 'carry has no effect'
+        assert go('move', worse=-1e9)['log']['carried'] is False              # dropped when it costs the edit
+    finally:
+        E.match_flow, T.edit_in_place = real_flow, real_place
     assert go('move', unlock=-9.)['log']['depth'] == 1
-    assert go('move', cutout=lambda *a, **k: None)['log']['placed'] is False  # falls back to a plain run
+    assert go('move', cutout=lambda *a, **k: None)['log']['placed'] is False  # stays in place
+    for rule in (dict(smallest=9.0), dict(larger=0.0)):                       # every draft shows another view
+        r = go('move', **rule)
+        assert r['log']['placed'] is False and r['edited'].shape == (96, 96, 3) and not r['tries']
 
 
 def main():

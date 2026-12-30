@@ -39,10 +39,11 @@ def scale_from_matches(att, obj, src, near=(2.0, 7.0)):
     return float((de[use] / ds[use]).median()), int(use.sum())
 
 
-def place(image, mask, shade, back, factor, foot, centre, lift=0.0, trim=0):
+def place(image, mask, shade, back, factor, foot, centre, lift=0.0, trim=0, contact=0.08):
     """Scale image/mask by `factor`; bottom of the object goes to row `foot`, its middle to column
     `centre`. lift: rows between the object and the ground (a jump); the contact shadow becomes a
-    soft one on the ground. trim: pixels taken off the cutout's rim. image, back [H,W,3] 0..255. Returns composite, mask, shade."""
+    soft one on the ground. trim: pixels taken off the cutout's rim. contact: share of its
+    height that counts as standing on the ground. image, back [H,W,3] 0..255. Returns composite, mask, shade."""
     H, W = mask.shape
     ground, foot = foot, foot - lift
     y0, x0, y1, x1 = box_of(mask)
@@ -65,6 +66,13 @@ def place(image, mask, shade, back, factor, foot, centre, lift=0.0, trim=0):
     im = warp(image.permute(2, 0, 1)[None], 'border')[0].permute(1, 2, 0)
     m = warp(soft, 'zeros')[0, 0]
     sh = 1 - warp(1 - shade[None, None], 'zeros')[0, 0]
+    # a contact shadow lies where the object stands: other dark spots of the draft are its own scenery
+    low = (torch.arange(H) > foot - contact * factor * (y1 - y0))[:, None].to(m) * (m > 0.5).to(m)
+    r, b = max(1, round(0.02 * W)), max(1, round(0.015 * W))
+    near = F.max_pool2d(low[None, None], 2 * r + 1, 1, r)
+    for _ in range(2):
+        near = F.avg_pool2d(near, 2 * b + 1, 1, b, count_include_pad=False)
+    sh = 1 - (1 - sh) * near[0, 0]
     if lift > 0:
         ry, rx = 0.02 * H, 0.32 * factor * (x1 - x0)
         d = (((torch.arange(H).float() + 0.5 - ground) / ry) ** 2)[:, None] + (
