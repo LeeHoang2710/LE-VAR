@@ -258,7 +258,7 @@ def twin_test(model, src, tgt):
     assert lost < 0.25 and abs(float(clean[28, 28, 0]) - 127.5) < 3 and float(clean[48, 48, 0]) == 20, (lost, clean[28, 28])
     clean, _ = on_clean_scene(drawn, grey, whole, spot, none, lambda *a: new, drop=0.5)     # it stands on the old base
     base = int((whole > 0.5).any(-1).nonzero()[-1])
-    assert float(clean[base, 48, 0]) == 20 and abs(float(clean[36, 48, 0]) - 127.5) < 3, (base, clean[base, 48], clean[36, 48])
+    assert float(clean[base, 48, 0]) == 20 and float(clean[37, 48, 0]) == 20 and abs(float(clean[28, 48, 0]) - 127.5) < 3, base
     half = new.clone()
     half[48:] = 0
     kept, lost = on_clean_scene(drawn, grey, whole, spot, none, lambda *a: half)
