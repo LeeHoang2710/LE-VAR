@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 500" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="13">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="#555"/></marker></defs>
+<rect width="1180" height="500" fill="#fff"/>
+<g stroke="#555" stroke-width="1.6" fill="none" marker-end="url(#a)">
+<path d="M210 120H258"/><path d="M470 120H518"/><path d="M730 120H778"/><path d="M990 120H1028"/>
+<path d="M624 178V268H110V326"/>
+<path d="M210 390H238"/><path d="M400 390H428"/><path d="M590 390H618"/><path d="M780 390H808"/><path d="M970 390H1000V250H1100V180"/>
+</g>
+<g stroke-width="1.5">
+<g fill="#eef3fb" stroke="#4a76b8"><rect x="20" y="62" width="190" height="116" rx="8"/></g>
+<g fill="#eaf6ee" stroke="#3c8f5a"><rect x="260" y="62" width="210" height="116" rx="8"/><rect x="520" y="62" width="210" height="116" rx="8"/><rect x="780" y="62" width="210" height="116" rx="8"/></g>
+<g fill="#eef3fb" stroke="#4a76b8"><rect x="1030" y="62" width="130" height="116" rx="8"/></g>
+<g fill="#fdf3e4" stroke="#c78a2c"><rect x="20" y="328" width="190" height="124" rx="8"/><rect x="240" y="328" width="160" height="124" rx="8"/><rect x="430" y="328" width="160" height="124" rx="8"/><rect x="620" y="328" width="160" height="124" rx="8"/><rect x="810" y="328" width="160" height="124" rx="8"/></g>
+</g>
+<g fill="#222" text-anchor="middle">
+<text x="365" y="40" font-weight="600" fill="#3c8f5a">Every edit: in place</text>
+<text x="115" y="92" font-weight="600">Input</text><text x="115" y="116">image, mask,</text><text x="115" y="136">source prompt,</text><text x="115" y="156">target prompt</text>
+<text x="365" y="92" font-weight="600">1. Draw a few versions</text><text x="365" y="116">copy 4, 3 or 2 source scales,</text><text x="365" y="136">the target prompt draws</text><text x="365" y="156">the other scales</text>
+<text x="625" y="92" font-weight="600">2. Score</text><text x="625" y="116">the model reads each picture</text><text x="625" y="136">with both prompts:</text><text x="625" y="156">gain and likely</text>
+<text x="885" y="92" font-weight="600">3. Keep one, finish it</text><text x="885" y="116">most copied scales that still</text><text x="885" y="136">show the edit; bring back</text><text x="885" y="156">the real coat or object</text>
+<text x="1095" y="112" font-weight="600">Result</text><text x="1095" y="136">edited image</text>
+<text x="395" y="258" fill="#8a5a10">only for a new pose; used if the pose does not show in place</text>
+<text x="115" y="480" font-weight="600" fill="#c78a2c">New pose: by moving</text>
+<text x="115" y="358" font-weight="600">A. Empty scene</text><text x="115" y="382">object removed,</text><text x="115" y="402">hole filled with</text><text x="115" y="422">nearby texture</text>
+<text x="320" y="358" font-weight="600">B. Twin drafts</text><text x="320" y="382">same noise, target</text><text x="320" y="402">and source prompt,</text><text x="320" y="422">6 seeds</text>
+<text x="510" y="358" font-weight="600">C. Undo mistakes</text><text x="510" y="382">size and place,</text><text x="510" y="402">measured on the</text><text x="510" y="422">twin</text>
+<text x="700" y="358" font-weight="600">D. Pick a seed</text><text x="700" y="382">drop close-ups,</text><text x="700" y="402">keep the most</text><text x="700" y="422">likely draft</text>
+<text x="890" y="358" font-weight="600">E. Refine</text><text x="890" y="382">redraw scales 8-13</text><text x="890" y="402">with the real coat</text><text x="890" y="422">of the object</text>
+</g>
+</svg>

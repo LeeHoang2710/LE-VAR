@@ -1,177 +1,510 @@
-# Twin drafts: editing with a next-scale model, nothing trained
+# How much of the source can be copied? Image editing with a next-scale model, nothing trained
 
-**Input:** image, mask of the object, source prompt, target prompt, `retain_object`.
-**Output:** the edited image. **Models:** Infinity-2B and SAM 2 (cutouts), both frozen.
+**Input:** image, mask, source prompt, target prompt, `retain_object`. **Output:** the edited image.
+**Models:** Infinity-2B (draws) and SAM 2.1 (cuts objects out). Both are used as they are; nothing is trained.
+**Code:** `infinity/models/twin_edit.py` on branch `cpam`. Results in this report: commit `8a89266`.
 
-## The idea
+## 1. Summary
 
-A next-scale model draws an image from coarse to fine (13 scales, 1 = 1x1 ... 13 = 64x64). The first scales
-fix the layout, the middle ones the shape, the last ones the texture. If we ask it for "the same dog, sitting",
-it draws a good sitting dog, but at the wrong size and in the wrong place. From this one picture nobody can
-tell which differences are the edit and which are mistakes.
+A next-scale model draws an image from coarse to fine in 13 scales. If the first scales are copied from the source image
+and the target prompt draws the rest, one number decides the edit: **how many scales are copied.** Copy many and the
+object stays itself but may not change. Copy few and it changes but is no longer the same object. Earlier versions
+fixed this number by hand for each kind of edit. Here the model draws a few versions, scores each one with both
+prompts, and the version that copies the most and still shows the edit is kept.
 
-So we draw **two** quick pictures from the same noise:
+Four additions make this usable:
 
-| picture | prompt | what it tells |
+1. **New colour, old shape.** Copying scales also copies colour. So the source is first recoloured, then copied.
+2. **Twin drafts for new poses.** A draft with the *source* prompt shows which mistakes the model makes, so they can be undone.
+3. **The real coat.** Fur and texture of the real object are carried into the new picture, but not where the edit is.
+4. **Checks against broken pictures:** no doubled object, no close-ups, shadow only where the object stands.
+
+**Results on all 97 usable IMBA cases, judged by eye** (one reader, section 12):
+
+| set | cases | good | partly | failed |
+|---|---|---|---|---|
+| **held-out edits (the fair number)** | **58** | **14 (24 %)** | **24 (41 %)** | **20 (34 %)** |
+| development edits (used to choose the rules) | 39 | 14 | 14 | 11 |
+| all | 97 | 28 (29 %) | 38 (39 %) | 31 (32 %) |
+
+So about two of three edits show what was asked, but only about one of four is clean. New objects, hats and backgrounds work best.
+Large new poses are the weakest part. The background error (RMSE) is 21.9, compared with 23.3 for the ChatGPT images and 21.3 for AREdit on the same cases.
+CLIP, LPIPS, DreamSim and structure distance are **not measured yet**: their weights are not on our machines (section 12).
+
+## 2. Task and rules
+
+| given | meaning |
+|---|---|
+| image | 1024 x 1024 pixels |
+| mask | the object to edit; for a background edit, the background |
+| source prompt, target prompt | what the picture shows now, and what it should show |
+| `retain_object` | true: the object must stay the same one. false: it may become another one |
+
+* The ChatGPT images are never an input. They are only used to compare results.
+* No other language or vision model decides anything. All decisions come from Infinity's own probabilities, its
+  attention, and simple geometry.
+* Prompts follow one rule: name the object with its visible traits, say the pose in words, and for poses add "side view, full
+  body" or "front view". For the held-out cases they were written before any result was seen. A compared method must get the same prompts.
+
+**Kind of edit** (`edit_kind`), read from the prompts and `retain_object`, without looking at the image:
+
+| kind | rule | examples |
 |---|---|---|
-| target draft | target prompt | the edit + the model's mistakes |
-| twin | source prompt | only the model's mistakes, because the right answer (the source image) is known |
+| background | the mask is the background | cat in a green field |
+| move | `retain_object` is true | dog sits, bird opens its wings, cat closes its eyes |
+| replace | a word of the source prompt is missing in the target prompt | milk becomes juice, horse becomes zebra |
+| change | the object is named in both prompts | door 13 becomes door 17 |
+| add | the object word is new | hat, saddle, rider |
 
-* twin against the source = the mistake. We undo it.
-* target draft against the twin = the edit. We keep it.
+## 3. Background: how the model draws
 
-## Step by step (`infinity/models/twin_edit.py`)
+Infinity stores an image as 13 grids of bits: 1x1, 2x2, 4x4, 6x6, 8x8, 12x12, 16x16, 20x20, 24x24, 32x32, 40x40, 48x48
+and 64x64 cells, with 32 bits per cell. We number them 1 to 13. The picture is the sum of all scales, each one enlarged to
+64x64 and decoded once at the end:
 
-0. **Kind of edit**, read from the prompts and `retain_object` (`edit_kind`): *move* (same object, new pose),
-   *replace* (new object), *add* (hat), *change* (same object, new look), *background*. The last three use one plain run: nothing has to be
-   removed or put back.
-1. **Empty background.** The object is removed and the hole is filled with nearby texture (`clean_plate.py`).
-   A smooth correction (Laplace equation) makes the filling meet the real pixels without a seam.
-2. **Drafts.** Scales 1-8 only. The first `d` scales are copied from the source, the others come from the
-   prompt. For *move*, the inside of the object is also held to the source up to scale 4. Scales 3-5 are sampled, so another
-   seed gives another drawing. The drawing may leave the mask by 35 % of the image width, because a draft can
-   be 1.3x too large. SAM 2 cuts the drawn object out; 0.3 % of the width is taken off its rim.
-3. **How many scales to copy?** Two keep the object best. But for a large change (wings open) two block the
-   edit. We measure how far the target draft leaves the old outline, more than its twin does:
+    F_k = F_(k-1) + enlarge( code(bits_k) )          picture = decode(F_13)
 
-       change(d) = mean over 3 seeds of  IoU(twin, mask) - IoU(target draft, mask)     (both moved to fit best)
+So each scale stores **what is still missing** after the scales before it. A transformer predicts the bits of scale k from the
+prompt and from F_(k-1). Two facts matter for editing:
 
-   If change(1) - change(2) > 0.18, the second scale was blocking the edit, so d = 1. Otherwise d = 2.
-   *Replace* always uses d = 1.
-4. **Correct the size and place.** Find the resize and shift that put the twin on the source mask. Apply the
-   same resize and shift to the target draft. A pose change keeps its new shape, because only the twin is
-   fitted. For *replace* the draft itself is fitted to the old object's mask and stands on the old ground line.
-   For *move* the colours are then matched to the source object (mean and covariance).
-5. **Check with the parts** (*move* only). A sitting dog may still be drawn larger than its standing twin. So we
-   run scales 1-9 once more and match the parts of the placed draft to the real object (attention, next section):
+* **Coarse scales hold layout, size, pose and mean colour. Fine scales hold texture.** Changing scale 2 moves things;
+  changing scale 12 changes hairs.
+* The encoder turns any real picture into such bits. So a source scale can simply be copied, or measured.
+
+## 4. The idea
+
+| copied scales `d` | what stays | what may change |
+|---|---|---|
+| 4 | place, size, pose, colours: the same object | expression, texture, small parts |
+| 3 | place, size, rough colours | the kind of object, parts of it |
+| 2 | only the rough layout | nearly everything; the scene starts to tear |
+| 1 | mean colour of the picture | everything |
+
+No single `d` is right for all edits. Milk to juice needs a new colour but the same glass. A sitting dog needs a new
+outline but the same fur. So `d` is chosen per image, by the model's own score.
+
+![Overview of the method](twin_edit/overview.svg)
+
+*Green: done for every edit. Orange: only for a new pose.*
+
+## 5. One drawing pass
+
+All pictures come from the same function (`scale_role_edit`). It goes through the 13 scales. Inside the mask, each scale has one job:
+
+| scales | job | what is written |
+|---|---|---|
+| 1 ... d | copy | the source bits |
+| d+1 ... 7 | shape | a source bit is kept while the target prompt agrees with it |
+| 8 ... 13 | detail | bits sampled from the target prompt |
+
+**Four readings of the same scale.** The model runs with several prompts side by side:
+
+| name | prompt | picture so far | use |
+|---|---|---|---|
+| T | target | edited | the edit |
+| N | empty | edited | guidance |
+| S | source | source | how well a bit fitted the source |
+| D | source | edited | push away from the source prompt, or find the edit |
+
+**Shape (scales d+1 to 7).** For a source bit r, compare how likely it was in the source and how likely it is in the edit:
+
+    drop = max(0,  P_S(r) - P_T(r) )           g = min(1, drop / 0.05)
+    p(bit = r) = 0.8 + g (q(r) - 0.8)
+
+If the target prompt likes the bit as much as before, g = 0 and the source bit stays (weight 0.8). If not, g = 1 and the
+guided prediction q takes over. This is why the glass stays when only the drink changes.
+
+**Guidance.** q comes from logits that move towards the target prompt and, up to scale 7, away from the source prompt:
+
+    logits = N + 4 (T - N) + 2 (1 - (k-1)/12) (T - D)          k = scale, temperature 0.5
+
+**Outside the mask.** A rim of 3 % of the image width around the mask may change. Everywhere else, each scale writes the bits that close the
+gap to the source, so the outside returns to the source and errors do not add up.
+
+## 6. Edits in place
+
+This is done for every edit (`edit_in_place`).
+
+**Step 1. Draw a few versions.**
+
+| kind | versions (copied scales; c = recoloured source) |
+|---|---|
+| move | 4 |
+| change | 4, 3 |
+| add | 3, 2 |
+| replace | 3, 3c, 2 |
+| background | 4, 4c, 3, 3c |
+
+**Step 2. New colour, old shape (the "c" versions).** Colour sits in the first scales, together with the place. If they are
+copied, milk stays white. If they are not, the glass moves. So both are separated:
+
+    free      = drawing with only 1 copied scale (right colours, wrong places)
+    shift(x)  = blur( free - source ) at place x, only inside the mask, blur width 20 % of the image
+    recoloured source = source + shift                then copy its scales 1 ... d
+
+The blur keeps "the ground turns green, the sky stays pale". One mean colour for the whole mask turned the sky green too.
+
+![Milk to juice](twin_edit/recolour.jpg)
+
+*Case 33, milk to orange juice. The free drawing gives only the colours. The recoloured source keeps the glass. The version 3c wins.*
+
+**Step 3. Score every version.** The finished picture is encoded again and shown to the model scale by scale. The model says how likely
+these bits are under each prompt, at every place i of a 64x64 grid (mean over scales 2 to 10):
+
+    g(i)   = [log P_T - log P_S](picture, i) - [log P_T - log P_S](source image, i)
+
+    gain   = 1000 x mean of the highest 25 % of g(i) in the mask        is the edit there?
+    likely = 1000 x mean over the mask of (2 log P_T - log P_S)         is it a good picture of the target prompt?
+
+`gain` uses only the best quarter of the places, because a small hat must count as much as a new body. The source image is
+subtracted, so a picture that did not change gets about 0.
+
+**Step 4. Choose.** At the same depth, the recoloured version is used only if it is clearly more likely (20 points; 0 for a background,
+which has no look of its own to keep). Then the version with the **most copied scales** wins, if its gain is at least a share of the best gain:
+0.5 for *replace* and *background*, 0.3 for *change* and *add*, where the object must stay itself.
+
+**Step 5. Finish.**
+
+* *move, change, add*: bring back the real coat (section 8), unless this costs more than 15 points of gain.
+* *background*: put the real object back (section 9).
+* *move*: also try to move the object (section 7).
+
+## 7. New poses: by moving
+
+A dog that sits leaves its old outline. Copying 4 scales cannot do that. So for *move* the object is also drawn anew, placed and refined
+(`edit_by_moving`). Both results are compared: if the picture in place already has at least 75 % of the gain of the moved one, it is kept. A cat
+that only closes its eyes therefore stays where it is.
+
+![Steps for a new pose](twin_edit/moving.jpg)
+
+*Case 84, "the bear stands on its hind legs". The target draft is too large and stands too low. The twin shows a part of this mistake on the walking bear and
+gives the factor 0.89. The check with the parts (step C3) finds the rest, so the placed draft has 0.75 of the drawn size.*
+
+**A. Empty scene** (`clean_plate`). The object is removed and the hole is filled with patches from the same image: first a coarse solution, then
+blocks of real pixels, then a smooth correction so that no seam is visible.
+
+**B. Twin drafts.** Two quick drawings (scales 1 to 8) from the **same noise**: one with the target prompt, one with the source prompt.
+
+| picture | what it shows |
+|---|---|
+| target draft | the edit + the model's mistakes |
+| twin (source prompt) | only the mistakes, because the right answer, the source image, is known |
+
+From the target draft alone nobody can tell what is edit and what is mistake. With the twin we can. The body is held to the source up to scale 4,
+its surroundings only up to scale 2. Scales 3 to 5 are sampled, so each seed gives another pose. SAM 2 cuts the drawn objects out, guided by the
+attention to the object words. `fill_gaps` gives back pieces that it left out (a white collar), `whole` drops loose pieces.
+
+**2 or 1 copied scales?** Two keep the object best, but can block a large change. So for 3 seeds and both depths:
+
+    change(d) = mean of  overlap(twin, mask) - overlap(target draft, mask)         after the best resize and shift
+
+If change(1) - change(2) > 0.18, the second scale was blocking the edit, and only 1 scale is copied. This decides for all seeds.
+
+**C. Undo the mistakes.**
+
+1. Find the resize and shift that put the *twin* on the source mask. Apply them to the *target draft*. The new pose keeps its shape, because only
+   the twin is fitted.
+2. Match the draft's colours to the source object (mean and covariance, strength 0.8).
+3. Check with the parts: match the parts of the draft to the source object (section 8a). The same parts must have the same size and stay in their column (the draft is only made smaller, at most 1.5 times):
 
        size  = median over pairs of matched cells of  (distance in the edit) / (distance in the source)
        shift = median over matched cells of           (source column) - (edited column)
 
-   The draft is divided by `size` (only if it is too large) and moved sideways by `shift`: the same part keeps the
-   same size, and what did not move stays where it was. The object never sinks below the old ground line.
-   This is done for every seed. We keep the seed that is not cut by the image border and in which the largest share
-   of the source object is found again.
-6. **Refine and carry the real object.** Put the corrected draft on the empty background, copy its scales 1-7, and
-   draw scales 8-13 again. For *move*, these scales also bring back the real coat (next section). Pixels outside
-   the edited area come from the source.
+4. Never sink below the old ground line. Keep the draft's shadow only where the object touches the ground.
 
-## Carrying the real object into the new pose (step 6, *move* only)
+**D. Pick one of 6 seeds.** Drop drafts that show another view, such as a close-up of the head: the twin must shrink below 0.65, or the object
+covers more than twice its old area. Drafts cut off by the image border come last. Of the rest, the placed draft with the highest `likely` wins.
+If nothing is left, the picture in place is the result.
 
-Four passes run side by side at every scale:
+![Six seeds](twin_edit/seeds.jpg)
 
-| pass | prompt | picture so far | used for |
-|---|---|---|---|
-| T | target | edited | the edit |
-| N | empty | edited | guidance |
-| S | source | source | keys of the real object |
-| D | source | edited | finding the edit |
+*Case 84: the six placed drafts with their `likely` score. Four are cut off by the image border, so they come last. Of the other two, seed 2 has the higher score.*
 
-a. **Where did each part go?** (self-attention, Q and K). At scales 7-9, blocks 5-8 and 13-15:
+**E. Refine.** Scales 1 to 7 of the placed draft are copied, scales 8 to 13 are drawn again, once plain and once with the real coat. The coat is kept if it costs
+less than 15 points of gain.
 
-       A(i, j) = mean over blocks and heads of softmax( Q_T(i) . K_S(j) / sqrt(d) )
+## 8. Carrying the real coat (queries, keys and bits)
 
-   with 0.4 of the normal position angles, so that content decides more than place. `match_flow` keeps matches that hold
-   both ways, lets neighbours vote, and returns a smooth motion field: edited cell i comes from source place
-   m(i), with a confidence c(i).
+The draft has the right breed but invented fur. The real fur is in the source image, only in another place. For the kinds *move, change* and *add*
+it is carried over at scales 8 to 13.
 
-b. **What must not be carried?** (bits). T and D see the same picture and differ only in the prompt:
+**a. Where did each part go? (attention)** At scales 7, 8, 9, in blocks 5-8 and 13-15 of 32, queries of the edit meet keys of the source:
 
-       e(i) = mean over the 32 bits of | P_T(bit = 1) - P_D(bit = 1) |,   summed over scales 6-10
+    A(i, j) = mean over blocks and heads of softmax( Q_T(i) . K_S(j) / sqrt(dim) )
 
-   e is high exactly where the edit is: the eyes of the cat that falls asleep, the folding hind legs of the
-   dog. Where e > 2.5 x its median in the object, carrying fades out and the model's own drawing stays.
+Only 40 % of the usual position angle is used, so that content counts more than place. `match_flow` keeps matches that hold in both
+directions, lets neighbours vote, and returns a smooth motion field: cell i of the edit comes from place m(i) of the source, with confidence c(i).
 
-c. **Carry** (bits). Move the source image along m, mix it with the draft by w = c x (inside the mask) x
-   (not the edit), and encode it: features F. At scales 8-13, in the object:
+**b. What must not be carried? (bits)** T and D look at the same picture and differ only in the prompt. Where they disagree, the edit is:
 
-       b = (1 - w) . b_sampled + w . b_carried,    b_carried = the bits that close the gap F - (sum so far)
+    e(i) = mean over the 32 bits of | P_T(bit = 1) - P_D(bit = 1) |,        added up over scales 6 to 10
 
-Attention values are not changed. Attention is only read, to find the matches; the image is changed through its bits.
+Where e is more than 2.5 times its median in the object (1.5 times for edits in place), carrying fades out. So the closed eyes stay closed.
 
-Prompts follow one rule for every case: name the object with its visible traits, say the pose in words, then
-"side view, full body." (`tools/twin_edit_prompts.json`). Any compared method must get the same prompts.
+**c. Carry.** Move the source image along m and mix it into the draft with weight w = c x (inside the mask) x (not the edit). Encode the mix; its features are F.
+At scales 8 to 13, inside the object:
 
-## What each part does (7 IMBA cases, judged by eye against the ChatGPT images)
+    b = (1 - w) b_sampled + w b_carried,          b_carried = the bits that close the gap F - (sum so far)
 
-| change | result |
-|---|---|
-| no correction from the twin | objects drawn too large or out of place (undone resize: 0.80-0.99) |
-| always copy 2 scales | the bird keeps its wings closed |
-| always copy 1 scale | the sleeping cat loses its body shape; the dogs turn their heads |
-| no colour match | dogs too orange |
-| drawing area 15 % instead of 35 % | the sitting dog's ears and the bird's wings are cut off by our own limit |
-| no check with the parts (step 5) | dogs and bird 5-29 % too large; after it, within 5 % in 24 of 27 drafts (worst 17 %) |
-| first seed instead of the chosen one | tail or paw cut by the image border in some runs |
-| cutout not trimmed | light rim around the horse and the tomato |
-| weaker guidance (3 or 2 instead of 4), in drafts or at the end | no clear change |
-| emptied part of the mask redrawn by the model | no clear change |
-| cut-off parts pasted back along the matches | ears return, but so do old legs and the closed wing. Not used |
-| source keys and values in self-attention (strength 5 or 2) | coat a little closer, faces blurred or missing |
-| choose the seed whose twin fits best | does not find the better drawing. Not used |
+**d. Safety.** Nothing is carried where the matched part is mirrored or strongly squeezed (the head now looks the other way), or where its smoothed
+colour differs too much from the drawing (45 of 255 for a new pose, 25 in place).
 
-Ways to keep the identity, on the same drafts. *Texture distance*: sliced Wasserstein distance between 7x7 colour
-patches of the edited and the source object, mean of the 4 *move* cases, lower is closer.
+**Attention values are never changed.** Attention is only read to find the matches. The image is changed only through its bits. Replacing keys and values, as many
+diffusion methods do, was tested and washed out faces (section 11).
 
-| step 6 | texture distance | what we see |
+![The real coat](twin_edit/coat.jpg)
+
+*Case 84, enlarged. Left: source. Middle: placed draft with smooth, invented fur. Right: result with the real fur.*
+
+## 9. New background
+
+The scene is drawn **together with** the object, so that ground and light fit. This drawn copy never stands exactly where the real object stands, so a second ear or
+leg would stick out behind the real one. `no_double` cuts the drawn copy out with SAM 2, fills what would stick out with scenery, and then the real object is
+put back on top, pixel by pixel, with a soft rim.
+
+![New background](twin_edit/background.jpg)
+
+*Case 32. Left: source. Second: drawn scene with its own bear. Third: the copy is removed where it would stick out. Right: result with the real bear.*
+
+## 10. All settings
+
+One setting for all images. None is chosen per case.
+
+| setting | value | meaning |
 |---|---|---|
-| nothing carried | 1.4 / 1.2 | right breed, invented coat |
-| attention values, K = twin, V = source | 1.1 | washed out, faces worse |
-| attention values, K = source, V = source | 1.2 | same |
-| attention values, only near the match | 1.1 | same, slightly closer |
-| bits, whole match, no protection | 0.9 | real coat, but the cat's eyes open and background leaks in |
-| + only from inside the mask, moved as an image | 0.8 | no leaks, the eyes are still open |
-| + protected by draft-twin difference | 0.8 | too blurred to find the eyes |
-| **+ protected by prompt disagreement (used)** | **0.6** | real coat, eyes closed |
-| the same with the twin's keys for matching | 0.6 | no gain, one more pass |
-| the same, outline may grow | 0.6 | ragged edges |
+| `enough` / `enough_same` | 0.5 / 0.3 | share of the best gain that is enough (new object / same object) |
+| `repaint` | 20 | recoloured version must be this much more likely (0 for background) |
+| `reach` | 0.2 | blur width of the new colours, share of the image width |
+| `away` | 2.0 | push away from the source prompt, edits in place, up to scale 7 |
+| `worse` | 15 | gain that the real coat may cost |
+| `stay` | 0.75 | keep the picture in place if it has this share of the moved picture's gain |
+| `unlock` | 0.18 | copy 1 scale instead of 2 in drafts |
+| `seeds` | 6 | drafts for a new pose |
+| `smallest` / `larger` | 0.65 / 2.0 | limits for "another view" |
+| `colour` | 0.8 | strength of the colour match of drafts |
+| guidance, temperature, top-k, top-p | 4, 0.5, 900, 0.97 | sampling, as in earlier versions |
+| source bit weight, fit limit | 0.8, 0.05 | shape rule in section 5 |
 
-Rows down to "draft-twin difference" are from seed 0. The last three are from seeds 1, 2 (or 0, 2), where nothing carried gives
-1.2. Seeds differ, so small gaps mean nothing; the step from 1.2 to 0.6 is on the same drafts. The distance
-compares texture only: it does not see a wrong face or a wrong pose.
+## 11. What was tried and dropped
 
-`change(1) - change(2)` in the final runs (3 seeds each, 3 separate seed sets): bird 0.19, 0.22, 0.21; cat 0.08, 0.09,
-0.08; sit 0.04, 0.05, 0.04; jump -0.03, 0.01, 0.03. The threshold 0.18 is close to the bird's lowest value; in two other
-seed sets the bird gave 0.25 and the cat 0.09 and 0.11.
+All of this was judged on the development cases only.
 
-About 24 s per image for *move*, 3 s for *replace*, 2 s for *add* (RTX 5090, up to 18.7 GB, SAM 2 on the same GPU).
+| tried | what happened |
+|---|---|
+| twin drafts for every kind of edit (the previous method) | 22 of 32 new cases failed: a second object inside the old one, torn roads and glasses |
+| always the same number of copied scales | 2: scene tears, object lost. 4: many edits do not show |
+| 2 copied scales for *change* | the object is no longer the same one |
+| 4 copied scales tried first for *add* | one case better, but hats became worse |
+| recolouring with 2 copied scales | a chocolate cake became a white cake |
+| one mean colour for the whole mask | the sky turned green together with the grass |
+| colours averaged over 10 % instead of 20 % | a second bear appeared behind the real one |
+| empty scene for new backgrounds | object looks pasted: no shadow, wrong light |
+| smoothing seams afterwards (Laplace equation) | light edges around objects stay |
+| keeping source bits up to scale 13 instead of 7 | no visible change |
+| stronger or weaker guidance | no clear gain |
+| choosing the seed whose twin fits best | does not find the better drawing |
+| pasting cut-off parts back | ears return, but old legs too |
 
-## Run
+**Ways to keep the identity.** Four *move* cases, the same drafts. *Texture distance* compares 7x7 colour patches of the edited and the source object (sliced
+Wasserstein distance, lower is closer).
+
+| what is carried | texture distance | what we see |
+|---|---|---|
+| nothing | 1.2 to 1.4 | right breed, invented coat |
+| attention values, keys of the twin | 1.1 | washed out, faces worse |
+| attention values, keys of the source | 1.2 | washed out, faces worse |
+| attention values, only near the match | 1.1 | washed out, faces worse |
+| bits, whole match, no protection of the edit | 0.9 | real coat, but the cat's eyes open and background leaks in |
+| bits, only from inside the mask | 0.8 | no leaks, eyes still open |
+| **bits, protected where the two prompts disagree (used)** | **0.6** | real coat, eyes closed |
+
+Small gaps mean nothing here, because the rows use different seeds. The step from 1.2 to 0.6 is on the same drafts.
+
+## 12. Experiments
+
+### Data and protocol
+
+IMBA has 104 cases on 41 different images. We ran **97**. Seven were left out because they realistically change photos of real people: 26, 29, 30, 31, 78 (gestures or persons) and 100, 101
+(a famous footballer).
+
+| set | cases | use |
+|---|---|---|
+| development | 39 | all settings and rules were chosen on these |
+| **held-out** | **58** | results never seen before; prompts and code fixed first (`8a89266`), one run per case |
+
+The held-out run was interrupted after 4 cases and finished later with the same code. The held-out numbers are the fair ones, with one
+limit: **the edits are new, but the images are not.** All 24 held-out images also appear in the development set with another edit. Really new images may be harder.
+
+**Judgement by eye**, by one reader (Claude), against prompt, source and ChatGPT image. This is not a user study.
+
+* *good*: the edit is there, the object is right, no obvious flaw
+* *partly*: the edit is there, but with a clear flaw
+* *failed*: no edit, or a broken picture
+
+### Result by eye
+
+| kind | held-out: good / partly / failed | development: good / partly / failed | all: good / partly / failed |
+|---|---|---|---|
+| replace | 5 / 10 / 2 | 4 / 6 / 1 | 9 / 16 / 3 |
+| add | 2 / 2 / 2 | 3 / 2 / 1 | 5 / 4 / 3 |
+| background | 1 / 1 / 1 | 2 / 1 / 0 | 3 / 2 / 1 |
+| change | 2 / 1 / 5 | 1 / 1 / 3 | 3 / 2 / 8 |
+| move | 4 / 10 / 10 | 4 / 4 / 6 | 8 / 14 / 16 |
+| **total** | **14 / 24 / 20** | **14 / 14 / 11** | **28 / 38 / 31** |
+
+* *Replace* rarely fails (3 of 28), but often has a flaw. *Change* and *move* fail most often.
+* On the 32 cases where the previous version had 3 good, 7 partly and 22 failed, this one has 9, 12 and 11. These 32 cases were used to develop it, so this is progress, not proof.
+
+Every picture with its verdict and reason: `test.html` (held-out) and `dev.html` (development).
+
+![Good cases](twin_edit/good.jpg)
+
+*Good held-out cases. In each group: source, ours, ChatGPT.*
+
+### Quantitative metrics
+
+All numbers compare only the **background**, which means everything outside the given mask, with the source image. RMSE is in colour steps (0 to 255). PSNR, SSIM and MSE
+are computed with the edit region set to black in both images, as in PIE-Bench. "Encoder copy" is the source image encoded and decoded without any edit: the best
+a method on this model can reach without pasting pixels.
+
+| 97 cases | RMSE (lower is better) | PSNR (higher) | SSIM (higher) | MSE x1000 (lower) |
+|---|---|---|---|---|
+| **ours** | **21.9** | **23.8** | **0.884** | **6.1** |
+| ChatGPT images | 23.3 | 23.1 | 0.811 | 7.2 |
+| AREdit, same model | 21.3 | not measured | not measured | not measured |
+| encoder copy (limit) | 8.8 | 32.3 | 0.886 | 1.3 |
+| ours, only the 58 held-out | 20.7 | 24.0 | 0.889 | 5.5 |
+
+| RMSE by kind | cases | ours | ChatGPT | AREdit | encoder copy |
+|---|---|---|---|---|---|
+| replace | 28 | 23.2 | 19.8 | 25.7 | 6.7 |
+| add | 12 | 21.0 | 21.1 | 29.2 | 9.4 |
+| background | 6 | 9.8 | 23.4 | 43.3 | 10.7 |
+| change | 13 | 22.1 | 24.2 | 25.8 | 12.0 |
+| move | 38 | 23.0 | 26.3 | 10.5 | 8.9 |
+
+**How to read this**
+
+* **A low error does not mean a good edit.** A picture without any edit gets the best score. Our failed cases have 19.9, our partly good ones 25.8.
+* For *move* the metric punishes the edit itself: when an object leaves its old outline, it covers background, and this counts as error. AREdit has 10.5 there, because it mostly stays inside the old
+  outline. On the six cases of its first sheet (0 to 4 and 8), two poses changed clearly, with a damaged head, and four changed little.
+* For the other four kinds, ours has a lower error than AREdit.
+* **Where our error sits:** 74 % within 48 pixels of the mask, 17 % between 48 and 150 pixels (mostly moved objects), 9 % further away. So the far background is safe, and the rim is the
+  part to improve.
+* The AREdit numbers come from `result/cpam_metrics.csv`, averaged over the same 97 cases. Its prompts may differ from ours, so this is not yet a fair test of the methods.
+* Published CPAM values (Table II, all 104 cases): RMSE 18.9 (SDXL), 19.1 (SD 2.1), 23.4 (SD 1.5). They use another model and 7 more cases, so they are only a rough guide.
+
+**Not measured yet: CLIP score, LPIPS, DreamSim, structure distance.** They need about 4 GB of weights that are not on our machines. The script is ready (section 17) and
+runs all of them on a rented machine. So we **cannot say yet** how well our pictures match the target prompt in numbers. For AREdit on these 97 cases the CSV gives CLIP 24.3, LPIPS 0.095 and DreamSim 0.054.
+
+### Does the model know when it failed?
+
+Partly. The table uses the `gain` of the chosen picture on the 58 held-out cases.
+
+| verdict | median gain |
+|---|---|
+| good | 49 |
+| partly | 64 |
+| failed | 12.5 |
+
+* **Ignored edits are found.** All 9 have a gain between 1 and 13. Of the 15 held-out cases below 14, 11 failed (9 ignored, 2 broken), 1 is partly good and 3 are good (4, 25, 94). So a low gain is a
+  useful warning, but not a proof.
+* **Broken pictures are not found.** Cases 42, 67 and 103 are broken but have a gain of 93, 109 and 91. The score sees that the edit is there, not that the body is wrong.
+
+### Cost
+
+| | time per image (RTX 5090) | highest GPU memory |
+|---|---|---|
+| edit in place | 7 to 10 s | 10.8 GB, or 16.2 GB when the real coat is carried |
+| new pose, 6 seeds | about 53 s | 16.3 GB |
+
+Of the 24 held-out *move* cases, 18 used the moved picture and 6 the picture in place. The real coat was carried in 21 of 24.
+
+## 13. Why cases fail
+
+The 20 failed held-out cases fall into two groups, and many "partly" cases share a third problem.
+
+**1. Broken picture (11 cases).** Mostly large pose changes, or a large new object. The coarse scales of the draft are already wrong, and nothing later can repair them. The score does not
+notice, because it adds up places and does not count legs or tails: the broken jumping cat (42) has a gain of 93, higher than most good cases.
+
+![Broken cases](twin_edit/broken.jpg)
+
+*Broken pictures: source, ours, ChatGPT.*
+
+**2. Edit ignored (9 cases).** For *change*, 4 and 3 scales are tried. For a peeled banana or a sawn chair this is too much source: the gain stays below 14 for both, and the method still has
+to pick one. For *move*, all six drafts can miss the pose (bird leaning down).
+
+![Ignored edits](twin_edit/ignored.jpg)
+
+*Ignored edits: source, ours, ChatGPT.*
+
+**3. Too much changed (many "partly" cases).** The mask covers the vase and the flowers, but only the flowers should change. The method has no way to know which part of the mask the edit is about,
+so the vase changes too.
+
+![Too much changed](twin_edit/changed.jpg)
+
+*Too much changed: source, ours, ChatGPT.*
+
+## 14. Limits
+
+* The method is **not reliable yet**. Large new poses are the weakest part.
+* All thresholds come from 39 cases on few images. Some rest on one or two examples: only the bird that opens its wings needs the rule "copy 1 scale".
+* `retain_object` = true keeps fur and colour well, but faces can change, and the head often turns.
+* Parts that the source does not show (inner wings, new leg shapes) are invented.
+* The mask is given. A coarse mask gives coarse edges.
+* Outside the mask, the picture is the encoder's copy of the source (except for *background*, where the real object is pasted back), so it differs a little from the source everywhere.
+* The judgement by eye has one reader who also built the method. A paper needs several independent readers.
+
+## 15. For the paper
+
+**What looks new and is supported by the results**
+
+* The number of copied scales as the single control of an edit, chosen per image by the model's own likelihood under both prompts.
+* Recolouring the source before copying its scales, to separate colour from shape.
+* The source-prompt twin as a way to measure the model's own mistakes, because its right answer is known.
+* Carrying identity through *bits* along attention matches, protected where the two prompts disagree.
+
+**What is not supported yet**
+
+* "Better than other methods": no other method was run with the same prompts and masks.
+* "Robust": 20 of 58 held-out cases fail.
+* "Each part is needed": the parts were tested one by one on few cases, not switched off one at a time on the whole set.
+
+Related work must be checked carefully before claiming novelty. Copying or keeping source tokens of early scales is already used by VAR editing methods such as AREdit.
+
+## 16. Next steps
+
+1. **Ignored edits.** If the best gain is very low, try 2 scales inside the mask, or treat the edit as *replace*. The score already shows these cases.
+2. **Broken poses.** Compare the parts of the result with the source (number of legs and tails, one head) before accepting a draft, and fall back to the picture in place.
+3. **Too much changed.** Find the part of the mask that the prompts disagree about, and keep the rest of the object.
+4. **A cleaner rim.** Most of the background error is within 48 pixels of the mask. Letting the rim change only where the new object needs it is the real gain. Pasting the original
+   pixels back further out is free. It helps *change* (RMSE 22.1 to 17.3) and *add* (21.0 to 18.5), but hardly *replace* (23.2 to 22.4).
+5. **Proof.** Ablations on the whole set, two or three other methods with the same prompts, independent readers, and new images for the final test.
+
+## 17. How to run it
 
     # GPU
     SAM=/path/to/sam2.1 IDS=0,1,5 PROMPTS=tools/twin_edit_prompts.json bash scripts/imba_scale_role.sh
+
     # GPU of another machine, no files written there
     python3 tools/run_scale_role_remote.py --ssh "-p PORT user@host" --python PY --weights DIR --sam DIR \
         --out_dir DIR --jobs '[{"id": 1, "prompts": true}]'
+
     # tests on a tiny random model
     python3 tools/test_scale_role.py
 
-`--method staged` runs the older version with per-case choices (`docs/SCALE_ROLE_EDIT.md`).
+    # metrics on run folders: without any model, or all of them on a rented GPU machine
+    PIXELS_ONLY=1 bash scripts/eval_imba_all_metrics.sh RUN_DIR
+    INSTALL=1 bash scripts/eval_imba_all_metrics.sh RUN_DIR
 
-## Limits
+| file | content |
+|---|---|
+| `infinity/models/twin_edit.py` | the method: kinds, versions, scores, twin drafts, all settings |
+| `infinity/models/scale_role_editor.py` | one drawing pass, attention matches, carrying, `prompt_fit` |
+| `infinity/models/clean_plate.py` | empty scene |
+| `infinity/models/object_cutout.py` | SAM 2 cutout, `fill_gaps`, `whole` |
+| `infinity/models/object_place.py` | placing, colour match, contact shadow |
+| `tools/twin_edit_prompts*.json` | prompts of all 97 cases |
+| `tools/eval_imba_cpam.py` | metrics |
 
-* The prompts, the 0.18 threshold and the other settings were chosen on these same 7 cases, with the target images in
-  view. This is not a test. Cases that were never looked at are needed before any claim.
-* Only one case (the bird) needs d = 1, so the rule in step 3 rests on one positive example.
-* The coat is the real one, but parts the source does not show (inner wings, new leg shapes) are invented.
-* The jumping dog's hind legs stay near the ground: the twin stands on the ground, so the correction does too.
-* The sitting dog sits more upright than in the target, and often turns its head to the camera.
-* *Add* is not sampled, so all seeds give almost the same hat.
-* Small traces of the filled background can show next to the object (cat's paws, under the tomato).
-
-## Test on 32 unseen cases (30 Dec 2026)
-
-The first case of every IMBA image that was not used for tuning; 3 photos of real people left out. Prompts
-(`tools/twin_edit_prompts_unseen.json`) and settings were committed before the run (`a0d2c4c`), one run per case.
-Judged by eye by one reader: **3 good, 7 partly, 22 failed.** The 7 tuned cases do not show how the method does in general.
-
-What fails, by cause:
-
-* **The mask is only a part, or the object holds something** (milk in a glass, apples in a basket, flowers in a vase): *replace*
-  draws a complete new object and puts it inside the old one.
-* **The background is redrawn** (car, bear, horse): the prompt names the object, so the model draws a second one behind the real one.
-* **The mask is a surface** (road, street, door): there is no object to cut out and place.
-* **The model ignores the edit** (cracked egg, sliced banana, closed book, short neck, bird looking back): two copied scales
-  or its own prior win. The depth rule did not switch in any of the 10 *move* cases (largest difference 0.11, flamingo).
-* **The draft is broken** (shiba, flamingo, teddy bear, box): nothing in the method notices it. `seen` was 1.00 for the
-  shiba seed that came out in two pieces.
+`--method staged` runs the older version with choices per case (`docs/SCALE_ROLE_EDIT.md`).

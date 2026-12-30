@@ -6,6 +6,8 @@ Metrics follow Table II of CPAM (Vo et al., arXiv 2506.18438):
   LPIPS ↓  LPIPS AlexNet on the preserved background (edit region zeroed)
   DS    ↓  DreamSim (official package, ensemble) on the same masked images
   RMSE  ↓  RMSE (0-255) over ground-truth background pixels only
+Also, as in PIE-Bench, on images whose edit region is zeroed: PSNR ↑, SSIM ↑, MSE ↓ (values in 0..1), and
+  STR   ↓  structure distance, DINO ViT-B/8 key self-similarity, whole image (--structure)
 
 Ground-truth background = complement of the edit mask:
   foreground/object: keep = ~transform_mask(mask)
@@ -14,6 +16,7 @@ Ground-truth background = complement of the edit mask:
 Usage:
   python tools/eval_imba_cpam.py outputs/imba_aredit_all \
       --out outputs/imba_aredit_all/cpam_metrics.csv
+  --pixels_only: RMSE, PSNR, SSIM, MSE only. Needs no model and no download.
 """
 import argparse
 import csv
@@ -76,14 +79,34 @@ def _fallback_source(image_path, h, w):
     return arr[cy:cy + h, cx:cx + w]
 
 
+def ssim(a, b, size=11, sigma=1.5):
+    """Mean SSIM of two [1,C,H,W] images in 0..1, Gaussian window (as torchmetrics, data_range=1)."""
+    t = torch.arange(size, dtype=a.dtype) - size // 2
+    g = torch.exp(-(t / sigma) ** 2 / 2)
+    g, c, p = (g / g.sum()).to(a), a.shape[1], size // 2
+    z = torch.cat([a, b, a * a, b * b, a * b])
+    z = torch.nn.functional.pad(z, (p, p, p, p), mode='reflect')
+    z = torch.nn.functional.conv2d(z, g.view(1, 1, -1, 1).expand(c, 1, -1, 1), groups=c)
+    z = torch.nn.functional.conv2d(z, g.view(1, 1, 1, -1).expand(c, 1, 1, -1), groups=c)
+    ma, mb, aa, bb, ab = z.unbind(0)
+    va, vb, vab, k1, k2 = aa - ma * ma, bb - mb * mb, ab - ma * mb, 0.01 ** 2, 0.03 ** 2
+    s = (2 * ma * mb + k1) * (2 * vab + k2) / ((ma * ma + mb * mb + k1) * (va + vb + k2))
+    return float(s[..., p:-p, p:-p].mean())
+
+
 class Metrics:
-    def __init__(self, device, cache, skip_lpips=False, skip_dreamsim=False):
-        self.dev = device
+    def __init__(self, device, cache, skip_lpips=False, skip_dreamsim=False, structure=False, pixels_only=False):
+        self.dev, self.clip = device, None
+        self.lpips = self.ds = self.ds_pre = self.structure = None
+        if pixels_only:
+            return
+        if structure:
+            sys.path.insert(0, osp.join(ROOT, 'tools'))
+            from eval_pie_bench import DINOStructureDistance
+            self.structure = DINOStructureDistance(device)
         from transformers import CLIPModel, CLIPProcessor
         self.clip = CLIPModel.from_pretrained('openai/clip-vit-large-patch14').to(device).eval()
         self.proc = CLIPProcessor.from_pretrained('openai/clip-vit-large-patch14')
-        self.lpips = None
-        self.ds = self.ds_pre = None
         if not skip_lpips:
             try:
                 import lpips
@@ -101,6 +124,8 @@ class Metrics:
 
     @torch.no_grad()
     def clip_score(self, img, text):
+        if self.clip is None:
+            return float('nan')
         x = self.proc(text=[text], images=img, return_tensors='pt',
                       padding=True, truncation=True).to(self.dev)
         out = self.clip(**x)
@@ -124,7 +149,10 @@ class Metrics:
                 self.ds_pre(Image.fromarray(s_m.astype(np.uint8))).to(self.dev)))
         d = (ed.astype(np.float64) - src.astype(np.float64))[keep]
         rmse = float(np.sqrt((d ** 2).mean())) if d.size else float('nan')
-        return lp, ds, rmse
+        p, q = (torch.from_numpy(z.astype(np.float32) / 255).permute(2, 0, 1)[None].to(self.dev) for z in (e_m, s_m))
+        mse = float(((p - q) ** 2).mean())
+        return dict(lpips=lp, ds=ds, rmse=rmse, psnr=10 * float(np.log10(1 / max(mse, 1e-10))), ssim=ssim(p, q), mse=mse,
+                    structure=float('nan') if self.structure is None else self.structure(ed, src))
 
 
 def group_of(rec):
@@ -141,6 +169,8 @@ def main():
     ap.add_argument('--no_recon', action='store_true', help='skip VAE recon floor row')
     ap.add_argument('--skip_lpips', action='store_true')
     ap.add_argument('--skip_dreamsim', action='store_true')
+    ap.add_argument('--structure', action='store_true', help='add the DINO structure distance')
+    ap.add_argument('--pixels_only', action='store_true', help='RMSE, PSNR, SSIM, MSE only: no model needed')
     args = ap.parse_args()
 
     data_json = _resolve_data_json(args.data)
@@ -151,7 +181,7 @@ def main():
     dev = 'cuda' if torch.cuda.is_available() else 'cpu'
     cache = osp.join(os.environ.get('HF_HOME', osp.expanduser('~/.cache')), 'dreamsim')
     M = Metrics(dev, cache, skip_lpips=args.skip_lpips,
-                skip_dreamsim=args.skip_dreamsim)
+                skip_dreamsim=args.skip_dreamsim, structure=args.structure, pixels_only=args.pixels_only)
 
     rows = []
     recon_done = set()
@@ -202,16 +232,17 @@ def main():
                     src_use = np.array(Image.fromarray(src).resize((arr.shape[1], arr.shape[0]), Image.LANCZOS))
                 else:
                     src_use = src
-                lp, ds, rmse = M.background(arr, src_use, keep)
+                bg = M.background(arr, src_use, keep)
                 rows.append(dict(
                     run=rn, idx=idx, img=rec['img_name'], group=group_of(rec),
                     text=rec['target_text'],
                     clip=M.clip_score(img, rec['target_text']),
-                    lpips=lp, ds=ds, rmse=rmse,
+                    **bg,
                     bg_frac=float(keep.mean())))
             print(f'{name:28s} {idx:3d} clip {rows[-len(cands)]["clip"]:.2f} '
                   f'lpips {rows[-len(cands)]["lpips"]:.3f} ds {rows[-len(cands)]["ds"]:.3f} '
-                  f'rmse {rows[-len(cands)]["rmse"]:.2f}', flush=True)
+                  f'rmse {rows[-len(cands)]["rmse"]:.2f} psnr {rows[-len(cands)]["psnr"]:.1f} '
+                  f'ssim {rows[-len(cands)]["ssim"]:.3f}', flush=True)
 
     if not rows:
         print('[eval_cpam] no editable outputs found', flush=True)
@@ -228,11 +259,12 @@ def main():
         by[(r['run'], 'all')].append(r)
         by[(r['run'], r['group'])].append(r)
     print(f'\n{"run":28s} {"group":10s} {"n":>4s} {"CLIP↑":>7s} {"LPIPS↓":>7s} '
-          f'{"DS↓":>7s} {"RMSE↓":>7s}')
+          f'{"DS↓":>7s} {"RMSE↓":>7s} {"PSNR↑":>7s} {"SSIM↑":>7s} {"MSE↓":>8s} {"STR↓":>7s}')
     for (rn, g), rs in sorted(by.items(), key=lambda kv: (kv[0][0], kv[0][1] != 'all', kv[0][1])):
-        mean = lambda k: np.nanmean([r[k] for r in rs]) if len(rs) else float('nan')
+        mean = lambda k: np.nanmean(v) if (v := [r[k] for r in rs if r[k] == r[k]]) else float('nan')
         print(f'{rn:28s} {g:10s} {len(rs):4d} {mean("clip"):7.2f} '
-              f'{mean("lpips"):7.3f} {mean("ds"):7.3f} {mean("rmse"):7.2f}')
+              f'{mean("lpips"):7.3f} {mean("ds"):7.3f} {mean("rmse"):7.2f} {mean("psnr"):7.2f} {mean("ssim"):7.3f} '
+              f'{mean("mse"):8.5f} {mean("structure"):7.4f}')
     print('\nCPAM Table II reference (IMBA, all 104): CPAM-SDXL 29.77 / 0.118 / 0.044 / 18.90; '
           'CPAM-SD1.5 29.26 / 0.180 / 0.072 / 23.42; PnP 29.03 / 0.238 / 0.075 / 24.36')
 
