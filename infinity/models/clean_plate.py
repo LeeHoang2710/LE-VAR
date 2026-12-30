@@ -68,6 +68,24 @@ def _quilt(image, hole, guide, gen, block=0.06, candidates=6000):
     return full[:, :H, :W]
 
 
+def _meet_rim(full, image, hole, size=256):
+    """Add a smooth correction inside the hole, so that the filling meets the real pixels without a seam:
+    the difference on the rim, spread inwards (Laplace equation, coarse to fine)."""
+    H, W = hole.shape
+    low = lambda z: F.avg_pool2d(F.pad(z[None], [4] * 4, mode='replicate'), 9, 1)[0]
+    ring = F.max_pool2d(hole[None, None], 9, 1, 4)[0] * (1 - hole)
+    diff, u = (image - low(full)) * ring, None
+    for n in (16, 32, 64, 128, size):
+        w = F.adaptive_avg_pool2d(ring[None], n)[0]
+        v = F.adaptive_avg_pool2d(diff[None], n)[0] / w.clamp_min(1e-6)
+        fixed = w > 0.02
+        u = v.new_zeros(v.shape) if u is None else F.interpolate(u[None], size=(n, n), mode='bilinear')[0]
+        k = torch.tensor([[0, 1, 0], [1, 0, 1], [0, 1, 0]]).to(v)[None, None].expand(3, 1, 3, 3) / 4
+        for _ in range(60):
+            u = torch.where(fixed, v, F.conv2d(F.pad(u[None], [1] * 4, mode='replicate'), k, groups=3)[0])
+    return full + F.interpolate(u[None], size=(H, W), mode='bilinear')[0] * hole
+
+
 @torch.no_grad()
 def clean_plate(image, mask, sizes=(32, 64, 128), patch=7, steps=(12, 6, 3), grow=0.015, max_bank=20000):
     """image [3,H,W] in [-1,1], mask [H,W] (1 = remove). Returns the filled image, same size."""
@@ -136,6 +154,7 @@ def clean_plate(image, mask, sizes=(32, 64, 128), patch=7, steps=(12, 6, 3), gro
     texture = blur(((known - 0.007) / 0.003).clamp(0, 1), k)
     plain = blur(torch.where(hole[None] > 0, guide, image), 2 * k)
     full = texture * full + (1 - texture) * plain
+    full = _meet_rim(full, image, hole)
     soft = F.avg_pool2d(F.pad(hole[None, None], [r // 2] * 4, mode='replicate'), 2 * (r // 2) + 1, 1)[0, 0]
     soft = torch.minimum(soft * 2, torch.ones_like(soft)) * hole
     return (image * (1 - soft) + full * soft).clamp(-1, 1)

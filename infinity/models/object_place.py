@@ -39,10 +39,10 @@ def scale_from_matches(att, obj, src, near=(2.0, 7.0)):
     return float((de[use] / ds[use]).median()), int(use.sum())
 
 
-def place(image, mask, shade, back, factor, foot, centre, lift=0.0):
+def place(image, mask, shade, back, factor, foot, centre, lift=0.0, trim=0):
     """Scale image/mask by `factor`; bottom of the object goes to row `foot`, its middle to column
     `centre`. lift: rows between the object and the ground (a jump); the contact shadow becomes a
-    soft one on the ground. image, back [H,W,3] 0..255. Returns composite, mask, shade."""
+    soft one on the ground. trim: pixels taken off the cutout's rim. image, back [H,W,3] 0..255. Returns composite, mask, shade."""
     H, W = mask.shape
     ground, foot = foot, foot - lift
     y0, x0, y1, x1 = box_of(mask)
@@ -60,7 +60,8 @@ def place(image, mask, shade, back, factor, foot, centre, lift=0.0):
     xs = (torch.arange(W).float() + 0.5 - centre) / factor + cx
     grid = torch.stack(torch.meshgrid(ys / H * 2 - 1, xs / W * 2 - 1, indexing='ij')[::-1], -1)[None]
     warp = lambda z, pad: F.grid_sample(z, grid.to(z), mode='bilinear', padding_mode=pad, align_corners=False)
-    soft = F.avg_pool2d(mask[None, None], 5, 1, 2)
+    # a cutout is a little loose: without this its rim brings the draft's own background along
+    soft = F.avg_pool2d(-F.max_pool2d(-mask[None, None], 2 * trim + 1, 1, trim), 5, 1, 2)
     im = warp(image.permute(2, 0, 1)[None], 'border')[0].permute(1, 2, 0)
     m = warp(soft, 'zeros')[0, 0]
     sh = 1 - warp(1 - shade[None, None], 'zeros')[0, 0]

@@ -123,7 +123,8 @@ def pipeline_test(model, vae, src, tgt):
 
 
 def twin_test(model, src, tgt):
-    from infinity.models.twin_edit import TwinConfig, align, iou, twin_edit
+    from infinity.models.twin_edit import (TwinConfig, align, cut_off, iou, part_size, seen_share,
+                                           stay_shift, twin_edit)
     # align finds the size and shift between two outlines
     a, b = torch.zeros(256, 256), torch.zeros(256, 256)
     a[60:180, 40:200] = a[180:220, 40:70] = 1
@@ -144,6 +145,29 @@ def twin_test(model, src, tgt):
     att[4 * n + 4, 9 * n + 10] = 1
     pos, conf = match_flow(att, n, n, obj, old, sigma=0.1)
     assert (pos[4, 4] - torch.tensor([6., 7.])).abs().max() < 0.3 and conf[5, 5] > 0.6 and conf[0, 0] == 0
+
+    # parts drawn 1.25x too large around the column 0.5, then moved 0.1 to the right
+    yx = torch.stack(torch.meshgrid((torch.arange(24) + 0.5) / 24, (torch.arange(24) + 0.5) / 24, indexing='ij'), -1)
+    sure = torch.zeros(24, 24)
+    sure[6:18, 6:18] = 1
+    big = (yx - 0.5) / 1.25 + 0.5
+    assert abs(part_size(big, sure) - 1.25) < 0.02 and part_size(yx, sure * 0) == 1.0
+    assert abs(stay_shift(big - torch.tensor([0., 0.1]), sure, 0.5, 1.25) + 0.1) < 0.02
+    m1, m2 = torch.zeros(96, 96), torch.zeros(96, 96)
+    m1[24:72, 24:72] = m2[24:72, 60:] = 1
+    assert cut_off(m2, m1) and not cut_off(m2, m2) and not cut_off(m1, m2)
+    assert seen_share(yx, sure, m1) > 0.95 and seen_share(yx, sure * (yx[..., 1] < 0.4), m1) < 0.5
+
+    # the filled hole meets a smooth background without a seam
+    from infinity.models.clean_plate import clean_plate
+    slope = (torch.linspace(-0.5, 0.5, 96)[None, None] + torch.linspace(-0.2, 0.2, 96)[None, :, None]).expand(3, 96, 96)
+    dirty, hole = slope.clone(), torch.zeros(96, 96)
+    hole[30:66, 30:66] = 1
+    dirty[:, 30:66, 30:66] = 1
+    rim = torch.zeros(96, 96)
+    rim[28:68, 28:68] = 1
+    rim[32:64, 32:64] = 0
+    assert (clean_plate(dirty, hole) - slope).abs()[0][rim > 0].mean() < 0.025     # 0.032 without the correction
 
     image = torch.rand(3, 96, 96) * 2 - 1
     mask = torch.zeros(96, 96)

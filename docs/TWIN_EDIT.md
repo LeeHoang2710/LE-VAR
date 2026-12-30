@@ -26,25 +26,37 @@ So we draw **two** quick pictures from the same noise:
    *replace* (new object), *add* (hat), *background*. Add and background use one plain run: nothing has to be
    removed or put back.
 1. **Empty background.** The object is removed and the hole is filled with nearby texture (`clean_plate.py`).
+   A smooth correction (Laplace equation) makes the filling meet the real pixels without a seam.
 2. **Drafts.** Scales 1-8 only. The first `d` scales are copied from the source, the others come from the
    prompt. For *move*, the inside of the object is also held to the source up to scale 4. Scales 3-5 are sampled, so another
-   seed gives another drawing. SAM 2 cuts the drawn object out.
+   seed gives another drawing. The drawing may leave the mask by 35 % of the image width, because a draft can
+   be 1.3x too large. SAM 2 cuts the drawn object out; 0.3 % of the width is taken off its rim.
 3. **How many scales to copy?** Two keep the object best. But for a large change (wings open) two block the
    edit. We measure how far the target draft leaves the old outline, more than its twin does:
 
        change(d) = mean over 3 seeds of  IoU(twin, mask) - IoU(target draft, mask)     (both moved to fit best)
 
-   If change(1) - change(2) > 0.14, the second scale was blocking the edit, so d = 1. Otherwise d = 2.
+   If change(1) - change(2) > 0.18, the second scale was blocking the edit, so d = 1. Otherwise d = 2.
    *Replace* always uses d = 1.
 4. **Correct the size and place.** Find the resize and shift that put the twin on the source mask. Apply the
    same resize and shift to the target draft. A pose change keeps its new shape, because only the twin is
-   fitted. For *replace* the draft itself is fitted to the old object's mask. For *move* the colours are
-   then matched to the source object (mean and covariance).
-5. **Refine and carry the real object.** Put the corrected draft on the empty background, copy its scales 1-7, and
+   fitted. For *replace* the draft itself is fitted to the old object's mask and stands on the old ground line.
+   For *move* the colours are then matched to the source object (mean and covariance).
+5. **Check with the parts** (*move* only). A sitting dog may still be drawn larger than its standing twin. So we
+   run scales 1-9 once more and match the parts of the placed draft to the real object (attention, next section):
+
+       size  = median over pairs of matched cells of  (distance in the edit) / (distance in the source)
+       shift = median over matched cells of           (source column) - (edited column)
+
+   The draft is divided by `size` (only if it is too large) and moved sideways by `shift`: the same part keeps the
+   same size, and what did not move stays where it was. The object never sinks below the old ground line.
+   This is done for every seed. We keep the seed that is not cut by the image border and in which the largest share
+   of the source object is found again.
+6. **Refine and carry the real object.** Put the corrected draft on the empty background, copy its scales 1-7, and
    draw scales 8-13 again. For *move*, these scales also bring back the real coat (next section). Pixels outside
    the edited area come from the source.
 
-## Carrying the real object into the new pose (step 5, *move* only)
+## Carrying the real object into the new pose (step 6, *move* only)
 
 Four passes run side by side at every scale:
 
@@ -88,13 +100,20 @@ Prompts follow one rule for every case: name the object with its visible traits,
 | always copy 2 scales | the bird keeps its wings closed |
 | always copy 1 scale | the sleeping cat loses its body shape; the dogs turn their heads |
 | no colour match | dogs too orange |
+| drawing area 15 % instead of 35 % | the sitting dog's ears and the bird's wings are cut off by our own limit |
+| no check with the parts (step 5) | dogs and bird 5-29 % too large; after it, within 5 % in 24 of 27 drafts (worst 17 %) |
+| first seed instead of the chosen one | tail or paw cut by the image border in some runs |
+| cutout not trimmed | light rim around the horse and the tomato |
+| weaker guidance (3 or 2 instead of 4), in drafts or at the end | no clear change |
+| emptied part of the mask redrawn by the model | no clear change |
+| cut-off parts pasted back along the matches | ears return, but so do old legs and the closed wing. Not used |
 | source keys and values in self-attention (strength 5 or 2) | coat a little closer, faces blurred or missing |
 | choose the seed whose twin fits best | does not find the better drawing. Not used |
 
 Ways to keep the identity, on the same drafts. *Texture distance*: sliced Wasserstein distance between 7x7 colour
 patches of the edited and the source object, mean of the 4 *move* cases, lower is closer.
 
-| step 5 | texture distance | what we see |
+| step 6 | texture distance | what we see |
 |---|---|---|
 | nothing carried | 1.4 / 1.2 | right breed, invented coat |
 | attention values, K = twin, V = source | 1.1 | washed out, faces worse |
@@ -111,11 +130,11 @@ Rows down to "draft-twin difference" are from seed 0. The last three are from se
 1.2. Seeds differ, so small gaps mean nothing; the step from 1.2 to 0.6 is on the same drafts. The distance
 compares texture only: it does not see a wrong face or a wrong pose.
 
-`change(1) - change(2)` in the final runs (3 seeds each, 3 separate seed sets): bird 0.18, 0.20, 0.24;
-cat 0.06, 0.09, 0.10; sit -0.01, 0.03, 0.04; jump -0.06 to -0.07. The threshold 0.14 separates them.
-With a single seed the cat reached 0.13, so three seeds are the default.
+`change(1) - change(2)` in the final runs (3 seeds each, 3 separate seed sets): bird 0.19, 0.22, 0.21; cat 0.08, 0.09,
+0.08; sit 0.04, 0.05, 0.04; jump -0.03, 0.01, 0.03. The threshold 0.18 is close to the bird's lowest value; in two other
+seed sets the bird gave 0.25 and the cat 0.09 and 0.11.
 
-About 20 s per image for *move*, 5 s for *replace*, 2 s for *add* (RTX 5090, up to 18.5 GB, SAM 2 on the same GPU).
+About 24 s per image for *move*, 3 s for *replace*, 2 s for *add* (RTX 5090, up to 18.7 GB, SAM 2 on the same GPU).
 
 ## Run
 
@@ -131,11 +150,11 @@ About 20 s per image for *move*, 5 s for *replace*, 2 s for *add* (RTX 5090, up 
 
 ## Limits
 
-* The prompts, the 0.14 threshold and the other settings were chosen on these same 7 cases, with the target images in
+* The prompts, the 0.18 threshold and the other settings were chosen on these same 7 cases, with the target images in
   view. This is not a test. Cases that were never looked at are needed before any claim.
 * Only one case (the bird) needs d = 1, so the rule in step 3 rests on one positive example.
 * The coat is the real one, but parts the source does not show (inner wings, new leg shapes) are invented.
 * The jumping dog's hind legs stay near the ground: the twin stands on the ground, so the correction does too.
-* The sitting dog is larger than in the target, and its ears are folded instead of pointed: the draft's outline cuts the carried ears off.
+* The sitting dog sits more upright than in the target, and often turns its head to the camera.
 * *Add* is not sampled, so all seeds give almost the same hat.
 * Small traces of the filled background can show next to the object (cat's paws, under the tomato).

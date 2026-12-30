@@ -85,6 +85,7 @@ def run_twin(model, vae, sched, image, source, target, mask, kind, cutout, seeds
     r = twin_edit(model, vae, sched, image, source, target, mask, kind=kind, cutout=cutout,
                   cfg=TwinConfig(seeds=tuple(seeds), colour=colour, extra=changes),
                   drafts_only=drafts_only and kind in ('move', 'replace'))
+    r.pop('redraw', None), r.pop('tries', None)                  # only for experiments
     shots = r.get('shots', {})
     r['drafts'] = [dict(seed=k, draft=shots[k], note={}) for k in ('target', 'twin', 'placed', 'plate') if k in shots]
     blank = image.new_zeros(image.shape[1:]).byte().cpu().numpy()
