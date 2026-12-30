@@ -33,6 +33,8 @@ class TwinConfig:
     enough: float = 0.5                 # new object: keep the most faithful picture with this share of the edit
     where: float = 0.25                 # the edit is where the evidence reaches this share of its strongest places
     cover: float = 0.7                  # an edit that covers more of the mask than this is a new object: use all of it
+    missed: float = 0.25                # a cutout of a new object that misses more of the evidence is not complete
+    stand: float = 0.15                 # a new object is moved down to where the old one stood, over at most this height
     reach: float = 0.2                  # new colours are averaged over this share of the image width; 0 = all
     repaint: float = 20.0               # the source in its new colour must be this much more likely to be used
     away: float = 2.0                   # push away from the source prompt, for edits in place
@@ -112,6 +114,37 @@ def edited_part(maps, before, mask, share, cover):
     for _ in range(2):
         on = F.avg_pool2d(on, 2 * r + 1, 1, r, count_include_pad=False)
     return (area if covers > cover else area * on[0, 0]), covers
+
+
+def rows_of(area):
+    """First and last row of an object [H,W], without single stray pixels."""
+    rows = ((area > 0.5).sum(-1) >= max(1, area.shape[-1] // 200)).nonzero()
+    return (int(rows[0]), int(rows[-1])) if len(rows) else (0, -1)
+
+
+def on_clean_scene(drawn, image, mask, maps, before, cutout, most=0.25, drop=0.0):
+    """A new object is often smaller than the old one, and the drawing leaves a pale ghost of the old one beside it.
+    Cut the new object out, guided by the evidence, and put it on the empty scene. drawn [H,W,3] 0..255.
+    The drawing is kept as it is if the cutout misses more than `most` of the evidence: then parts are missing.
+    The new object stands where the old one stood: a gap below it of up to `drop` of the old height is closed."""
+    grid = F.adaptive_avg_pool2d(mask[None, None].float().cpu(), maps.shape[-2:])[0, 0]
+    e = evidence(maps, before).clamp(min=0) * (grid > 0.5)
+    if not float(e.max()) > 0:
+        return drawn, None
+    seen = cutout(drawn.round().to(torch.uint8).cpu().numpy(), mask.cpu(), e / e.max())
+    if seen is None:
+        return drawn, None
+    seen = seen.to(drawn).float()
+    near = F.adaptive_max_pool2d(seen[None, None], e.shape)[0, 0].cpu()
+    lost = float((e * (1 - near)).sum() / e.sum())
+    if lost > most:
+        return drawn, lost
+    (top, base), down = rows_of(mask), rows_of(mask)[1] - rows_of(seen)[1]
+    if 0 < down <= drop * (base - top + 1):
+        seen, drawn = torch.cat([0 * seen[:down], seen[:-down]]), torch.cat([drawn[:down], drawn[:-down]])
+    empty = ((clean_plate(image, mask).permute(1, 2, 0) + 1) * 127.5).to(drawn)
+    soft = F.avg_pool2d(F.max_pool2d(seen[None, None], 7, 1, 3), 7, 1, 3, count_include_pad=False)[0, 0][..., None]
+    return drawn * soft + empty * (1 - soft), lost
 
 
 def likely(maps, region):
@@ -287,8 +320,11 @@ def edit_in_place(model, vae, sched, image, bits, source, target, mask, kind, cf
     def finish(step):
         """Only the edited part of the drawing goes on the source; then scales 8-13 are drawn again over both."""
         part, covers = edited_part(draws[step]['maps'], before, m, cfg.where, cfg.cover)
-        w = part.to(real)[..., None]
-        joined = torch.from_numpy(draws[step]['edited']).to(real) * w + real * (1 - w)
+        w, drawn, lost = part.to(real)[..., None], torch.from_numpy(draws[step]['edited']).to(real), None
+        if kind == 'replace' and cutout is not None:
+            drawn, lost = on_clean_scene(drawn, image, m, draws[step]['maps'], before, cutout, cfg.missed,
+                                         cfg.stand if covers >= cfg.cover else 0)
+        joined = drawn * w + real * (1 - w)
         x = signed(joined)
         b = encode(x)
 
@@ -303,6 +339,8 @@ def edit_in_place(model, vae, sched, image, bits, source, target, mask, kind, cf
             return dict(r, gain=edit_gain(maps, before, m), likely=likely(maps, m))
 
         done, notes = redraw(0.0), dict(covers=round(covers, 2))
+        if kind == 'replace':
+            notes.update(missed=None if lost is None else round(lost, 2))
         plain = done['likely']
         if kind not in NEW and cfg.carry > 0:                    # the same object: bring its real coat back
             worn = redraw(cfg.carry)

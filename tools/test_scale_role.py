@@ -246,6 +246,24 @@ def twin_test(model, src, tgt):
     for flat in (none, -spot):                                   # no evidence at all: the whole mask, never an empty part
         part, covers = edited_part(flat, none, whole, 0.25, 0.7)
         assert covers == 1.0 and part[whole > 0].min() > 0.5 and part[5, 5] < 0.01
+    # a smaller new object goes on the empty scene: the ghost of the old one disappears, unless the cutout is incomplete
+    from infinity.models.twin_edit import on_clean_scene
+    grey, drawn, new = torch.zeros(3, 96, 96), torch.full((96, 96, 3), 127.5), torch.zeros(96, 96)
+    drawn[24:72, 24:72] = 200                                    # ghost in the whole mask
+    drawn[36:60, 36:60] = 20                                     # the new object
+    new[36:60, 36:60] = 1
+    spot = torch.zeros(2, 64, 64)
+    spot[0, 26:38, 26:38] = 0.1
+    clean, lost = on_clean_scene(drawn, grey, whole, spot, none, lambda *a: new)
+    assert lost < 0.25 and abs(float(clean[28, 28, 0]) - 127.5) < 3 and float(clean[48, 48, 0]) == 20, (lost, clean[28, 28])
+    clean, _ = on_clean_scene(drawn, grey, whole, spot, none, lambda *a: new, drop=0.5)     # it stands on the old base
+    base = int((whole > 0.5).any(-1).nonzero()[-1])
+    assert float(clean[base, 48, 0]) == 20 and abs(float(clean[36, 48, 0]) - 127.5) < 3, (base, clean[base, 48], clean[36, 48])
+    half = new.clone()
+    half[48:] = 0
+    kept, lost = on_clean_scene(drawn, grey, whole, spot, none, lambda *a: half)
+    assert lost > 0.25 and (kept == drawn).all()
+    assert (on_clean_scene(drawn, grey, whole, spot, none, lambda *a: None)[0] == drawn).all()
     # small gaps of the mask are closed, large ones stay; right outside the mask the source comes back
     from infinity.models.twin_edit import snug
     big = torch.zeros(500, 500)
