@@ -40,8 +40,42 @@ So we draw **two** quick pictures from the same noise:
    same resize and shift to the target draft. A pose change keeps its new shape, because only the twin is
    fitted. For *replace* the draft itself is fitted to the old object's mask. For *move* the colours are
    then matched to the source object (mean and covariance).
-5. **Refine.** Put the corrected draft on the empty background and draw scales 8-13 again. Pixels outside the
-   edited area come from the source.
+5. **Refine and carry the real object.** Put the corrected draft on the empty background, copy its scales 1-7, and
+   draw scales 8-13 again. For *move*, these scales also bring back the real coat (next section). Pixels outside
+   the edited area come from the source.
+
+## Carrying the real object into the new pose (step 5, *move* only)
+
+Four passes run side by side at every scale:
+
+| pass | prompt | picture so far | used for |
+|---|---|---|---|
+| T | target | edited | the edit |
+| N | empty | edited | guidance |
+| S | source | source | keys of the real object |
+| D | source | edited | finding the edit |
+
+a. **Where did each part go?** (self-attention, Q and K). At scales 7-9, blocks 5-8 and 13-15:
+
+       A(i, j) = mean over blocks and heads of softmax( Q_T(i) . K_S(j) / sqrt(d) )
+
+   with 0.4 of the normal position angles, so that content decides more than place. `match_flow` keeps matches that hold
+   both ways, lets neighbours vote, and returns a smooth motion field: edited cell i comes from source place
+   m(i), with a confidence c(i).
+
+b. **What must not be carried?** (bits). T and D see the same picture and differ only in the prompt:
+
+       e(i) = mean over the 32 bits of | P_T(bit = 1) - P_D(bit = 1) |,   summed over scales 6-10
+
+   e is high exactly where the edit is: the eyes of the cat that falls asleep, the folding hind legs of the
+   dog. Where e > 2.5 x its median in the object, carrying fades out and the model's own drawing stays.
+
+c. **Carry** (bits). Move the source image along m, mix it with the draft by w = c x (inside the mask) x
+   (not the edit), and encode it: features F. At scales 8-13, in the object:
+
+       b = (1 - w) . b_sampled + w . b_carried,    b_carried = the bits that close the gap F - (sum so far)
+
+Attention values are not changed. Attention is only read, to find the matches; the image is changed through its bits.
 
 Prompts follow one rule for every case: name the object with its visible traits, say the pose in words, then
 "side view, full body." (`tools/twin_edit_prompts.json`). Any compared method must get the same prompts.
@@ -54,15 +88,34 @@ Prompts follow one rule for every case: name the object with its visible traits,
 | always copy 2 scales | the bird keeps its wings closed |
 | always copy 1 scale | the sleeping cat loses its body shape; the dogs turn their heads |
 | no colour match | dogs too orange |
-| source attention in the drafts (strength 5 or 2) | coat closer to the source, but blurred or missing faces |
-| source attention only in step 5 | faces still damaged. Removed: the default is `look = 0` |
+| source keys and values in self-attention (strength 5 or 2) | coat a little closer, faces blurred or missing |
 | choose the seed whose twin fits best | does not find the better drawing. Not used |
+
+Ways to keep the identity, on the same drafts. *Texture distance*: sliced Wasserstein distance between 7x7 colour
+patches of the edited and the source object, mean of the 4 *move* cases, lower is closer.
+
+| step 5 | texture distance | what we see |
+|---|---|---|
+| nothing carried | 1.4 / 1.2 | right breed, invented coat |
+| attention values, K = twin, V = source | 1.1 | washed out, faces worse |
+| attention values, K = source, V = source | 1.2 | same |
+| attention values, only near the match | 1.1 | same, slightly closer |
+| bits, whole match, no protection | 0.9 | real coat, but the cat's eyes open and background leaks in |
+| + only from inside the mask, moved as an image | 0.8 | no leaks, the eyes are still open |
+| + protected by draft-twin difference | 0.8 | too blurred to find the eyes |
+| **+ protected by prompt disagreement (used)** | **0.6** | real coat, eyes closed |
+| the same with the twin's keys for matching | 0.6 | no gain, one more pass |
+| the same, outline may grow | 0.6 | ragged edges |
+
+Rows down to "draft-twin difference" are from seed 0. The last three are from seeds 1, 2 (or 0, 2), where nothing carried gives
+1.2. Seeds differ, so small gaps mean nothing; the step from 1.2 to 0.6 is on the same drafts. The distance
+compares texture only: it does not see a wrong face or a wrong pose.
 
 `change(1) - change(2)` in the final runs (3 seeds each, 3 separate seed sets): bird 0.18, 0.20, 0.24;
 cat 0.06, 0.09, 0.10; sit -0.01, 0.03, 0.04; jump -0.06 to -0.07. The threshold 0.14 separates them.
 With a single seed the cat reached 0.13, so three seeds are the default.
 
-About 20 s per image for *move*, 5 s for *replace*, 2 s for *add* (RTX 5090, 15 GB, SAM 2 on the same GPU).
+About 20 s per image for *move*, 5 s for *replace*, 2 s for *add* (RTX 5090, up to 18.5 GB, SAM 2 on the same GPU).
 
 ## Run
 
@@ -81,8 +134,8 @@ About 20 s per image for *move*, 5 s for *replace*, 2 s for *add* (RTX 5090, 15 
 * The prompts, the 0.14 threshold and the other settings were chosen on these same 7 cases, with the target images in
   view. This is not a test. Cases that were never looked at are needed before any claim.
 * Only one case (the bird) needs d = 1, so the rule in step 3 rests on one positive example.
-* Identity is close, not exact: same breed, colours and markings, but not the same individual coat.
+* The coat is the real one, but parts the source does not show (inner wings, new leg shapes) are invented.
 * The jumping dog's hind legs stay near the ground: the twin stands on the ground, so the correction does too.
-* The sitting dog is larger than in the target, and its ears are folded instead of pointed.
+* The sitting dog is larger than in the target, and its ears are folded instead of pointed: the draft's outline cuts the carried ears off.
 * *Add* is not sampled, so all seeds give almost the same hat.
 * Small traces of the filled background can show next to the object (cat's paws, under the tomato).

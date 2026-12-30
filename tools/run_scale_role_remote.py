@@ -272,7 +272,7 @@ def main():
     p.add_argument('--drafts_only', type=int, default=0)
     p.add_argument('--threads', type=int, default=16, help='CPU threads on this machine')
     p.add_argument('--remote_threads', type=int, default=4)
-    p.add_argument('--gpu_gb', type=float, default=19, help='limit for the remote process')
+    p.add_argument('--gpu_gb', type=float, default=22, help='limit for the remote process')
     p.add_argument('--min_free_gb', type=float, default=20, help='remote RAM that must stay available')
     a = p.parse_args()
     root = osp.dirname(osp.dirname(osp.abspath(__file__)))

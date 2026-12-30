@@ -17,7 +17,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from infinity.models.basic import AdaLNBeforeHead, CrossAttnBlock
-from infinity.models.scale_role_editor import (ScaleRoleConfig, _touching, find_object,
+from infinity.models.scale_role_editor import (ScaleRoleConfig, _touching, find_object, match_flow,
                                                scale_role_edit)
 from infinity.models.object_place import match_colour
 from infinity.models.scale_role_pipeline import edit_image, edit_kind, recipe
@@ -132,6 +132,19 @@ def twin_test(model, src, tgt):
     assert abs(f - 0.5) < 0.03 and abs(dy - 70) < 5 and abs(dx - 70) < 5, (f, dy, dx)
     assert align(a, a, overlap=True) > 0.99 and iou(a, a) == 1
 
+    # match_flow recovers a shift by (2, 3) cells and does not trust one wrong match
+    n = 12
+    obj, old = torch.zeros(n, n), torch.zeros(n, n)
+    obj[2:8, 2:8] = old[4:10, 5:11] = 1
+    att = torch.full((n * n, n * n), 1e-4)
+    for y in range(2, 8):
+        for x in range(2, 8):
+            att[y * n + x, (y + 2) * n + x + 3] = 1
+    att[4 * n + 4] = 1e-4
+    att[4 * n + 4, 9 * n + 10] = 1
+    pos, conf = match_flow(att, n, n, obj, old, sigma=0.1)
+    assert (pos[4, 4] - torch.tensor([6., 7.])).abs().max() < 0.3 and conf[5, 5] > 0.6 and conf[0, 0] == 0
+
     image = torch.rand(3, 96, 96) * 2 - 1
     mask = torch.zeros(96, 96)
     mask[36:60, 36:60] = 1
@@ -146,6 +159,7 @@ def twin_test(model, src, tgt):
     r = go('move')
     assert r['log']['depth'] == 2 and set(r['log']['change']) == {1, 2}      # same outline: nothing is blocked
     assert (r['edited'] == go('move')['edited']).all(), 'not repeatable'
+    assert (r['edited'] != go('move', carry=0.)['edited']).any(), 'carry has no effect'
     assert go('move', unlock=-9.)['log']['depth'] == 1
     assert go('move', cutout=lambda *a, **k: None)['log']['placed'] is False  # falls back to a plain run
 

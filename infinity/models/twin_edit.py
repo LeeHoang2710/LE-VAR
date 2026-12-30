@@ -27,7 +27,7 @@ class TwinConfig:
     unlock: float = 0.14                # copy 1 scale, not 2, if that changes the shape this much more
     seeds: Sequence[int] = (0, 1, 2)    # noise used to measure the change; the first one is refined
     colour: float = 0.8                 # strength of the colour correction
-    look: float = 0.0                   # source attention while refining; above 0 it copied the old face
+    carry: float = 1.0                  # move the real source object into the new pose (same object only)
     draft_end: int = 8                  # last scale of a draft
     extra: dict = field(default_factory=dict)   # changes to the pass settings, for ablations
 
@@ -161,7 +161,8 @@ def twin_edit(model, vae, sched, image, source, target, mask, *, kind, cutout, c
 
     # 3. Draw the fine scales again on top of the placed draft.
     bits_p = encode((comp / 127.5 - 1).permute(2, 0, 1).clamp(-1, 1))
-    c = replace(draft_config(kind, depth, seed, 0, cfg.extra), sampled=(), look=cfg.look if kind == 'move' else 0.0)
+    c = replace(draft_config(kind, depth, seed, 0, cfg.extra), sampled=(), carry=cfg.carry if kind == 'move' else 0.0)
     r = run(target[0], target[1], c, plate_bits=bits_p, back_image=back * sh[..., None], draft_bits=bits_p,
-            draft_mask=pm)
+            draft_mask=pm,
+            images=(image, (comp / 127.5 - 1).permute(2, 0, 1).clamp(-1, 1)))
     return dict(r, log=log, shots=shots)

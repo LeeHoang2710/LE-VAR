@@ -13,7 +13,7 @@ Source look: edited cells attend to their own prefix and to matching source cell
 the model chooses. Source cells keep their position encoding; without it the output is noise.
 
 Passes: T (target prompt, edited prefix), N (empty prompt, edited prefix), S (source prompt, source
-prefix). Target images are never an input. See docs/SCALE_ROLE_EDIT.md.
+prefix); D (source prompt, edited prefix) while carrying. Target images are never an input. See docs/SCALE_ROLE_EDIT.md.
 """
 from dataclasses import dataclass
 from typing import Optional, Sequence
@@ -58,6 +58,13 @@ class ScaleRoleConfig:
     match_blocks: Sequence[int] = (5, 6, 7, 8, 13, 14, 15)  # blocks whose attention finds the same part
     sampled: Sequence[int] = ()     # scales <= fit_end that draw bits at random (different drafts)
     refine_from: int = 8            # second pass: first scale drawn again on top of the placed draft
+    # carry the source object into the new pose; second pass only
+    carry: float = 0.0              # 1 = on. Bits then lead to the source object moved along the matches
+    carry_from: int = 8             # first scale that uses it
+    match_scales: Sequence[int] = (7, 8, 9)     # scales whose Q (edit) and K (source) give the matches
+    match_position: float = 0.4     # share of the position angles used for matching
+    keep_edit: float = 2.5          # no carrying where the two prompts disagree this much (x median)
+    edit_scales: Sequence[int] = (6, 7, 8, 9, 10)   # scales that measure the disagreement
     look_background: float = 1.0    # weight of source-background cells for uncovered cells
     split_start: int = 6            # before this scale the regions are too coarse to tell apart:
                                     # the whole area reads the object, nothing reads background
@@ -151,6 +158,32 @@ def _rotate(x, cs):
     a, b = x.reshape(*x.shape[:-1], -1, 2).unbind(-1)
     c, s = cs.to(x.dtype)
     return torch.stack([c * a - s * b, s * a + c * b], -1).reshape(x.shape)
+
+
+def match_flow(att, h, w, obj, src, sigma=0.05):
+    """Smooth motion field from attention matches. att [L,L]: edited cell -> source cell; obj, src [h,w].
+
+    Returns the matched source position of each cell [h,w,2] (y, x in cells) and a confidence [h,w]:
+    the share of neighbours that match both ways and move together."""
+    yx = torch.stack(torch.meshgrid(torch.arange(h), torch.arange(w), indexing='ij'), -1).reshape(-1, 2).to(att)
+    o, c = obj.reshape(-1) > 0.5, src.reshape(-1) > 0.5
+    if not bool(o.any()) or not bool(c.any()):
+        return yx.view(h, w, 2), obj.new_zeros(h, w)
+    a = att * o[:, None] * c[None]
+    a = a / a.sum(1, keepdim=True).clamp_min(1e-12)
+    fwd, back = a.argmax(1), (a / a.sum(0, keepdim=True).clamp_min(1e-12)).argmax(0)
+    ok = (o & ((yx[back[fwd]] - yx).norm(dim=1) <= 1.5)).to(att)
+    near = (torch.cdist(yx, yx[fwd]) <= 1.5).T.to(att) * a        # sub-cell position around the best match
+    pos = near @ yx / near.sum(1, keepdim=True).clamp_min(1e-12)
+    move = pos - yx
+    k = torch.exp(-torch.cdist(yx, yx) ** 2 / (2 * (sigma * w) ** 2))
+    wt = k * ok[None]
+    for _ in range(4):                                           # neighbours that disagree lose their vote
+        flow = wt @ move / wt.sum(1, keepdim=True).clamp_min(1e-6)
+        agree = torch.exp(-torch.cdist(flow, move) ** 2 / (2 * (0.06 * w) ** 2))
+        wt = k * ok[None] * agree
+    conf = wt.sum(1) / (k * o[None]).sum(1).clamp_min(1e-6) * o
+    return (yx + flow).view(h, w, 2), conf.view(h, w)
 
 
 def _self_attention(sa, x, sched, rope_grid, si, look: Optional[_Look], match=None):
@@ -248,7 +281,7 @@ def _drop_source_row(model):
 def scale_role_edit(model, vae, sched, vae_sched, src_bits, src_text, tgt_text, mask_hw,
                     cfg: ScaleRoleConfig, *, retain_object: bool, object_words: Sequence[int],
                     background_edit: bool = False, recon=None, plate_bits=None, back_image=None, cutout=None,
-                    draft_bits=None, draft_mask=None):
+                    draft_bits=None, draft_mask=None, images=None):
     """Edit one image. `object_words`: token positions of the edited object in the target prompt.
 
     plate_bits: tokens of the source with the old object removed (clean_plate). Cells inside the mask
@@ -256,6 +289,7 @@ def scale_role_edit(model, vae, sched, vae_sched, src_bits, src_text, tgt_text, 
     draft_bits, draft_mask: second pass. Tokens of the placed draft are copied before refine_from,
     and the object region is fixed to draft_mask.
     cutout: optional function (image, outline, attention) -> sharp object mask, used after object_end.
+    images: (source, placed draft) [3,H,W] in -1..1, for cfg.carry.
     recon: decoded source from an earlier run, to skip one decode.
     background_edit: the mask is the background, so the whole mask is redrawn, nothing outside it,
     and no source look is used.
@@ -288,6 +322,10 @@ def scale_role_edit(model, vae, sched, vae_sched, src_bits, src_text, tgt_text, 
     cond = torch.cat([c for c, _ in enc])
     kvps = [k for _, k in enc]
     away = float(cfg.away)
+    carrying = draft_bits is not None and retain and cfg.carry > 0 and images is not None
+    if carrying:                                                 # fourth row D: source prompt, edited prefix
+        away = 0.0
+        cond, kvps = torch.cat([cond, cond[2:3]]), kvps + [kvps[2]]
     if away > 0:
         cond, kvps = torch.cat([cond, cond[2:3]]), kvps + [kvps[2]]
     with torch.autocast('cuda', enabled=False):
@@ -314,6 +352,26 @@ def scale_role_edit(model, vae, sched, vae_sched, src_bits, src_text, tgt_text, 
         im = ((vae.decode(z.squeeze(-3)) + 1) / 2)[0].permute(1, 2, 0)
         return im.float().mul(255).clamp(0, 255)
 
+    def carried_source(field, say):
+        """The source object moved along the motion field: features to reach, and where to use them."""
+        size = lambda z, a, b: F.interpolate(z, size=(a, b), mode='bilinear', align_corners=False)
+
+        def warp(z, a, b):
+            xy = (size(field[0].permute(2, 0, 1)[None], a, b) * 2 - 1).permute(0, 2, 3, 1).flip(-1)
+            return F.grid_sample(z.float(), xy, mode='bilinear', padding_mode='border', align_corners=False)
+
+        g = ((size(field[1].permute(2, 0, 1)[None], fh, fw) - 0.25) / 0.35).clamp(0, 1)
+        inner = -F.max_pool2d(-_grid(mask, 128, 128)[None, None], 3, 1, 1)
+        g = g * ((warp(inner, fh, fw) - 0.5) / 0.4).clamp(0, 1)   # only from inside the source object
+        if say is not None:                                      # the edit itself stays as drawn
+            on = _grid(obj, fh, fw)[None, None] > 0.5
+            g = g * (1 - (say / say[on].median().clamp_min(1e-6) - cfg.keep_edit) / 0.5).clamp(0, 1)
+        g, a = cfg.carry * g, size(cfg.carry * g, H, W)
+        src_im, draft_im = (z[None].to(dev).float() for z in images)
+        got = vae.encode((a * warp(src_im, H, W) + (1 - a) * draft_im).clamp(-1, 1), scale_schedule=vae_sched)[3]
+        return sum(_upsample_codes(_codes_from_bits(vae, got[k].to(dev).reshape(1, 1, h, w, -1)), vae_sched[-1],
+                                   up_mode) for k, (_, h, w) in enumerate(vae_sched)), g
+
     sharp = shade = None
     before = sum(a * b for _, a, b in sched[:cfg.object_end - 1])
     here = sched[cfg.object_end - 1][1] * sched[cfg.object_end - 1][2]
@@ -322,6 +380,8 @@ def scale_role_edit(model, vae, sched, vae_sched, src_bits, src_text, tgt_text, 
     dim = _chunks(model)[0][0].sa.head_dim
     turns = [_turn(sched, w, dim, dev) for w in (cfg.look_position, cfg.look_position_late)]
     seen = None                                                  # running attention map
+    m_turn = _turn(sched, min(cfg.match_position, 0.999), dim, dev) if carrying else None
+    field = say = want = weight = None                           # matches, prompt disagreement, carried source
     info, maps = [], {}
     summed = summed_src = None
     _reset_kv_cache(model, True)
@@ -348,9 +408,19 @@ def scale_role_edit(model, vae, sched, vae_sched, src_bits, src_text, tgt_text, 
                      cells(core, lambda g: g == 0))],
                     turns[split], sum(a * b for _, a, b in sched[:si]))
                 look.blocks = set(cfg.look_blocks)
+            start = sum(a * b for _, a, b in sched[:si])
+            matching = match if scale == cfg.object_end and retain else None
+            if carrying:
+                matching = dict(blocks=set(cfg.match_blocks), turn=m_turn[:, start:start + L]) if (
+                    scale in cfg.match_scales) else None
             x, att = _forward(model, x.float(), gss[:rows], sched, model.rope2d_freqs_grid, si,
                               packed, look, words if finding else None, kvps[0], cfg.attn_blocks,
-                              match if scale == cfg.object_end and retain else None)
+                              matching)
+            if carrying and matching is not None:
+                fl, cf = match_flow(matching['sum'], ph, pw, (_grid(obj, ph, pw) > 0.4).float(),
+                                    (_grid(mask, ph, pw) > 0.4).float())
+                field = ((fl + 0.5) / torch.tensor([ph, pw], device=dev), cf[..., None])
+                want = None
 
             if att is not None:
                 now = _smooth_up(_rescale(att.reshape(ph, pw), _grid(canvas, ph, pw) > 0), 128, 128)
@@ -363,6 +433,12 @@ def scale_role_edit(model, vae, sched, vae_sched, src_bits, src_text, tgt_text, 
                     area = _dilate(drawn, rim)
                 maps[scale] = dict(attention=seen.cpu().numpy(), object=obj.cpu().numpy(),
                                    area=area.cpu().numpy())
+
+            if carrying and scale in cfg.edit_scales:            # same picture, two prompts: where is the edit?
+                two = model.get_logits(x, cond[:rows]).float()[[0, 3]].reshape(2, L, -1, 2).softmax(-1)[..., 1]
+                d = F.interpolate((two[0] - two[1]).abs().mean(-1).view(1, 1, ph, pw), size=(fh, fw), mode='bilinear',
+                                  align_corners=False)
+                say, want = d if say is None else say + d, None
 
             r_vae = src_bits[si].to(dev).reshape(1, 1, vh, vw, -1)
             summed_src = ups[si] if summed_src is None else summed_src + ups[si]
@@ -379,7 +455,7 @@ def scale_role_edit(model, vae, sched, vae_sched, src_bits, src_text, tgt_text, 
                 nb = lg.shape[-1] // 2
                 tau = max(float(cfg.tau), 1e-8)
                 mix = cfg.cfg * lg[0:1] + (1 - cfg.cfg) * lg[1:2]
-                if rows > 3:
+                if away > 0 and rows > 3:
                     mix = mix + away * (1 - si / (n - 1)) * (lg[0:1] - lg[3:4])
                 mix = mix / tau
                 r = _vae_bits_to_token_bits(r_vae, model).to(dev).float().reshape(L, nb)
@@ -404,6 +480,13 @@ def scale_role_edit(model, vae, sched, vae_sched, src_bits, src_text, tgt_text, 
                                         top_p=float(cfg.top_p), seed=int(cfg.seed) + si).float()
                 codes_new = _codes_from_bits(vae, _token_probs_to_vae_bits(
                     bits.reshape(L, nb), model, ph, pw))
+                if carrying and scale >= cfg.carry_from and field is not None:
+                    if want is None:
+                        want, weight = carried_source(field, say)
+                    gap = F.interpolate(want - summed, size=(1, vh, vw), mode=down_mode)   # bits that close it
+                    carried = _codes_from_bits(vae, (gap.permute(0, 2, 3, 4, 1) > 0).float())
+                    g = F.interpolate(weight, size=(vh, vw), mode='area').reshape(1, 1, 1, vh, vw)
+                    codes_new = codes_new + g * (carried - codes_new)
 
                 # Background: the bits that close the remaining gap to the source.
                 rest = base if summed is None else base - summed
@@ -486,7 +569,7 @@ def scale_role_edit(model, vae, sched, vae_sched, src_bits, src_text, tgt_text, 
         back_image = back_image * shade[..., None]
     edited = edited * soft + back_image * (1 - soft)
     to8 = lambda t: t.round().to(torch.uint8).cpu().numpy()
-    extra = dict(sharp=sharp, shade=shade, draft=edited, match=match.get('sum'), back_f=back_image,
+    extra = dict(field=field, weight=weight, say=say, sharp=sharp, shade=shade, draft=edited, match=match.get('sum'), back_f=back_image,
                  grid=sched[cfg.object_end - 1][1:])
     return dict(extra=extra, edited=to8(edited), recon=to8(recon), back=to8(back_image), cutout=sharp is not None, scales=info, maps=maps,
                 area=(soft[..., 0].cpu().numpy() * 255).astype(np.uint8))
