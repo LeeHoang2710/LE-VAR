@@ -2,7 +2,7 @@
 
 Metrics follow Table II of CPAM (Vo et al., arXiv 2506.18438):
   CLIP  ↑  CLIPScore(edited image, target_text), 100 * max(cos, 0),
-           openai/clip-vit-large-patch14
+           openai/clip-vit-large-patch14 (--clip_b16: also ViT-B/16; the paper does not say which one it used)
   LPIPS ↓  LPIPS AlexNet on the preserved background (edit region zeroed)
   DS    ↓  DreamSim (official package, ensemble) on the same masked images
   RMSE  ↓  RMSE (0-255) over ground-truth background pixels only
@@ -95,8 +95,9 @@ def ssim(a, b, size=11, sigma=1.5):
 
 
 class Metrics:
-    def __init__(self, device, cache, skip_lpips=False, skip_dreamsim=False, structure=False, pixels_only=False):
-        self.dev, self.clip = device, None
+    def __init__(self, device, cache, skip_lpips=False, skip_dreamsim=False, structure=False, pixels_only=False,
+                 clip_b16=False):
+        self.dev, self.clip = device, {}
         self.lpips = self.ds = self.ds_pre = self.structure = None
         if pixels_only:
             return
@@ -105,8 +106,8 @@ class Metrics:
             from eval_pie_bench import DINOStructureDistance
             self.structure = DINOStructureDistance(device)
         from transformers import CLIPModel, CLIPProcessor
-        self.clip = CLIPModel.from_pretrained('openai/clip-vit-large-patch14').to(device).eval()
-        self.proc = CLIPProcessor.from_pretrained('openai/clip-vit-large-patch14')
+        for key, name in [('clip', 'openai/clip-vit-large-patch14')] + [('clip_b16', 'openai/clip-vit-base-patch16')] * clip_b16:
+            self.clip[key] = (CLIPModel.from_pretrained(name).to(device).eval(), CLIPProcessor.from_pretrained(name))
         if not skip_lpips:
             try:
                 import lpips
@@ -123,12 +124,13 @@ class Metrics:
                       f'Install with: pip install dreamsim', flush=True)
 
     @torch.no_grad()
-    def clip_score(self, img, text):
-        if self.clip is None:
+    def clip_score(self, img, text, key='clip'):
+        if key not in self.clip:
             return float('nan')
-        x = self.proc(text=[text], images=img, return_tensors='pt',
+        model, proc = self.clip[key]
+        x = proc(text=[text], images=img, return_tensors='pt',
                       padding=True, truncation=True).to(self.dev)
-        out = self.clip(**x)
+        out = model(**x)
         i = torch.nn.functional.normalize(out.image_embeds, dim=-1)
         t = torch.nn.functional.normalize(out.text_embeds, dim=-1)
         return float(100 * (i * t).sum().clamp_min(0))
@@ -171,7 +173,10 @@ def main():
     ap.add_argument('--skip_dreamsim', action='store_true')
     ap.add_argument('--structure', action='store_true', help='add the DINO structure distance')
     ap.add_argument('--pixels_only', action='store_true', help='RMSE, PSNR, SSIM, MSE only: no model needed')
+    ap.add_argument('--clip_b16', action='store_true', help='also CLIPScore with ViT-B/16 (its values are higher than those of ViT-L/14)')
+    ap.add_argument('--part', default='0/1', help='a/n: only every n-th case, starting with a; run the parts side by side')
     args = ap.parse_args()
+    part, parts = map(int, args.part.split('/'))
 
     data_json = _resolve_data_json(args.data)
     data_root = osp.dirname(data_json)
@@ -181,13 +186,14 @@ def main():
     dev = 'cuda' if torch.cuda.is_available() else 'cpu'
     cache = osp.join(os.environ.get('HF_HOME', osp.expanduser('~/.cache')), 'dreamsim')
     M = Metrics(dev, cache, skip_lpips=args.skip_lpips,
-                skip_dreamsim=args.skip_dreamsim, structure=args.structure, pixels_only=args.pixels_only)
+                skip_dreamsim=args.skip_dreamsim, structure=args.structure, pixels_only=args.pixels_only,
+                clip_b16=args.clip_b16)
 
     rows = []
     recon_done = set()
     for run in args.runs:
         name = osp.normpath(run).replace('outputs/', '')
-        for rd in sorted(glob.glob(osp.join(run, '[0-9][0-9][0-9]_*'))):
+        for rd in sorted(glob.glob(osp.join(run, '[0-9][0-9][0-9]_*')))[part::parts]:
             idx = int(osp.basename(rd)[:3])
             if idx < 0 or idx >= len(records):
                 continue
@@ -237,6 +243,7 @@ def main():
                     run=rn, idx=idx, img=rec['img_name'], group=group_of(rec),
                     text=rec['target_text'],
                     clip=M.clip_score(img, rec['target_text']),
+                    clip_b16=M.clip_score(img, rec['target_text'], 'clip_b16'),
                     **bg,
                     bg_frac=float(keep.mean())))
             print(f'{name:28s} {idx:3d} clip {rows[-len(cands)]["clip"]:.2f} '
@@ -258,11 +265,11 @@ def main():
     for r in rows:
         by[(r['run'], 'all')].append(r)
         by[(r['run'], r['group'])].append(r)
-    print(f'\n{"run":28s} {"group":10s} {"n":>4s} {"CLIP↑":>7s} {"LPIPS↓":>7s} '
+    print(f'\n{"run":28s} {"group":10s} {"n":>4s} {"CLIP↑":>7s} {"B/16↑":>7s} {"LPIPS↓":>7s} '
           f'{"DS↓":>7s} {"RMSE↓":>7s} {"PSNR↑":>7s} {"SSIM↑":>7s} {"MSE↓":>8s} {"STR↓":>7s}')
     for (rn, g), rs in sorted(by.items(), key=lambda kv: (kv[0][0], kv[0][1] != 'all', kv[0][1])):
         mean = lambda k: np.nanmean(v) if (v := [r[k] for r in rs if r[k] == r[k]]) else float('nan')
-        print(f'{rn:28s} {g:10s} {len(rs):4d} {mean("clip"):7.2f} '
+        print(f'{rn:28s} {g:10s} {len(rs):4d} {mean("clip"):7.2f} {mean("clip_b16"):7.2f} '
               f'{mean("lpips"):7.3f} {mean("ds"):7.3f} {mean("rmse"):7.2f} {mean("psnr"):7.2f} {mean("ssim"):7.3f} '
               f'{mean("mse"):8.5f} {mean("structure"):7.4f}')
     print('\nCPAM Table II reference (IMBA, all 104): CPAM-SDXL 29.77 / 0.118 / 0.044 / 18.90; '

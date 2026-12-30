@@ -17,4 +17,4 @@ if [ -n "${INSTALL:-}" ] && [ -z "${PIXELS_ONLY:-}" ]; then "${PYTHON}" -m pip i
 mkdir -p "${OUT}"
 PYTHONPATH="${PWD}:${PYTHONPATH:-}" "${PYTHON}" tools/eval_imba_cpam.py "$@" \
   --data "${DATA_JSON:-data/IMBA/final_dataset_IMBA/data.json}" --out "${OUT}/metrics.csv" \
-  $([ -n "${PIXELS_ONLY:-}" ] && echo --pixels_only || echo --structure) | tee "${OUT}/metrics.txt"
+  $([ -n "${PIXELS_ONLY:-}" ] && echo --pixels_only || echo "--structure --clip_b16") | tee "${OUT}/metrics.txt"

@@ -28,8 +28,8 @@ Four additions make this usable:
 | all | 97 | 28 (29 %) | 38 (39 %) | 31 (32 %) |
 
 So about two of three edits show what was asked, but only about one of four is clean. New objects, hats and backgrounds work best.
-Large new poses are the weakest part. The background error (RMSE) is 21.9, compared with 23.3 for the ChatGPT images and 21.3 for AREdit on the same cases.
-CLIP, LPIPS, DreamSim and structure distance are **not measured yet**: their weights are not on our machines (section 12).
+Large new poses are the weakest part. **In numbers** (section 12): best LPIPS of all compared methods (0.087, CPAM-SDXL 0.118), RMSE in the upper group (21.9, CPAM-SDXL 18.9), but a weak
+DreamSim (0.103, CPAM-SDXL 0.044), mostly because moved objects cover old background. The CLIP score is higher than that of AREdit (25.6 to 24.3) and close to the ChatGPT images (26.4).
 
 ## 2. Task and rules
 
@@ -118,7 +118,7 @@ guided prediction q takes over. This is why the glass stays when only the drink 
 
     logits = N + 4 (T - N) + 2 (1 - (k-1)/12) (T - D)          k = scale, temperature 0.5
 
-**Outside the mask.** A rim of 3 % of the image width around the mask may change. Everywhere else, each scale writes the bits that close the
+**Outside the mask.** A rim of about 2 % of the image width around the mask may change. Everywhere else, each scale writes the bits that close the
 gap to the source, so the outside returns to the source and errors do not add up.
 
 ## 6. Edits in place
@@ -363,39 +363,72 @@ Every picture with its verdict and reason: `all.html` (all 104 cases), `test.htm
 
 ### Quantitative metrics
 
-All numbers compare only the **background**, which means everything outside the given mask, with the source image. RMSE is in colour steps (0 to 255). PSNR, SSIM and MSE
-are computed with the edit region set to black in both images, as in PIE-Bench. "Encoder copy" is the source image encoded and decoded without any edit: the best
-a method on this model can reach without pasting pixels.
+**CPAM metrics.** CLIPScore compares the whole picture with the short prompt of the dataset. LPIPS, DreamSim and RMSE compare only the **background**, which means everything
+outside the given mask, with the source image. "No edit" is the source image encoded and decoded.
 
-| 97 cases | RMSE (lower is better) | PSNR (higher) | SSIM (higher) | MSE x1000 (lower) |
-|---|---|---|---|---|
-| **ours** | **21.9** | **23.8** | **0.884** | **6.1** |
-| ChatGPT images | 23.3 | 23.1 | 0.811 | 7.2 |
-| AREdit, same model | 21.3 | not measured | not measured | not measured |
-| encoder copy (limit) | 8.8 | 32.3 | 0.886 | 1.3 |
-| ours, only the 58 held-out | 20.7 | 24.0 | 0.889 | 5.5 |
+| method | cases | CLIP, paper | CLIP ViT-L/14 | CLIP ViT-B/16 | LPIPS | DreamSim | RMSE |
+|---|---|---|---|---|---|---|---|
+| SDEdit | 104 | 28.19 | | | 0.386 | 0.239 | 57.16 |
+| MasaCtrl | 104 | 28.82 | | | 0.246 | 0.121 | 32.51 |
+| PnP | 104 | 29.03 | | | 0.238 | 0.075 | 24.36 |
+| FPE | 104 | 29.02 | | | 0.201 | 0.056 | 22.06 |
+| DiffEdit | 104 | 28.58 | | | 0.182 | 0.080 | 35.81 |
+| Pix2Pix-Zero | 104 | 27.01 | | | 0.229 | 0.117 | 31.30 |
+| LEDITS++ | 104 | 28.74 | | | 0.210 | 0.104 | 43.30 |
+| Imagic (fine-tuned) | 104 | 30.34 | | | 0.462 | 0.286 | 81.55 |
+| CPAM-SD1.5 | 104 | 29.26 | | | 0.180 | 0.072 | 23.42 |
+| CPAM-SD2.1 | 104 | 29.08 | | | 0.125 | **0.044** | 19.13 |
+| CPAM-SDXL | 104 | 29.77 | | | 0.118 | **0.044** | **18.90** |
+| AREdit (Infinity-2B) | 97 | | 24.30 | 29.63 | 0.095 | 0.054 | 21.30 |
+| **ours** | 97 | | 25.57 | 30.75 | **0.087** | 0.103 | 21.88 |
+| ours, only the 58 held-out | 58 | | 25.42 | 30.85 | 0.084 | 0.105 | 20.74 |
+| ours + source pixels put back | 97 | | 25.48 | 30.83 | 0.066 | 0.101 | 20.93 |
+| *ChatGPT images* | 97 | | 26.39 | 31.07 | 0.179 | 0.106 | 23.34 |
+| *no edit* | 97 | | 21.42 | 27.35 | 0.047 | 0.005 | 8.83 |
 
-| RMSE by kind | cases | ours | ChatGPT | AREdit | encoder copy |
+The rows with 104 cases are copied from Table II of the CPAM paper.
+
+**What it says**
+
+* **LPIPS: the best** (0.087). The gap to AREdit is too small to be sure of (95 % interval of the difference: -0.019 to 0.004).
+* **RMSE: 4th of 13**, behind CPAM-SDXL, CPAM-SD2.1 and AREdit.
+* **DreamSim: 8th of 13.** This is the weak number. It comes mostly from new poses: when an object leaves its old outline, it covers background, and this counts as error. The ChatGPT images
+  have the same problem (0.106). Without the 38 *move* cases ours has 0.073 and AREdit 0.081. But for *replace*, ours is also behind AREdit.
+* **CLIPScore: our columns must not be compared with the paper column.** The paper does not name its CLIP model. With ViT-L/14 even the ChatGPT images reach only 26.4, less than every
+  method in the paper, so the paper probably used another model. ViT-B/16 gives values in the same range, but this is a guess until the authors' script is checked.
+* **With the same CLIP model, ours is higher than AREdit**: 1.3 points with ViT-L/14 (95 % interval 0.7 to 1.8), 1.1 with ViT-B/16.
+
+| kind | cases | CLIP ViT-L/14: ours / AREdit | LPIPS | DreamSim | RMSE |
 |---|---|---|---|---|---|
-| replace | 28 | 23.2 | 19.8 | 25.7 | 6.7 |
-| add | 12 | 21.0 | 21.1 | 29.2 | 9.4 |
-| background | 6 | 9.8 | 23.4 | 43.3 | 10.7 |
-| change | 13 | 22.1 | 24.2 | 25.8 | 12.0 |
-| move | 38 | 23.0 | 26.3 | 10.5 | 8.9 |
+| replace | 28 | 25.6 / 25.1 | 0.100 / 0.118 | 0.098 / 0.071 | 23.2 / 25.7 |
+| add | 12 | 26.4 / 25.8 | 0.097 / 0.141 | 0.060 / 0.106 | 21.0 / 29.2 |
+| background | 6 | 26.5 / 25.3 | 0.017 / 0.112 | 0.016 / 0.137 | 9.8 / 43.3 |
+| change | 13 | 25.3 / 24.0 | 0.089 / 0.096 | 0.057 / 0.055 | 22.1 / 25.8 |
+| move | 38 | 25.2 / 23.2 | 0.084 / 0.060 | 0.150 / 0.012 | 23.0 / 10.5 |
 
-**How to read this**
+For *move*, AREdit mostly stays inside the old outline. On the six cases of its first sheet (0 to 4 and 8), two poses changed clearly, with a damaged head, and four changed little.
 
-* **A low error does not mean a good edit.** A picture without any edit gets the best score. Our failed cases have 19.9, our partly good ones 25.8.
-* For *move* the metric punishes the edit itself: when an object leaves its old outline, it covers background, and this counts as error. AREdit has 10.5 there, because it mostly stays inside the old
-  outline. On the six cases of its first sheet (0 to 4 and 8), two poses changed clearly, with a damaged head, and four changed little.
-* For the other four kinds, ours has a lower error than AREdit.
-* **Where our error sits:** 74 % within 48 pixels of the mask, 17 % between 48 and 150 pixels (mostly moved objects), 9 % further away. So the far background is safe, and the rim is the
-  part to improve.
-* The AREdit numbers come from `result/cpam_metrics.csv`, averaged over the same 97 cases. Its prompts may differ from ours, so this is not yet a fair test of the methods.
-* Published CPAM values (Table II, all 104 cases): RMSE 18.9 (SDXL), 19.1 (SD 2.1), 23.4 (SD 1.5). They use another model and 7 more cases, so they are only a rough guide.
+**PIE-Bench style metrics** (the edit region is black in both pictures; structure distance uses the whole picture)
 
-**Not measured yet: CLIP score, LPIPS, DreamSim, structure distance.** They need about 4 GB of weights that are not on our machines. The script is ready (section 17) and
-runs all of them on a rented machine. So we **cannot say yet** how well our pictures match the target prompt in numbers. For AREdit on these 97 cases the CSV gives CLIP 24.3, LPIPS 0.095 and DreamSim 0.054.
+| 97 cases | PSNR (higher is better) | SSIM (higher) | MSE x1000 (lower) | structure distance x1000 (lower) |
+|---|---|---|---|---|
+| **ours** | 23.8 | 0.884 | 6.1 | 29.3 |
+| ours + source pixels put back | 24.3 | 0.931 | 5.6 | 29.0 |
+| *ChatGPT images* | 23.1 | 0.811 | 7.2 | 27.3 |
+| *no edit* | 32.3 | 0.886 | 1.3 | 1.1 |
+
+**Limits of the comparison**
+
+* **A low error does not mean a good edit.** A picture without any edit has nearly the best numbers. Our failed cases have an RMSE of 19.9, our partly good ones 25.8. No metric here counts legs or tails.
+* Our rows leave out 7 cases with real people. For AREdit these are easy cases (RMSE 20.6 with them, 21.3 without), so leaving them out does not help our numbers.
+* 39 of the 97 cases were used to choose the settings. The held-out row is nearly the same.
+* We drew with longer prompts than the dataset gives. The other methods probably used other prompts, so this is not yet a fair test of the methods. The scores use the short dataset prompt for every method.
+* Most methods of the paper work at 512 pixels, ours at 1024. At 512 pixels ours has LPIPS 0.081 and RMSE 21.1, so size changes little.
+* "Source pixels put back" replaces the encoder copy with the original pixels outside the edited area, for edits in place. It was added after the run, so it is shown apart.
+* AREdit's CLIP with ViT-B/16 is measured on 300-pixel crops of its sheets. With ViT-L/14 the crops give 24.08 and the full pictures 24.01.
+* **Check of the setup:** on the "no edit" pictures it gives the same numbers as the earlier AREdit evaluation (CLIP 21.42, LPIPS 0.047, DreamSim 0.005, RMSE 8.83).
+
+**Where our error sits:** 74 % of the squared error is within 48 pixels of the mask, 17 % between 48 and 150 pixels (mostly moved objects), 9 % further away. The rim is the part to improve.
 
 ### Does the model know when it failed?
 
@@ -452,7 +485,7 @@ so the vase changes too.
 * `retain_object` = true keeps fur and colour well, but faces can change, and the head often turns.
 * Parts that the source does not show (inner wings, new leg shapes) are invented.
 * The mask is given. A coarse mask gives coarse edges.
-* Outside the mask, the picture is the encoder's copy of the source (except for *background*, where the real object is pasted back), so it differs a little from the source everywhere.
+* For edits in place, the picture outside the edited area is the encoder's copy of the source, so it differs a little everywhere. Moved objects and new backgrounds keep the original pixels.
 * The judgement by eye has one reader who also built the method. A paper needs several independent readers.
 
 ## 15. For the paper
@@ -466,7 +499,7 @@ so the vase changes too.
 
 **What is not supported yet**
 
-* "Better than other methods": no other method was run with the same prompts and masks.
+* "Better than other methods": only LPIPS is the best, DreamSim is weak, and no other method was run with the same prompts.
 * "Robust": 20 of 58 held-out cases fail.
 * "Each part is needed": the parts were tested one by one on few cases, not switched off one at a time on the whole set.
 
@@ -478,7 +511,7 @@ Related work must be checked carefully before claiming novelty. Copying or keepi
 2. **Broken poses.** Compare the parts of the result with the source (number of legs and tails, one head) before accepting a draft, and fall back to the picture in place.
 3. **Too much changed.** Find the part of the mask that the prompts disagree about, and keep the rest of the object.
 4. **A cleaner rim.** Most of the background error is within 48 pixels of the mask. Letting the rim change only where the new object needs it is the real gain. Pasting the original
-   pixels back further out is free. It helps *change* (RMSE 22.1 to 17.3) and *add* (21.0 to 18.5), but hardly *replace* (23.2 to 22.4).
+   pixels back further out is free and was tested: RMSE for *change* 22.1 to 19.3, for *add* 21.0 to 19.6, for *replace* 23.2 to 22.5. It should become part of the method.
 5. **Proof.** Ablations on the whole set, two or three other methods with the same prompts, independent readers, and new images for the final test.
 
 ## 17. How to run it
@@ -496,6 +529,7 @@ Related work must be checked carefully before claiming novelty. Copying or keepi
     # metrics on run folders: without any model, or all of them on a rented GPU machine
     PIXELS_ONLY=1 bash scripts/eval_imba_all_metrics.sh RUN_DIR
     INSTALL=1 bash scripts/eval_imba_all_metrics.sh RUN_DIR
+    # on a CPU: run tools/eval_imba_cpam.py with --part 0/4 ... 3/4 side by side
 
 | file | content |
 |---|---|
