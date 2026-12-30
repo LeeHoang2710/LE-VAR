@@ -23,7 +23,7 @@ So we draw **two** quick pictures from the same noise:
 ## Step by step (`infinity/models/twin_edit.py`)
 
 0. **Kind of edit**, read from the prompts and `retain_object` (`edit_kind`): *move* (same object, new pose),
-   *replace* (new object), *add* (hat), *background*. Add and background use one plain run: nothing has to be
+   *replace* (new object), *add* (hat), *change* (same object, new look), *background*. The last three use one plain run: nothing has to be
    removed or put back.
 1. **Empty background.** The object is removed and the hole is filled with nearby texture (`clean_plate.py`).
    A smooth correction (Laplace equation) makes the filling meet the real pixels without a seam.
@@ -158,3 +158,20 @@ About 24 s per image for *move*, 3 s for *replace*, 2 s for *add* (RTX 5090, up 
 * The sitting dog sits more upright than in the target, and often turns its head to the camera.
 * *Add* is not sampled, so all seeds give almost the same hat.
 * Small traces of the filled background can show next to the object (cat's paws, under the tomato).
+
+## Test on 32 unseen cases (30 Dec 2026)
+
+The first case of every IMBA image that was not used for tuning; 3 photos of real people left out. Prompts
+(`tools/twin_edit_prompts_unseen.json`) and settings were committed before the run (`a0d2c4c`), one run per case.
+Judged by eye by one reader: **3 good, 7 partly, 22 failed.** The 7 tuned cases do not show how the method does in general.
+
+What fails, by cause:
+
+* **The mask is only a part, or the object holds something** (milk in a glass, apples in a basket, flowers in a vase): *replace*
+  draws a complete new object and puts it inside the old one.
+* **The background is redrawn** (car, bear, horse): the prompt names the object, so the model draws a second one behind the real one.
+* **The mask is a surface** (road, street, door): there is no object to cut out and place.
+* **The model ignores the edit** (cracked egg, sliced banana, closed book, short neck, bird looking back): two copied scales
+  or its own prior win. The depth rule did not switch in any of the 10 *move* cases (largest difference 0.11, flamingo).
+* **The draft is broken** (shiba, flamingo, teddy bear, box): nothing in the method notices it. `seen` was 1.00 for the
+  shiba seed that came out in two pieces.
