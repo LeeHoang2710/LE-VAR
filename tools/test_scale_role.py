@@ -154,6 +154,16 @@ def twin_test(model, src, tgt):
     sure[6:18, 6:18] = 1
     big = (yx - 0.5) / 1.25 + 0.5
     assert abs(part_size(big, sure) - 1.25) < 0.02 and part_size(yx, sure * 0) == 1.0
+
+    # still the same object? lost parts and invented parts both count against it
+    from infinity.models.twin_edit import recognised
+    body = torch.zeros(96, 96)
+    body[24:72, 24:72] = 1                                       # the same cells as `sure`
+    longer, half = body.clone(), sure.clone()
+    longer[72:96, 24:72] = 1                                     # half as much again, without a counterpart
+    half[12:] = 0                                                # the lower half of the source object is not found
+    assert recognised(yx, sure, body, body) == 1.0 and recognised(yx, sure * 0, body, body) == 0.0
+    assert abs(recognised(yx, sure, longer, body) - 2 / 3) < 0.01 and recognised(yx, half, body, body) < 0.35
     assert abs(stay_shift(big - torch.tensor([0., 0.1]), sure, 0.5, 1.25) + 0.1) < 0.02
     m1, m2 = torch.zeros(96, 96), torch.zeros(96, 96)
     m1[24:72, 24:72] = m2[24:72, 60:] = 1
@@ -226,13 +236,42 @@ def twin_test(model, src, tgt):
         cfg=TwinConfig(**{**dict(seeds=(0, 1), smallest=0.0, larger=1e9), **k}, extra={**small, **extra}))
     fits = prompt_fit(model, Encoder(), SCHED, Encoder().encode(image[None], None)[3], [tgt, src])
     assert fits.shape == (2, 64, 64) and (fits < 0).all()
-    steps = dict(move={'4'}, change={'4', '3'}, add={'3', '2'}, replace={'3', '3c', '2'},
-                 background={'4', '4c', '3', '3c'})
+    from infinity.models.twin_edit import edit_gain, edited_part
+    whole, spot, none = torch.zeros(96, 96), torch.zeros(2, 64, 64), torch.zeros(2, 64, 64)
+    whole[24:72, 24:72] = 1
+    spot[0, 24:32, 24:32] = 0.1                                  # the target prompt likes one small part of the mask
+    part, covers = edited_part(spot, none, whole, 0.25, 0.7)
+    assert covers < 0.3 and part[42, 42] > 0.9 and part[66, 66] < 0.01 and part[5, 5] < 0.01, covers
+    assert 60 < edit_gain(spot, none, whole) <= 100.1 and abs(edit_gain(none, none, whole)) < 1e-4
+    for flat in (none, -spot):                                   # no evidence at all: the whole mask, never an empty part
+        part, covers = edited_part(flat, none, whole, 0.25, 0.7)
+        assert covers == 1.0 and part[whole > 0].min() > 0.5 and part[5, 5] < 0.01
+    # small gaps of the mask are closed, large ones stay; right outside the mask the source comes back
+    from infinity.models.twin_edit import snug
+    big = torch.zeros(500, 500)
+    big[100:300, 100:300] = 1
+    big[150:160, 100:300] = 0                                    # 10 px wide: closed
+    big[200:240, 100:300] = 0                                    # 40 px wide: stays open
+    area = snug(big)
+    assert area[155, 200] == 1 and area[220, 200] == 0 and area[250, 250] == 1
+    assert area[250, 301] == 1 and 0 < area[250, 303] < 1 and area[250, 307] == 0 and snug(big * 0).max() == 0
+    # the first copy depth is always drawn; fewer scales are copied only while the edit does not show
+    first = dict(move={'4'}, change={'4'}, add={'3'}, replace={'3', '3c', '2'}, background={'4', '4c', '3', '3c'})
+    more = dict(change={'3', '2', '1'}, add={'2', '1'}, replace={'1'})
+    steps = first
+    seen = go('change', visible=-1e9)
+    assert set(seen['steps']) == {'4', 'joined'} and seen['log']['step'] == '4'            # visible at once
+    seen = go('change', visible=1e9, shows=1e9)                  # never visible: the most faithful picture is kept
+    assert set(seen['steps']) == {'4', '3', '2', '1', 'joined'}
+    assert seen['log']['still']['step'] == '4' and seen['log']['placed'] is False
+    assert go('add', visible=1e9, shows=-1e9, same=1e9)['log']['placed'] in (True, False)       # both ways are compared
     source = ((image + 1) * 127.5).permute(1, 2, 0).round().clamp(0, 255)
     for kind in steps:
         r = go(kind)
-        assert r['edited'].shape == (96, 96, 3) and r['log']['kind'] == kind and set(r['steps']) == steps[kind]
-        assert ('twin' in r.get('shots', {})) == (kind == 'move')
+        assert r['edited'].shape == (96, 96, 3) and r['log']['kind'] == kind
+        assert first[kind] <= set(r['steps']) <= first[kind] | more.get(kind, set()) | {'joined'}, (kind, r['steps'].keys())
+        assert kind != 'move' or 'twin' in r['shots']
+        assert kind not in ('replace', 'background') or 'shots' not in r
         if kind == 'background':                                 # mask = background: the object is untouched
             inner = mask.numpy() == 0
             inner = -F.max_pool2d(-torch.from_numpy(inner).float()[None, None], 17, 1, 8)[0, 0].numpy() > 0  # soft rim
@@ -249,12 +288,14 @@ def twin_test(model, src, tgt):
         torch.stack(torch.meshgrid(torch.arange(h), torch.arange(w), indexing='ij'), -1).float(), obj * 1.0)
     T.edit_in_place = lambda *a, **k: dict(real_place(*a, **k), gain=-1e9)    # never stay
     try:
-        with_coat, without = go('move', worse=1e9, extra=dict(same_colour=1e9)), go('move', carry=0.)
+        with_coat, without = (go('move', shows=-1e9, worse=1e9, extra=dict(same_colour=1e9)),
+                              go('move', shows=-1e9, carry=0.))
         assert with_coat['log']['placed'] and with_coat['log']['carried']
         assert (with_coat['edited'] != without['edited']).any(), 'carry has no effect'
         assert go('move', worse=-1e9)['log']['carried'] is False              # dropped when it costs the edit
     finally:
         E.match_flow, T.edit_in_place = real_flow, real_place
+    assert go('move', shows=1e9)['log']['placed'] is False                     # the new pose never shows
     assert go('move', unlock=-9.)['log']['depth'] == 1
     assert go('move', cutout=lambda *a, **k: None)['log']['placed'] is False  # stays in place
     for rule in (dict(smallest=9.0), dict(larger=0.0)):                       # every draft shows another view
