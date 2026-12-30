@@ -355,7 +355,7 @@ limit: **the edits are new, but the images are not.** All 24 held-out images als
 * *Replace* rarely fails (3 of 28), but often has a flaw. *Change* and *move* fail most often.
 * On the 32 cases where the previous version had 3 good, 7 partly and 22 failed, this one has 9, 12 and 11. These 32 cases were used to develop it, so this is progress, not proof.
 
-Every picture with its verdict and reason: `test.html` (held-out) and `dev.html` (development).
+Every picture with its verdict and reason: `all.html` (all 104 cases), `test.html` (held-out) and `dev.html` (development).
 
 ![Good cases](twin_edit/good.jpg)
 
