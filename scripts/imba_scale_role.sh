@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Scale-role editing on IMBA (GPU). Options: SAM, IDS, SEEDS, PICK, DRAFTS_ONLY, PROMPTS,
-# SMALL_CHANGE_IDS, COLOUR, SIZE, LIFT, OUT_DIR, OVERWRITE, SET="grow=0.1 look=0". See docs/SCALE_ROLE_EDIT.md.
+# Scale-role editing on IMBA (GPU). Options: SAM (needed for METHOD=twin), METHOD=twin|staged, IDS, SEEDS, PICK, DRAFTS_ONLY, PROMPTS,
+# SMALL_CHANGE_IDS, COLOUR, SIZE, LIFT, OUT_DIR, OVERWRITE, SET="grow=0.1 look=0". See docs/TWIN_EDIT.md, docs/SCALE_ROLE_EDIT.md.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 VENV_DIR="${VENV:-/venv/main}"
@@ -16,6 +16,6 @@ for kv in ${SET:-}; do opts+=(--set "${kv}"); done
 "${PYTHON:-python3}" tools/run_imba_scale_role.py \
   --weights "${WEIGHTS_DIR:-weights}" --data_root "${DATA_ROOT}" \
   --out_dir "${OUT_DIR:-outputs/imba_scale_role}" --ids "${IDS:-}" \
-  --sam "${SAM:-}" --seeds "${SEEDS:-0}" --pick "${PICK:-}" --drafts_only "${DRAFTS_ONLY:-0}" \
+  --sam "${SAM:-}" --method "${METHOD:-twin}" --seeds "${SEEDS:-}" --pick "${PICK:-}" --drafts_only "${DRAFTS_ONLY:-0}" \
   --prompts "${PROMPTS:-}" --small_change_ids "${SMALL_CHANGE_IDS:-}" --colour "${COLOUR:-0.8}" --size "${SIZE:-}" --lift "${LIFT:-}" \
   --overwrite "${OVERWRITE:-0}" ${opts[@]+"${opts[@]}"}

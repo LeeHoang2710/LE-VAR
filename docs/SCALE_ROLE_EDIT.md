@@ -1,5 +1,7 @@
 # Scale-role editing
 
+> Older version (`--method staged`). The current method is in `docs/TWIN_EDIT.md`.
+
 A training-free editor for Infinity-2B (13 scales, counted 1–13). It draws a cheap draft of the new
 object, puts it in the right place at the right size, then draws the fine scales on top.
 

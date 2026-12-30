@@ -122,6 +122,34 @@ def pipeline_test(model, vae, src, tgt):
     assert (got[48, 48] - red[0, 0]).abs().max() < 1 and (got[0, 0] == grey[0, 0]).all()
 
 
+def twin_test(model, src, tgt):
+    from infinity.models.twin_edit import TwinConfig, align, iou, twin_edit
+    # align finds the size and shift between two outlines
+    a, b = torch.zeros(256, 256), torch.zeros(256, 256)
+    a[60:180, 40:200] = a[180:220, 40:70] = 1
+    b[100:160, 90:170] = b[160:180, 90:105] = 1
+    f, dy, dx = align(a, b)
+    assert abs(f - 0.5) < 0.03 and abs(dy - 70) < 5 and abs(dx - 70) < 5, (f, dy, dx)
+    assert align(a, a, overlap=True) > 0.99 and iou(a, a) == 1
+
+    image = torch.rand(3, 96, 96) * 2 - 1
+    mask = torch.zeros(96, 96)
+    mask[36:60, 36:60] = 1
+    small = dict(attn_blocks=(0, 1), look_blocks=(0, 1), match_blocks=(0, 1), top_k=0)
+    go = lambda kind, cutout=box_cutout, **k: twin_edit(
+        model, Encoder(), SCHED, image, (src, [1, 2]), (tgt, [1, 2]), mask, kind=kind, cutout=cutout,
+        cfg=TwinConfig(seeds=(0, 1), extra=small, **k))
+    for kind in ('move', 'replace', 'add', 'background'):
+        r = go(kind)
+        assert r['edited'].shape == (96, 96, 3) and r['log']['kind'] == kind
+        assert ('twin' in r.get('shots', {})) == (kind == 'move')
+    r = go('move')
+    assert r['log']['depth'] == 2 and set(r['log']['change']) == {1, 2}      # same outline: nothing is blocked
+    assert (r['edited'] == go('move')['edited']).all(), 'not repeatable'
+    assert go('move', unlock=-9.)['log']['depth'] == 1
+    assert go('move', cutout=lambda *a, **k: None)['log']['placed'] is False  # falls back to a plain run
+
+
 def main():
     torch.manual_seed(0)
     model, vae = Model().eval(), VAE()
@@ -162,6 +190,7 @@ def main():
     assert run(retain=False, look_background=0.)['scales'][-1]['job'] == 'detail'   # S pass dropped
 
     pipeline_test(model, vae, src, tgt)
+    twin_test(model, src, tgt)
 
     t = torch.zeros(8, 8)
     t[0, 0] = t[4, 4] = t[4, 5] = 1

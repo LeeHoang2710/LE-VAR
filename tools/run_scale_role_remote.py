@@ -2,13 +2,14 @@
 """Run the scale-role editor on a GPU of another machine, without putting files there.
 
 Code, weights and images go through one SSH connection into the memory of one Python process; results
-come back the same way. The prompts (T5) and the cutouts (SAM 2) are computed on this machine. The remote
-Python needs only torch, torchvision, einops, scipy, PIL, tqdm and safetensors.
+come back the same way. The prompts (T5) are computed on this machine. The remote Python needs only torch,
+torchvision, einops, scipy, PIL, tqdm, safetensors, and transformers for SAM 2 (or --sam_on here, slow).
 
   python3 tools/run_scale_role_remote.py --ssh "-p PORT user@host" --python /path/to/python \
       --weights DIR --sam DIR --out_dir DIR --jobs '[{"id": 1, "set": {"inner_scales": 2}, "lift": 0.1}]'
 
-One job: id, and optionally seeds, size, lift, colour, small_change, prompts (true: --prompts), set.
+One job: id, and optionally prompts (true: use --prompts), seeds, colour, set (pass settings), name; with
+--method staged also size, lift, small_change.
 """
 import io
 import json
@@ -78,6 +79,22 @@ def protect(gpu_gb, min_free_gb, max_rss_gb):
     threading.Thread(target=watch, daemon=True).start()
 
 
+def remote_cutout(config, state, images):
+    """SAM 2 from memory; needs transformers in the remote Python."""
+    import torch
+    from transformers import Sam2Config, Sam2Model, Sam2Processor
+    from transformers.models.sam2.image_processing_sam2_fast import Sam2ImageProcessorFast
+    from infinity.models.object_cutout import Cutout
+    model = Sam2Model(Sam2Config.from_dict(config))
+    missing = model.load_state_dict({k: torch.from_numpy(v) for k, v in state.items()}, strict=False)
+    if missing.missing_keys:
+        raise SystemExit(f'[remote] SAM 2 weights do not match: {missing.missing_keys[:5]}')
+    cut = Cutout.__new__(Cutout)
+    cut.model = model.cuda().eval()
+    cut.processor = Sam2Processor(Sam2ImageProcessorFast(**images), target_size=1024, point_pad_value=-10)
+    return cut
+
+
 def remote_main(fin, fout):
     import types
     hello = recv(fin)
@@ -96,7 +113,8 @@ def remote_main(fin, fout):
     from infinity.models.infinity import Infinity
     import infinity.models.scale_role_editor as SRE
     from infinity.models.scale_role_editor import ScaleRoleConfig
-    from infinity.models.scale_role_pipeline import edit_image, recipe
+    from infinity.models.scale_role_pipeline import edit_image
+    from run_imba_scale_role import run_twin
     t = time.time()
 
     def tensors():
@@ -145,6 +163,9 @@ def remote_main(fin, fout):
         m = recv(fin)
         return None if m is None else torch.from_numpy(m)
 
+    if hello['sam']:                                             # or on this GPU
+        cutout = remote_cutout(**hello['sam'])
+
     send(fout, ('ready',))
     while True:
         job = recv(fin)
@@ -156,11 +177,17 @@ def remote_main(fin, fout):
             cfg = ScaleRoleConfig(**job['config'])
             text = lambda z: (torch.from_numpy(z).cuda(), [z.shape[0]], None, z.shape[0])
             with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16):
-                o = edit_image(model, vae, job['sched'], torch.from_numpy(job['image']).cuda(),
-                               text(job['src']), text(job['tgt']), torch.from_numpy(job['mask']).cuda(), kind=job['kind'],
-                               object_words=job['words'], cutout=cutout, seeds=job['seeds'], config=cfg,
-                               colour=job['colour'], size=job['size'], lift=job['lift'],
-                               drafts_only=job['drafts_only'])
+                if job['method'] == 'twin':
+                    o = run_twin(model, vae, job['sched'], torch.from_numpy(job['image']).cuda(),
+                                 (text(job['src']), job['swords']), (text(job['tgt']), job['words']),
+                                 torch.from_numpy(job['mask']).cuda(), job['kind'], cutout, job['seeds'],
+                                 job['colour'], job['changes'], job['drafts_only'])
+                else:
+                    o = edit_image(model, vae, job['sched'], torch.from_numpy(job['image']).cuda(), text(job['src']),
+                                   text(job['tgt']), torch.from_numpy(job['mask']).cuda(), kind=job['kind'],
+                                   object_words=job['words'], cutout=cutout, seeds=job['seeds'], config=cfg,
+                                   colour=job['colour'], size=job['size'], lift=job['lift'],
+                                   drafts_only=job['drafts_only'])
             torch.cuda.synchronize()
             send(fout, ('done', dict(
                 edited=o['edited'], recon=o['recon'], area=o['area'], note=o['note'],
@@ -212,7 +239,8 @@ scale_role_remote.remote_main(fin, fout)
 
 
 def bundle(root, extra):
-    files = {'scale_role_remote.py': open(__file__, 'rb').read()}
+    files = {'scale_role_remote.py': open(__file__, 'rb').read(), 'run_imba_scale_role.py': open(
+        osp.join(root, 'tools', 'run_imba_scale_role.py'), 'rb').read()}
     for base, top in [(root, 'infinity')] + extra:
         for d, _, names in os.walk(osp.join(base, top)):
             for n in names:
@@ -236,8 +264,11 @@ def main():
     p.add_argument('--out_dir', required=True)
     p.add_argument('--data_root', default='data/IMBA/final_dataset_IMBA')
     p.add_argument('--source_prompt_file', default='data/IMBA/source_prompts.json')
-    p.add_argument('--prompts', default='tools/scale_role_prompts.json')
+    p.add_argument('--prompts', default='tools/twin_edit_prompts.json')
     p.add_argument('--text_cache', default='', help='encoded prompts (torch file)')
+    p.add_argument('--method', default='twin', choices=['twin', 'staged'])
+    p.add_argument('--sam_on', default='gpu', choices=['gpu', 'here'], help='where SAM 2 runs (gpu: the remote '
+                   'Python also needs transformers 5)')
     p.add_argument('--drafts_only', type=int, default=0)
     p.add_argument('--threads', type=int, default=16, help='CPU threads on this machine')
     p.add_argument('--remote_threads', type=int, default=4)
@@ -270,7 +301,12 @@ def main():
     todo = [c[k] for c in cases for k in ('src', 'tgt') if c[k] not in text]
     if todo:
         text.update(D.encode_prompts(todo, osp.join(a.weights, 'flan-t5-xl'), 'cpu'))
-    cut = Cutout(a.sam)
+    cut, sam = Cutout(a.sam), None
+    if a.sam_on == 'gpu':
+        pre = json.load(open(osp.join(a.sam, 'preprocessor_config.json')))
+        sam = dict(config=cut.model.config.to_dict(), state={k: v.numpy() for k, v in cut.model.state_dict().items()},
+                   images={k: v for k, v in pre.items() if v is not None and k not in (
+                       'processor_class', 'image_processor_type')})
     # Everything is prepared before the connection opens: mistakes show up before the long transfer.
     requests = []
     for j, c in zip(jobs, cases):
@@ -286,12 +322,14 @@ def main():
                          row.get('object') == 'background')
         fix = {k: tuple(v) if isinstance(v, list) else v for k, v in j.get('set', {}).items()}
         cfg = dataclasses.replace(recipe(kind, bool(j.get('small_change'))), **fix)
-        enc = text[c['tgt']]
+        enc, senc = text[c['tgt']], text[c['src']]
         requests.append(dict(
+            method=a.method, changes=fix, swords=R.object_positions(
+                senc['tokens'], senc['content'], row.get('object_prompt')),
             image=image.numpy(), mask=mask.astype('f4'), sched=[(1, x, y) for _, x, y in res['scales']],
             src=text[c['src']]['feat'].detach().numpy(), tgt=enc['feat'].detach().numpy(), kind=kind,
             words=R.object_positions(enc['tokens'], enc['content'], row.get('object_prompt')),
-            config=dataclasses.asdict(cfg), seeds=j.get('seeds', [0]), size=j.get('size', 1.0),
+            config=dataclasses.asdict(cfg), seeds=j.get('seeds', [0, 1, 2] if a.method == 'twin' else [0]), size=j.get('size', 1.0),
             lift=j.get('lift', 0.0), colour=j.get('colour', 0.8), drafts_only=bool(a.drafts_only)))
 
     t0 = time.time()
@@ -308,7 +346,7 @@ def main():
         extra.append((osp.dirname(osp.dirname(importlib.util.find_spec(name).origin)), name))
     try:
         send(out, bundle(root, extra))
-        send(out, dict(gpu_gb=a.gpu_gb, min_free_gb=keep, max_rss_gb=16, threads=a.remote_threads, model=dict(
+        send(out, dict(sam=sam, gpu_gb=a.gpu_gb, min_free_gb=keep, max_rss_gb=16, threads=a.remote_threads, model=dict(
             text_channels=2048, text_maxlen=512, shared_aln=True, raw_scale_schedule=None,
             checkpointing='full-block', customized_flash_attn=False, fused_norm=True, pad_to_multiplier=128,
             use_flex_attn=False, add_lvl_embeding_only_first_block=1, use_bit_label=1, rope2d_each_sa_layer=1,

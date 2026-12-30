@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the scale-role editor on IMBA (see docs/SCALE_ROLE_EDIT.md).
+"""Run the editor on IMBA: --method twin (docs/TWIN_EDIT.md) or staged (docs/SCALE_ROLE_EDIT.md).
 
 GPU:  bash scripts/imba_scale_role.sh
 CPU:  python3 tools/run_imba_scale_role.py --cpu_threads 20 --weights DIR --ids 0,40 --out_dir DIR
@@ -33,7 +33,8 @@ def parse():
     p.add_argument('--ids', default='', help='comma list of IMBA indices (default: all)')
     p.add_argument('--overwrite', type=int, default=0)
     p.add_argument('--sam', default='', help='SAM 2.1 folder (transformers format); enables drafts')
-    p.add_argument('--seeds', default='0', help='comma list; one draft per seed')
+    p.add_argument('--method', default='twin', choices=['twin', 'staged'])
+    p.add_argument('--seeds', default='', help='comma list (default: 0,1,2 for twin, 0 for staged)')
     p.add_argument('--pick', default='', help='chosen seed per case, e.g. 0:6,9:7 (default: first usable)')
     p.add_argument('--small_change_ids', default='', help='cases that keep the pose, e.g. 40')
     p.add_argument('--prompts', default='', help='JSON {id: [source, target]} replacing the IMBA prompts')
@@ -76,6 +77,19 @@ def object_positions(tokens, content, object_prompt):
         cur[1] += re.sub(r'[^a-z0-9]', '', t.lower())
     hit = [i for pos, w in words for i in pos if w in want and i in set(content)]
     return hit or list(content)
+
+
+def run_twin(model, vae, sched, image, source, target, mask, kind, cutout, seeds, colour, changes, drafts_only):
+    """twin_edit with the result fields the runners save."""
+    from infinity.models.twin_edit import TwinConfig, twin_edit
+    r = twin_edit(model, vae, sched, image, source, target, mask, kind=kind, cutout=cutout,
+                  cfg=TwinConfig(seeds=tuple(seeds), colour=colour, extra=changes),
+                  drafts_only=drafts_only and kind in ('move', 'replace'))
+    shots = r.get('shots', {})
+    r['drafts'] = [dict(seed=k, draft=shots[k], note={}) for k in ('target', 'twin', 'placed', 'plate') if k in shots]
+    blank = image.new_zeros(image.shape[1:]).byte().cpu().numpy()
+    return dict(dict(edited=None, recon=((image + 1) * 127.5).clamp(0, 255).byte().permute(1, 2, 0).cpu().numpy(),
+                     area=blank, maps={}, scales=[]), note=r['log'], **r)
 
 
 def load(a):
@@ -135,7 +149,11 @@ def main():
     from infinity.models.scale_role_editor import ScaleRoleConfig
     from infinity.models.scale_role_pipeline import edit_image, edit_kind, recipe
     changes = overrides(ScaleRoleConfig, a.set)
-    seeds = [int(x) for x in a.seeds.split(',')]
+    seeds = [int(x) for x in (a.seeds or ('0,1,2' if a.method == 'twin' else '0')).split(',')]
+    if a.method == 'twin' and not a.sam:
+        raise SystemExit('--method twin needs --sam')
+    if a.method == 'twin' and (a.pick or a.size or a.lift or a.small_change_ids):
+        raise SystemExit('--pick, --size, --lift and --small_change_ids belong to --method staged')
     pick = {int(k): int(v) for k, v in (x.split(':') for x in a.pick.split(',') if x)}
     size, lift = ({int(k): float(v) for k, v in (x.split(':') for x in t.split(',') if x)}
                   for t in (a.size, a.lift))
@@ -185,11 +203,17 @@ def main():
                 kind = edit_kind(*c['short'], row.get('object_prompt'), bool(row.get('retain_object')),
                                  row.get('object') == 'background')
                 cfg = dataclasses.replace(recipe(kind, idx in small), **changes)
-                o = edit_image(model, vae, sched, inp, pack(c['src']), pack(c['tgt']),
-                               torch.from_numpy(mask.astype('f4')), kind=kind, object_words=words,
-                               cutout=cutout, seeds=[pick[idx]] if idx in pick else seeds,
-                               config=cfg, colour=a.colour, size=size.get(idx, 1.0), lift=lift.get(idx, 0.0),
-                               drafts_only=bool(a.drafts_only))
+                m = torch.from_numpy(mask.astype('f4'))
+                if a.method == 'twin':
+                    e = text[c['src']]
+                    swords = object_positions(e['tokens'], e['content'], row.get('object_prompt'))
+                    o = run_twin(model, vae, sched, inp, (pack(c['src']), swords), (pack(c['tgt']), words), m,
+                                 kind, cutout, seeds, a.colour, changes, bool(a.drafts_only))
+                else:
+                    o = edit_image(model, vae, sched, inp, pack(c['src']), pack(c['tgt']), m, kind=kind,
+                                   object_words=words, cutout=cutout, seeds=[pick[idx]] if idx in pick else seeds,
+                                   config=cfg, colour=a.colour, size=size.get(idx, 1.0), lift=lift.get(idx, 0.0),
+                                   drafts_only=bool(a.drafts_only))
             os.makedirs(d, exist_ok=True)
             src = ((inp.float() + 1) * 127.5).clamp(0, 255).byte().permute(1, 2, 0).cpu().numpy()
             tint = src.copy()

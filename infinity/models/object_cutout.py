@@ -37,9 +37,10 @@ class Cutout:
         for boxes in ([[box]], None):
             inp = self.processor(images=image.copy(), input_points=[[pts]],
                                  input_labels=[[[1] * len(pts)]], input_boxes=boxes,
-                                 return_tensors='pt')
-            res = self.model(**inp, multimask_output=True)
-            masks = self.processor.post_process_masks(res.pred_masks, inp['original_sizes'])[0][0]
+                                 return_tensors='pt').to(next(self.model.parameters()).device)
+            with torch.autocast('cuda', enabled=False):
+                res = self.model(**inp, multimask_output=True)
+            masks = self.processor.post_process_masks(res.pred_masks.cpu(), inp['original_sizes'].cpu())[0][0]
             for m, q in zip(masks, res.iou_scores[0, 0]):
                 m = self._clean(m > 0, out)
                 area = float(m.sum())
