@@ -146,6 +146,21 @@ IDS=40 PICK=40:2 SMALL_CHANGE_IDS=40                    bash scripts/imba_scale_
 Without `SAM`, every case is one plain run with no placing. Each case folder has `edited`, `draft_<seed>`, `recon`,
 `mask`, `area`, `roles`, `compare`, `maps.npz` and `meta.json`.
 
+### GPU on another machine, no files there
+
+`tools/run_scale_role_remote.py` sends code, weights (5 GB) and images over one SSH connection into the memory of
+one remote process. Prompts and SAM 2 cutouts are computed locally. The remote process refuses to open files
+for writing and stops when the connection drops or RAM runs low.
+
+```bash
+python3 tools/run_scale_role_remote.py --ssh "-p PORT user@host" --python REMOTE_PYTHON \
+  --weights DIR --sam DIR --out_dir outputs/gpu \
+  --jobs '[{"id": 1, "prompts": true, "lift": 0.1, "set": {"inner_scales": 2, "sampled": []}}]'
+```
+
+Tested on case 1 only, RTX 5090: 14 s for the edit (8 s of it local SAM 2), 14.9 GB of GPU memory, about 80 s with
+start-up. The CPU run took 1000 s. Same pose and place as the CPU result; details differ (half precision).
+
 ## Related work
 
 | Paper | Used here |
