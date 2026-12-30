@@ -257,10 +257,18 @@ covers more than twice its old area. Drafts cut off by the image border come las
 
 ![Six seeds](twin_edit/seeds.jpg)
 
-*Case 12, "an open box". Seed 1 had the best score before refining, but has invented cardboard under the box. The new score picks a clean one.*
+*Case 12, "an open box". Seed 1 had the best score before refining, but has invented cardboard under the box. The score after refining picks a clean one.*
 
-The first version scored the *placed* drafts and looked only at `likely`. On 13 development cases with every draft judged by eye (0 to 2 points), it picked worse than chance (0.85, chance 1.09).
-The new score reaches 1.31, and the best possible pick 1.69. The weight 100 is not critical: 50 to 200 give 1.31 to 1.38.
+**How good is this pick? Not proven.** We judged every draft of 13 development cases by eye (0 to 2 points) and then compared the picks:
+
+| rule | first drafts, 13 cases | new drafts, 9 cases |
+|---|---|---|
+| chance | 1.09 | 1.20 |
+| this score | 1.31 | 1.11 |
+| best possible | 1.69 | 2.00 |
+
+The new drafts use other noise and were judged before any score was seen. There the score is not better than chance. So it can refuse drafts without the edit or cut off at the border, but it does not see
+which body is drawn well. This is the largest open problem of the method.
 
 **If no draft shows the pose** (*move* only). When all drafts stay below a gain of 24, the copied body blocks the edit. Then six more drafts are drawn with only 2 copied scales in the body
 instead of 4, and the pick is made among those that reach 24 and are not cut off. If there is still none, the object stays as it is: a pose that the model cannot draw must not cost the object its identity.
@@ -365,6 +373,9 @@ All of this was judged on the development cases only.
 | stronger or weaker guidance | no clear gain |
 | choosing the seed whose twin fits best | does not find the better drawing |
 | pasting cut-off parts back | ears return, but old legs too |
+| picking the draft by the likelihood of scale 5 alone, the first scale of the body that is drawn from noise | excellent on the first drafts (90 % of all pairs in the right order), chance on new drafts (49 %) |
+| picking the draft that agrees most with the other drafts | chance on both sets |
+| drafts without noise at scale 5 | 1.27 to 1.13 points in a blind comparison (15 drafts each): too small to count |
 | more seeds with the same number of copied scales, edits in place | nearly the same picture every time |
 | twice as many drafts for poses that do not show | the same pose every time: the copied scales decide the pose, not the noise |
 | drafts with 1 copied scale for poses that do not show, body still copied up to scale 4 | no better on 4 cases |
@@ -590,7 +601,8 @@ Related work must be checked carefully before claiming novelty. Copying or keepi
 
 ## 16. Next steps
 
-1. **Broken poses.** A check that sees a wrong body (number of legs and tails, one head) is the largest open gain: 10 of 19 failures.
+1. **Broken poses.** A check that sees a wrong body (number of legs and tails, one head) is the largest open gain: 10 of 19 failures. On average a perfect pick would score 1.7 to 2.0 points
+   per case instead of about 1.2. Every new rule must be tested on fresh drafts, because rules that looked excellent on the first labels failed there.
 2. **Weak edits.** Compare the score of a draft with its own twin instead of a fixed limit. The twin shows no edit by construction, so it could tell what "no edit" scores for this prompt.
 3. **A stronger base model.** Infinity-8B may know poses that the 2B model cannot draw. The method itself would not change.
 4. **Proof.** Ablations on the whole set, two or three other methods with the same prompts, independent readers, and new images for the final test.
