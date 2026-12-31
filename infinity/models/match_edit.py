@@ -248,13 +248,27 @@ def grown_by(there, sure, near=(3, 12)):
     return float((de[use] / ds[use]).median()) if int(use.sum()) > 20 else 1.0
 
 
-def shrink(picture, obj, by):
-    """The drawn object `by` times smaller, standing on the same place."""
-    ys, xs = (obj > 0.5).nonzero().T
+def shrink(picture, obj, by, mask):
+    """The drawn object `by` times smaller, towards the place where the source object stands."""
+    ys, xs = (mask > 0.5).nonzero().T
     H, W = obj.shape
     y0, x0 = float(ys.max()) + 0.5, float(xs.float().mean()) + 0.5
     yy, xx = torch.meshgrid(torch.arange(H).to(obj) + 0.5, torch.arange(W).to(obj) + 0.5, indexing='ij')
     g = torch.stack([((xx - x0) * by + x0) / W, ((yy - y0) * by + y0) / H], -1)[None] * 2 - 1
+    move = lambda z, pad: F.grid_sample(z[None], g, padding_mode=pad, align_corners=False)[0]
+    return move(picture, 'border'), move(obj[None], 'zeros')[0]
+
+
+def place(picture, obj, there, sure, size):
+    """Move and resize the drawn object so that its parts lie on their matched source parts as well as possible."""
+    n, (H, W) = int(there.numel() ** 0.5), obj.shape
+    e = (sure > 0).nonzero()[:, 0]
+    if len(e) < 10:
+        return picture, obj
+    yx = lambda c: (torch.stack([c // n, c % n], -1).float() + 0.5).median(0)[0] / n
+    (y0, x0), (y1, x1) = yx(e).tolist(), yx(there[e]).tolist()                          # its centre now, and in the source
+    yy, xx = torch.meshgrid((torch.arange(H).to(obj) + 0.5) / H, (torch.arange(W).to(obj) + 0.5) / W, indexing='ij')
+    g = torch.stack([(xx - x1) * size + x0, (yy - y1) * size + y0], -1)[None] * 2 - 1
     move = lambda z, pad: F.grid_sample(z[None], g, padding_mode=pad, align_corners=False)[0]
     return move(picture, 'border'), move(obj[None], 'zeros')[0]
 
@@ -339,15 +353,20 @@ def paint(model, vae, canvas, area, prompt, image, source_prompt, there, sure, *
     return vae.decode(total.squeeze(-3))[0].float().clamp(-1, 1)
 
 
-def match_edit(model, vae, image, mask, source_prompt, target_prompt, *, words, source_words, copied=2,
-               paints=(dict(keep=6, strength=0),), room=0.06, resize=True, seed=0, notes=None):
+def new_pose(model, vae, image, mask, source_prompt, target_prompt, *, words, source_words, copied=2,
+               paints=(dict(keep=6, strength=0),), room=0.06, border=0.05, close=0.05, resize=True, align=False, seed=0, notes=None):
     """retain_object = True. image [3,H,W] in -1..1, mask [H,W] 0/1, prompts: text features [n,c]."""
     notes = {} if notes is None else notes
     texts, own, new, reads = [target_prompt, source_prompt], {}, {}, {}
     before, _ = how_likely(model, vae, image, texts[::-1], words=source_words, taps=own)
-    empty = clean_plate(image, torch.maximum(mask, 1 - grown(1 - grown(mask, 0.05), 0.05)))
+    empty = clean_plate(image, torch.maximum(mask, 1 - grown(1 - grown(mask, close), close)) if close else mask)
 
-    sketch = draw(model, vae, image, grown(mask, room), target_prompt, copied=copied, words=words, reads=reads, stop=10,
+    free, e = grown(mask, room), int(border * mask.shape[0])
+    if e:                                                        # the object ends inside the picture
+        inner = torch.zeros_like(mask)
+        inner[e:-e, e:-e] = 1
+        free = torch.maximum(free * inner, grown(mask, 0.01))
+    sketch = draw(model, vae, image, free, target_prompt, copied=copied, words=words, reads=reads, stop=10,
                   seed=seed)                                     # 1. sketch
     obj = cut_out([reads[s] for s in (8, 9, 10)], sketch, crumbs=0.2)
     body = same_colours(sketch, obj, image, mask)
@@ -357,9 +376,12 @@ def match_edit(model, vae, image, mask, source_prompt, target_prompt, *, words, 
         there, sure = match(new['parts'], own['parts'], obj, mask)
         size = grown_by(there, sure)
         notes[f'size{turn}'] = size
-        if turn or not resize or abs(size - 1) < 0.08:
+        if turn or not resize or (abs(size - 1) < 0.08 and not align):
             break
-        body, obj = shrink(body, obj, min(max(size, 0.8), 1.6))
+        if align:
+            body, obj = place(body, obj, there, sure, min(max(size, 0.8), 1.6))
+            continue
+        body, obj = shrink(body, obj, min(max(size, 0.8), 1.6), mask)
     worn, trust = dress(image, mask, there, sure)
     a = trust * obj
     canvas = a * worn + (1 - a) * plain
@@ -374,3 +396,40 @@ def match_edit(model, vae, image, mask, source_prompt, target_prompt, *, words, 
         notes[f'gain{i}'] = shown(how_likely(model, vae, out, texts), before.flip(0), torch.maximum(obj, mask))
     notes.update(sketch=sketch, canvas=canvas, plain=plain, trust=float(trust[obj > 0.5].mean()))
     return out
+
+
+def new_object(model, vae, image, mask, source_prompt, target_prompt, *, words, source_words=(), sketched=1,
+               paints=(dict(keep=3),), seed=0, notes=None):
+    """retain_object = False. The mirror image of new_pose: the shape comes from the source, the colours from the sketch."""
+    notes = {} if notes is None else notes
+    texts, area, reads = [target_prompt, source_prompt], grown(mask, 0.015), {}
+    before = how_likely(model, vae, image, texts)
+    sketch = draw(model, vae, image, area, target_prompt, copied=sketched, words=words, reads=reads, stop=10, seed=seed)
+    obj = cut_out([reads[s] for s in (8, 9, 10)], sketch, crumbs=0.2) * mask
+    for i, o in enumerate(paints):
+        where = {'mask': mask, 'object': obj, None: None}[o.get('colour')]
+        canvas = image if where is None else paste(image, same_colours(image, where, sketch, obj), where)
+        on = grown((obj > 0.3).float(), o['only']) * area if o.get('only') else area
+        if o.get('only'):
+            canvas = paste(image, canvas, on)
+        out = notes[f'keep{i}'] = paste(image, draw(model, vae, canvas, on, target_prompt, copied=o['keep'], seed=seed), on)
+        notes[f'gain{i}'] = shown(how_likely(model, vae, out, texts), before, mask)
+        notes[f'canvas{i}'] = canvas
+    notes.update(sketch=sketch, size=float(obj.sum() / mask.sum()))
+    return out
+
+
+def match_edit(*args, steps=(2, 1), visible=32.0, notes=None, **k):
+    """Copy 2 scales for the sketch; if the edit does not show, copy 1."""
+    tries, notes = [], {} if notes is None else notes
+    for copied in steps:
+        n = {}
+        out = new_pose(*args, copied=copied, notes=n, **k)
+        tries.append((n['gain0'], out, n))
+        if n['gain0'] >= visible:
+            break
+    best = max(range(len(tries)), key=lambda i: (tries[i][0] >= visible, tries[i][0]))
+    notes.update(tries[best][2], step=best, gains=[t[0] for t in tries], final=tries[best][1])
+    for i, t in enumerate(tries):
+        notes[f'try{i}'], notes[f'trust{i}'] = t[1], t[2]['trust']
+    return tries[best][1]
