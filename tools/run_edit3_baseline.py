@@ -16,6 +16,8 @@ Outputs, same layout as tools/run_cpam_edit.py (so tools/score_edits.py and tool
     <out_dir>/<idx>_<stem>/{source,recon,mask_input}.png, <variant>_{edited,mask_pred,grid}.png
     <out_dir>/results.jsonl   one line per (record, variant); src_mass = per-scale mass on the source keys
 
+A record of --data_file may set its own 'seed', 'src_prompt' and 'source_class' (scripts/name_test.sh).
+
 Example: scripts/edit3_baseline.sh
 """
 import os
@@ -218,7 +220,7 @@ def main():
         stem = osp.splitext(rec['img_name'])[0]
         mask_stem = rec.get('alter_mask') or stem
         kind = rec.get('object', 'foreground')
-        prompt = rec['target_text']
+        prompt, seed = rec['target_text'], int(rec.get('seed', args.seed))
         rec_dir = osp.join(args.out_dir, f'{idx:03d}_{stem}')
         os.makedirs(rec_dir, exist_ok=True)
         print(f'[{pos}/{len(todo)}] index={idx} {rec["img_name"]} | {kind} | mask={mask_stem} | {prompt}')
@@ -249,7 +251,7 @@ def main():
                     save_png(osp.join(rec_dir, 'source.png'), src_np)
                     save_png(osp.join(rec_dir, 'mask_input.png'), mask_png(mask_arr))
                 text_cond = encode_prompt(text_tokenizer, text_encoder, prompt)
-                src_prompt, src_text, src_cond = args.src_prompt, '', None
+                src_prompt, src_text, src_cond = rec.get('src_prompt', args.src_prompt), '', None
                 if src_prompt == 'class':
                     cls = source_class(rec)
                     if cls:
@@ -268,7 +270,7 @@ def main():
                         print(f'  skip {prefix}_edited.png')
                         continue
                     cfg = BaselineConfig(
-                        cfg=args.cfg, tau=args.tau, top_k=args.top_k, top_p=args.top_p, seed=args.seed,
+                        cfg=args.cfg, tau=args.tau, top_k=args.top_k, top_p=args.top_p, seed=seed,
                         keep_scales=args.keep_scales, src_mix=args.src_mix, src_mix_mode=args.src_mix_mode,
                         src_exclude=args.src_exclude,
                         retain_scales=retain_scales, retain_layers=retain_layers, src_keys=args.src_keys,
@@ -282,8 +284,8 @@ def main():
                     guide = guide_np = None
                     if variant in ('retain', 'restore_retain'):
                         free = baseline_edit(infinity, vae, scale_schedule, src_bits, text_cond, mask_t,
-                                             replace(cfg, retain=False), blend_hw=blend_t, ca_token_ids=ids,
-                                             ca_layers=layers)
+                                             replace(cfg, retain=False), src_text_cond=src_cond, blend_hw=blend_t,
+                                             ca_token_ids=ids, ca_layers=layers)
                         q_t = object_mask(object_heat(free['ca_maps'], mask_t.shape, obj_scales), blend_t,
                                           free['edited'], grabcut=bool(args.obj_grabcut))
                         if args.src_pos == 'box':
@@ -337,7 +339,7 @@ def main():
                         f.write(json.dumps(dict(
                             idx=idx, img_name=rec['img_name'], mask=mask_stem, kind=kind,
                             retain_object=bool(rec.get('retain_object')), target_text=prompt,
-                            object_prompt=rec.get('object_prompt'), variant=variant,
+                            object_prompt=rec.get('object_prompt'), variant=variant, seed=seed,
                             pixel=[tgt_h, tgt_w], mask_area_input=area_in, mask_area_pred=area,
                             change_in=change_in, change_out=change_out, src_mass=mass,
                             guide=args.guide, guide_diff=g_diff,
