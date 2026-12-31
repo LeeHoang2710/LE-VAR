@@ -16,6 +16,8 @@
 #
 # ONLY_IDX=0,3 picks records by index and replaces the other filters. GUIDE=source|box: scripts/edit4_guide.sh.
 #
+# SCRIPT=tools/probe_parts.py runs another tool that takes the same options (scripts/part_probe.sh).
+#
 # Scale bands are 1-based (scale 1 = 1x1 ... 13 = 64x64); block bands are 0..31 (2B).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -44,7 +46,7 @@ SRC_CLASS_TEMPLATE="${SRC_CLASS_TEMPLATE:-$_default_template}"
 
 # Default case set = the edit1 one: retain_object=true foreground, 2 dog + 2 cat + 1 other.
 # ${VAR-default} (not :-) so an explicitly empty filter disables it.
-python3 tools/run_edit3_baseline.py \
+python3 "${SCRIPT:-tools/run_edit3_baseline.py}" \
     --pn 1M \
     --model_type ${MODEL_TYPE} \
     --model_path "${MODEL_PATH}" \

@@ -114,6 +114,7 @@ class _State:
         self.src_near = None            # [n, N_cached] bool: source keys a query must ignore
         self.own_mask = None            # [N_cached] bool: own keys that retain queries may read, or None = all
         self.ca = None                  # cross-attention cue: dict(kv, ids, layers=(lo, hi), sum, cnt), or None
+        self.ca_probe = None            # read-only hook at every cross-attention, or None
 
     def retain_active(self, layer_idx: int) -> bool:
         return self.retain_scale and self.q_idx.numel() > 0 and _in_bands(layer_idx, self.cfg.retain_layers)
@@ -227,6 +228,8 @@ def _block(blk, x: torch.Tensor, st: _State, layer_idx: int) -> torch.Tensor:
     x_sa = _self_attention(blk.sa, x_sa, st, layer_idx)
     x = x + blk.drop_path(x_sa.float().mul(gamma1))
     x_ca = blk.ca_norm(x)
+    if st.ca_probe is not None:
+        st.ca_probe(st.si, layer_idx, blk, x_ca)
     if st.ca is not None and st.ca['layers'][0] <= layer_idx <= st.ca['layers'][1]:
         a = token_maps(ca_probs(blk, x_ca[:1], st.ca['kv']), st.ca['ids']).mean(0)               # [L]
         st.ca['sum'], st.ca['cnt'] = st.ca['sum'] + a, st.ca['cnt'] + 1
@@ -240,7 +243,7 @@ def baseline_edit(model, vae, scale_schedule: List[Tuple[int, int, int]], src_bi
                   tgt_text_cond, mask_hw: torch.Tensor, cfg: BaselineConfig, src_text_cond=None,
                   blend_hw: Optional[torch.Tensor] = None, ca_token_ids: Optional[Sequence[int]] = None,
                   ca_layers: Tuple[int, int] = (8, 23), q_hw: Optional[torch.Tensor] = None,
-                  record_scales: Sequence[int] = (), guide: Optional[Guide] = None) -> dict:
+                  record_scales: Sequence[int] = (), guide: Optional[Guide] = None, ca_probe=None) -> dict:
     """
     :param scale_schedule: [(1, h_i, w_i)] Infinity token grids
     :param src_bits: vae.encode(...)[3], source bit labels per scale (VAE grid)
@@ -256,6 +259,7 @@ def baseline_edit(model, vae, scale_schedule: List[Tuple[int, int, int]], src_bi
         dict(si, hw, z_tgt, z_null: log-odds of bit = 1 before CFG and temperature [L, d'], cfg, sum: running sum
         before this scale on the finest grid, None at scale 0)
     :param guide: pull the object's bits towards a guide image at guide.weights' scales (edit4_guide.py); None = off
+    :param ca_probe: read-only hook, called as (0-based scale, block, blk, cross-attention input of rows E, U, S)
     :return: dict(codes: the blended residual of every scale on the finest grid; ca_maps: [h, w] per scale or [];
         edited, recon: uint8 HxWx3; src_mass: per-scale mean mass on source keys (NaN = no retain);
         guide_diff: per scale, share of the guide's bits that differ from the sampled ones, NaN = not guided)
@@ -298,6 +302,7 @@ def baseline_edit(model, vae, scale_schedule: List[Tuple[int, int, int]], src_bi
         gss = model.shared_ada_lin(cond).float().contiguous()                                    # [3, 1, 6, C]
     ca_kv = _pack([kvp_tgt, kvp_null, kvp_src])
     st = _State(cfg, scale_schedule, model.rope2d_freqs_grid, gss, ca_kv)
+    st.ca_probe = ca_probe
 
     rng = None
     if cfg.seed is not None:
