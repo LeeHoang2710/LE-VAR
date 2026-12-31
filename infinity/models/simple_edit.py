@@ -11,7 +11,8 @@ The model draws 13 scales, from rough (place, pose, main colour) to fine (fur, f
               place of the new object is drawn.
   3. Paint    the first scales of the matched picture are copied, the prompt draws the others.
               True:  each drawn cell also reads its matched source part (self-attention values).
-If the edit does not show in the result, one scale less is copied.
+All is done twice, the second time with one scale less copied. The second result is used only if it shows the edit at
+least twice as clearly.
 """
 import re
 from functools import partial
@@ -32,7 +33,7 @@ SCALES = [(1, 1), (2, 2), (4, 4), (6, 6), (8, 8), (12, 12), (16, 16), (20, 20), 
 PART_BLOCK, PART_SCALE = 8, 10          # where the features tell the parts of an object
 SKETCH = 10                             # scales of the sketch
 LOOK_FROM, LOOK = 5, 0.7                # from this scale on, this share of the values comes from the source part
-VISIBLE = 32.0                          # score from which an edit counts as visible
+VISIBLE = 24.0                          # score from which an edit counts as visible
 
 
 def _attention(sa, x, sched, rope, si, look=None):
@@ -142,9 +143,8 @@ def paste(image, drawn, area, soft=0.01):
     return a * drawn + (1 - a) * image
 
 
-def cut_out(reads, picture, n=256, crumbs=0.05):
-    """Soft object mask of a drawn picture. The outline comes from the places that read the object words; inside it, the
-    object is what differs from the plain background around it."""
+def cut_out(reads, picture, n=256, crumbs=0.2):
+    """Soft object mask of a drawn picture: the places that read the object words clearly more than the background."""
     m = sum(F.interpolate(r[None, None].float(), size=(n, n), mode='bilinear') / r.float().mean() for r in reads)[0, 0]
     v = m.flatten().sort()[0]                                    # Otsu: the best split into object and background
     c = torch.arange(1, v.numel(), device=v.device).float()
@@ -152,30 +152,12 @@ def cut_out(reads, picture, n=256, crumbs=0.05):
     low, high = s / c, (v.double().sum() - s) / (v.numel() - c)
     k = int((c * (v.numel() - c) * (high - low) ** 2).argmax())
     cut, low = float(v[k]), float(low[k])
-    im = F.interpolate(picture[None].float(), size=(n, n), mode='area')[0]
-    box = lambda z, r: F.avg_pool2d(F.pad(z[None], [r] * 4, mode='replicate'), 2 * r + 1, 1)[0]
-
-    def spread(w):                                               # the colours of w around every place, nearest first
-        out = None
-        for r in (60, 30, 15, 8):
-            d = box(w[None], r)
-            c = box(im * w, r) / d.clamp_min(1e-6)
-            out = c if out is None else torch.where(d > 0.02, c, out)
-        return out
-    loose, core = (m > (cut + low) / 2).float(), (m > 1.3 * cut).float()
-    deep = 1 - F.max_pool2d(1 - core[None, None], 13, 1, 6)[0, 0]                  # surely the object
-    back, front = spread(1 - loose), spread(deep if float(deep.sum()) > 50 else core)
-    away = (im - back).norm(dim=0)
-    away = away / torch.maximum((front - back).norm(dim=0), 0.35 * away[core > 0].median()).clamp_min(1e-3)
-    soft = torch.maximum(((away - 0.15) / 0.3).clamp(0, 1) * loose, deep)
-    solid = ndimage.binary_fill_holes((soft > 0.5).cpu().numpy())                  # no holes, no small crumbs
+    solid = ndimage.binary_fill_holes((m > (cut + low) / 2).cpu().numpy())
     label, k = ndimage.label(solid)
     size = np.bincount(label.ravel(), minlength=k + 1)[1:] if k else np.zeros(1)
-    solid = np.isin(label, 1 + np.flatnonzero(size >= crumbs * size.max())) & (label > 0)
-    solid = torch.from_numpy(solid).to(soft)
-    near = F.max_pool2d(solid[None, None], 5, 1, 2)[0, 0]
-    soft = torch.maximum(soft * near, 1 - F.max_pool2d(1 - solid[None, None], 5, 1, 2)[0, 0])
-    return F.interpolate(soft[None, None], size=picture.shape[1:], mode='bilinear')[0, 0]
+    solid = torch.from_numpy(np.isin(label, 1 + np.flatnonzero(size >= crumbs * size.max())) & (label > 0)).to(m)
+    soft = F.avg_pool2d(solid[None, None], 5, 1, 2)
+    return F.interpolate(soft, size=picture.shape[1:], mode='bilinear')[0, 0]
 
 
 def same_colours(drawn, obj, image, mask):
@@ -297,7 +279,7 @@ def new_pose(model, vae, image, mask, source_prompt, target_prompt, words, sourc
     free = torch.maximum(grown(mask, 0.06) * inner, grown(mask, 0.01))
 
     sketch = draw(model, vae, image, free, target_prompt, copied=copied, words=words, reads=reads, stop=SKETCH, seed=seed)
-    obj = cut_out([reads[s] for s in range(8, SKETCH + 1)], sketch, crumbs=0.2)
+    obj = cut_out([reads[s] for s in range(8, SKETCH + 1)], sketch)
     body = same_colours(sketch, obj, image, mask)
     for last in (False, True):                                   # match, put it on the source object, match again
         canvas = obj * body + (1 - obj) * scene
@@ -318,7 +300,7 @@ def new_object(model, vae, image, mask, source_prompt, target_prompt, words, sou
     adds: nothing of the source has to disappear, so only the place of the new object is drawn."""
     area, reads = grown(mask, 0.015), {}
     sketch = draw(model, vae, image, area, target_prompt, copied=1, words=words, reads=reads, stop=SKETCH, seed=seed)
-    obj = cut_out([reads[s] for s in range(8, SKETCH + 1)], sketch, crumbs=0.2) * mask
+    obj = cut_out([reads[s] for s in range(8, SKETCH + 1)], sketch) * mask
     canvas = same_colours(image, mask, sketch, obj)
     if adds:
         area = grown((obj > 0.3).float(), 0.03) * area
@@ -347,9 +329,8 @@ def simple_edit(model, vae, image, mask, source_prompt, target_prompt, retain_ob
         out, where = branch(model, vae, image, mask, source_prompt, target_prompt, words, source_words, copied=copied,
                             seed=seed, notes=seen)
         tries.append((shown(how_likely(model, vae, out, texts), before, where), out, seen))
-        if tries[-1][0] >= VISIBLE:
-            break
-    best = len(tries) - 1 if tries[-1][0] >= VISIBLE else 0      # nothing shows: stay close to the source
+    first, second = tries[0][0], tries[1][0]
+    best = int(second >= max(VISIBLE, 2 * first))                # copying less costs identity: only for a clear gain
     if notes is not None:
         notes.update(tries[best][2], step=best, gains=[t[0] for t in tries], **{f'try{i}': t[1] for i, t in enumerate(tries)})
     return tries[best][1]
