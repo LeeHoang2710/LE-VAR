@@ -1,21 +1,22 @@
 """Sketch, match, paint: image editing with a next-scale model. Nothing is trained.
 
-The model draws 13 scales, from rough (place, pose, main colour) to fine (fur, face, texture). One rule, two directions:
-  retain_object = True    the same object in a new pose:   shape from the sketch, look from the source.
-  retain_object = False   a new object in the same place:  shape from the source, colours from the sketch.
+The model draws 13 scales, from rough (place, pose, main colour) to fine (fur, face, texture). An edit is a choice of where
+the shape and the look come from:
+  same object, new pose   (retain_object = True)                       shape: sketch   look: source
+  new part                (retain_object = False, nothing disappears)  shape: sketch   look: sketch
+  new object              (retain_object = False, something does)      shape: source   look: sketch
 
   1. Sketch   the target prompt draws the first 10 scales; the first 1 or 2 are copied from the source.
-  2. Match    True:  every cell of the sketch finds the same part of the source object with the model's own
-              features; the object is moved and resized so that the matched parts lie on each other.
-              False: the source object gets the colours of the sketched object. If nothing has to disappear, only the
-              place of the new object is drawn.
-  3. Paint    the first scales of the matched picture are copied, the prompt draws the others.
-              True:  each drawn cell also reads its matched source part (self-attention values).
+  2. Match    new pose:   every cell of the sketch finds the same part of the source object with the model's own features;
+                          the object is moved and resized so that the matched parts lie on each other.
+              new part:   it is cut out of the sketch and put on the source.
+              new object: the source object gets the colours of the sketched object.
+  3. Paint    the first scales of this picture are copied, the prompt draws the others.
+              new pose:   each drawn cell also reads its matched source part (self-attention values).
 All is done twice, the second time with one scale less copied. The second result is used only if it shows the edit at
-least twice as clearly.
+least 2.5 times as clearly.
 """
 import re
-from functools import partial
 
 import numpy as np
 import torch
@@ -32,8 +33,9 @@ SCALES = [(1, 1), (2, 2), (4, 4), (6, 6), (8, 8), (12, 12), (16, 16), (20, 20), 
           (64, 64)]
 PART_BLOCK, PART_SCALE = 8, 10          # where the features tell the parts of an object
 SKETCH = 10                             # scales of the sketch
+PAINT = 4                               # copied scales when a cut-out object is painted onto the scene
 LOOK_FROM, LOOK = 5, 0.7                # from this scale on, this share of the values comes from the source part
-VISIBLE = 24.0                          # score from which an edit counts as visible
+VISIBLE, CLEARER = 24.0, 2.5            # smallest score of a visible edit; how much clearer the second result must be
 
 
 def _attention(sa, x, sched, rope, si, look=None):
@@ -288,26 +290,33 @@ def new_pose(model, vae, image, mask, source_prompt, target_prompt, words, sourc
         if not last:
             body, obj = place(body, obj, there, sure)
     area = grown((obj > 0.3).float(), 0.03)
-    out = draw(model, vae, canvas, area, target_prompt, copied=4, look=(image, source_prompt, there, sure), seed=seed)
+    out = draw(model, vae, canvas, area, target_prompt, copied=PAINT, look=(image, source_prompt, there, sure), seed=seed)
     if notes is not None:
         notes.update(sketch=sketch, canvas=canvas, sure=float(sure.sum() / (there >= 0).sum().clamp_min(1)))
     return paste(canvas, out, area), torch.maximum(obj, mask)
 
 
-def new_object(model, vae, image, mask, source_prompt, target_prompt, words, source_words, *, copied, adds=False, seed=0,
-               notes=None):
-    """retain_object = False: shape from the source, colours from the sketch. Returns the picture and where to judge it.
-    adds: nothing of the source has to disappear, so only the place of the new object is drawn."""
+def new_object(model, vae, image, mask, source_prompt, target_prompt, words, source_words, *, copied, seed=0, notes=None):
+    """retain_object = False: shape from the source, colours from the sketch. Returns the picture and where to judge it."""
     area, reads = grown(mask, 0.015), {}
     sketch = draw(model, vae, image, area, target_prompt, copied=1, words=words, reads=reads, stop=SKETCH, seed=seed)
     obj = cut_out([reads[s] for s in range(8, SKETCH + 1)], sketch) * mask
-    canvas = same_colours(image, mask, sketch, obj)
-    if adds:
-        area = grown((obj > 0.3).float(), 0.03) * area
-    canvas = paste(image, canvas, mask * area)
+    canvas = paste(image, same_colours(image, mask, sketch, obj), mask)
     if notes is not None:
         notes.update(sketch=sketch, canvas=canvas)
-    return paste(image, draw(model, vae, canvas, area, target_prompt, copied=copied, seed=seed), area), mask * area
+    return paste(image, draw(model, vae, canvas, area, target_prompt, copied=copied, seed=seed), area), mask
+
+
+def new_part(model, vae, image, mask, source_prompt, target_prompt, words, source_words, *, copied, seed=0, notes=None):
+    """retain_object = False and nothing disappears: the new part has no shape in the source, so the sketch gives it. All
+    the rest of the source stays as it is."""
+    area, reads = grown(mask, 0.015), {}
+    sketch = draw(model, vae, image, area, target_prompt, copied=copied, words=words, reads=reads, stop=SKETCH, seed=seed)
+    obj = cut_out([reads[s] for s in range(8, SKETCH + 1)], sketch) * mask
+    canvas, area = obj * sketch + (1 - obj) * image, grown((obj > 0.3).float(), 0.03) * area
+    if notes is not None:
+        notes.update(sketch=sketch, canvas=canvas)
+    return paste(image, draw(model, vae, canvas, area, target_prompt, copied=PAINT, seed=seed), area), mask * area
 
 
 def only_adds(source_text, target_text):
@@ -323,14 +332,14 @@ def simple_edit(model, vae, image, mask, source_prompt, target_prompt, retain_ob
     words in the target / source prompt. adds: see `only_adds`; False if the mask is the background. Returns the image."""
     texts, tries = [target_prompt, source_prompt], []
     before = how_likely(model, vae, image, texts)
-    branch, steps = (new_pose, (2, 1)) if retain_object else (partial(new_object, adds=adds), (3, 2))
+    branch, steps = (new_pose, (2, 1)) if retain_object else (new_part, (2, 1)) if adds else (new_object, (3, 2))
     for copied in steps:
         seen = {}
         out, where = branch(model, vae, image, mask, source_prompt, target_prompt, words, source_words, copied=copied,
                             seed=seed, notes=seen)
         tries.append((shown(how_likely(model, vae, out, texts), before, where), out, seen))
     first, second = tries[0][0], tries[1][0]
-    best = int(second >= max(VISIBLE, 2 * first))                # copying less costs identity: only for a clear gain
+    best = int(second >= max(VISIBLE, CLEARER * first))          # copying less costs identity: only for a clear gain
     if notes is not None:
         notes.update(tries[best][2], step=best, gains=[t[0] for t in tries], **{f'try{i}': t[1] for i, t in enumerate(tries)})
     return tries[best][1]
