@@ -84,9 +84,11 @@ def _forward(model, x, gss, sched, si, text, seen, beside, readers=2, push=1.0, 
 
 @torch.no_grad()
 def draw(model, vae, canvas, area, prompt, *, copied, source=None, look_from=6, beside=64, readers=2, push=1.0, seed=0, cfg=4.0, tau=0.5,
-         stop=0, words=(), notes=None):
+         stop=0, words=(), fixed=None, hold=0.5, free=0.4, notes=None):
     """canvas [3,H,W] in -1..1. area [H,W] 0/1: where the prompt draws. prompt: text features [n,c].
     copied: the first `copied` scales come from the canvas.
+    fixed: [H,W] 0/1, a part of the area that is never redrawn (the real head): cells with more than `hold` of it in
+    the rough scales 1-7, with more than half of it in the fine scales.
     source: None, or (picture, object mask, prompt features): after `look_from` scales the drawn cells also read
     the object cells of this picture. Returns the drawn picture [3,H,W]."""
     dev, sched = canvas.device, [(1, h, w) for h, w in SCALES]
@@ -128,7 +130,10 @@ def draw(model, vae, canvas, area, prompt, *, copied, source=None, look_from=6, 
                         notes[f'read{si + 1}'] = reads.view(h, w).cpu()
                 p = ((lg[1] + cfg * (lg[0] - lg[1])) / tau).softmax(-1)[..., 1]
                 new = codes((torch.rand(p.shape, generator=rng).to(dev) < p).view(1, 1, h, w, -1))
-                here = torch.where(at(area, h, w)[:, :, None], new, codes(gap > 0))
+                on = at(area, h, w)
+                if fixed is not None:                            # rough cells are drawn only if mostly free
+                    on = (F.adaptive_avg_pool2d(area[None, None].float(), (h, w)) > (free if si < 7 else 0)) & (F.adaptive_avg_pool2d(fixed[None, None].float(), (h, w)) <= (hold if si < 7 else 0.5))
+                here = torch.where(on[:, :, None], new, codes(gap > 0))
             total = total + _upsample_codes(here, sched[-1], up)
             if si + 1 == (stop or len(sched)):
                 break
@@ -155,7 +160,7 @@ def paste(image, drawn, area, soft=0.01):
     return a * drawn + (1 - a) * image
 
 
-def cut_out(reads, picture, n=256):
+def cut_out(reads, picture, n=256, crumbs=0.05):
     """Soft object mask of a drawn picture. The outline comes from the places that read the object words; inside it, the
     object is what differs from the plain background around it."""
     m = sum(F.interpolate(r[None, None].float(), size=(n, n), mode='bilinear') / r.float().mean() for r in reads)[0, 0]
@@ -184,7 +189,7 @@ def cut_out(reads, picture, n=256):
     solid = ndimage.binary_fill_holes((soft > 0.5).cpu().numpy())                  # no holes, no small crumbs
     label, k = ndimage.label(solid)
     size = np.bincount(label.ravel(), minlength=k + 1)[1:] if k else np.zeros(1)
-    solid = np.isin(label, 1 + np.flatnonzero(size >= 0.05 * size.max())) & (label > 0)
+    solid = np.isin(label, 1 + np.flatnonzero(size >= crumbs * size.max())) & (label > 0)
     solid = torch.from_numpy(solid).to(soft)
     near = F.max_pool2d(solid[None, None], 5, 1, 2)[0, 0]
     soft = torch.maximum(soft * near, 1 - F.max_pool2d(1 - solid[None, None], 5, 1, 2)[0, 0])
@@ -192,12 +197,18 @@ def cut_out(reads, picture, n=256):
 
 
 def same_colours(drawn, obj, image, mask):
-    """Give the drawn object the mean and the spread of the source object's colours (each channel)."""
-    a, b = drawn[:, obj > 0.8], image[:, mask > 0.5]
+    """Give the drawn object the colours of the source object: the same mean and the same spread (3 x 3 covariance),
+    with the smallest possible change of every pixel."""
+    a, b = drawn[:, obj > 0.8].float(), image[:, mask > 0.5].float()
     if a.shape[1] < 100 or b.shape[1] < 100:
         return drawn
-    gain = (b.std(1) / a.std(1).clamp_min(1e-3)).clamp(0.5, 2)
-    return ((drawn - a.mean(1)[:, None, None]) * gain[:, None, None] + b.mean(1)[:, None, None]).clamp(-1, 1)
+    def root(m, p=0.5):
+        v, q = torch.linalg.eigh(m.double())
+        return q @ torch.diag(v.clamp_min(1e-5) ** p) @ q.T
+    ca, cb = torch.cov(a) + 1e-3 * torch.eye(3).to(a), torch.cov(b) + 1e-3 * torch.eye(3).to(a)
+    turn = (root(ca, -0.5) @ root(root(ca) @ cb.double() @ root(ca)) @ root(ca, -0.5)).to(a)
+    new = turn @ (drawn.float().flatten(1) - a.mean(1, keepdim=True)) + b.mean(1, keepdim=True)
+    return new.view_as(drawn).clamp(-1, 1).to(drawn)
 
 
 def same_place(obj, mask):
@@ -218,13 +229,77 @@ def same_place(obj, mask):
     return torch.stack([((xx - x) / s + m + 0.5) / W * 2 - 1, ((yy - bottom) / s + b + 0.5) / H * 2 - 1], -1)[None]
 
 
+def smooth_scene(image, area):
+    """The image with `area` filled by its surroundings, very smooth: only the first scales are read from it."""
+    known, fill = 1 - area[None, None].float(), None
+    for n in (1, 2, 4, 8, 16, 32, 64):
+        w = F.adaptive_avg_pool2d(known, n)
+        v = F.adaptive_avg_pool2d(image[None] * known, n) / w.clamp_min(1e-6)
+        fill = v if fill is None else torch.where(w > 0.05, v, F.interpolate(fill, size=(n, n), mode='bilinear'))
+    return image * known[0] + F.interpolate(fill, size=image.shape[1:], mode='bilinear')[0] * area[None]
+
+
+def head_of(reads, mask, share=0.15, n=256):
+    """The part by which the model recognises the object: the strongest `share` of its object-word map."""
+    w = F.interpolate(reads[None, None].float(), size=(n, n), mode='bilinear')[0, 0]
+    m = F.interpolate(mask[None, None].float(), size=(n, n), mode='area')[0, 0] > 0.5
+    v = w[m].sort(descending=True)[0]
+    label, k = ndimage.label(((w >= v[int(share * v.numel())]) & m).cpu().numpy())
+    peak = F.avg_pool2d(w[None, None], 13, 1, 6)[0, 0] * m
+    y, x = divmod(int(peak.argmax()), n)
+    part = label == (label[y, x] or 1 + np.bincount(label.ravel())[1:].argmax())
+    part = ndimage.binary_fill_holes(ndimage.binary_dilation(part, iterations=4)) & m.cpu().numpy()
+    return F.interpolate(torch.from_numpy(part).to(w)[None, None], size=mask.shape, mode='bilinear')[0, 0]
+
+
+def one_head(reads, obj, head, share=0.15):
+    """Is the object recognised at the real head and nowhere else? Share of the strongest object-word places inside it."""
+    w = sum(F.interpolate((r / r.mean())[None, None].float(), size=(128, 128), mode='bilinear') for r in reads)[0, 0]
+    small = lambda z: F.interpolate(z[None, None].float(), size=(128, 128), mode='area')[0, 0]
+    o, h = small(obj) > 0.5, F.max_pool2d(small(head)[None, None], 7, 1, 3)[0, 0] > 0.5
+    if int(o.sum()) < 20:
+        return 0.0
+    top = w >= w[o].sort(descending=True)[0][int(share * int(o.sum()))]
+    return float((top & h & o).sum() / (top & o).sum())
+
+
+def keep_head(model, vae, image, mask, source_prompt, target_prompt, words, source_words, *, room=0.15, keep=4, share=0.2,
+              margin=0.03, rough=2, real=True, hold=0.05, beside_head=0.1, paint=True, notes=None, **k):
+    """retain_object = True: the real head stays, the prompt draws a new body around it."""
+    notes = {} if notes is None else notes
+    both = [target_prompt, source_prompt]
+    before, reads = how_likely(model, vae, image, [source_prompt, target_prompt], words=source_words)
+    head, space = head_of(reads, mask, share) if share else torch.zeros_like(mask), grown(mask, room)
+    if share:                                                    # the background next to the head stays, too
+        space = space * (1 - grown(head, beside_head) * (1 - grown(mask, 0.01)))
+    put = lambda scene: head * image + (1 - head) * scene
+    sketch = draw(model, vae, image if real else put(smooth_scene(image, space)), space, target_prompt, copied=rough,
+                  words=words, stop=10, fixed=head, hold=hold, notes=notes, **k)                  # 1. sketch a body for this head
+    obj = torch.maximum(cut_out([notes[f'read{s}'].to(image) for s in (8, 9, 10)], sketch, crumbs=0.2), head)
+    notes['alone'] = one_head([notes[f'read{s}'].to(image) for s in (8, 9, 10)], obj, head, share)
+    if not paint:
+        notes['gain'] = shown(how_likely(model, vae, sketch, both), before.flip(0), torch.maximum(obj, mask))
+        return sketch
+    body = same_colours(sketch, obj * (1 - head), image, mask * (1 - head))        # the fur of the real body
+    canvas = put(obj * body + (1 - obj) * clean_plate(image, mask))                # 2. on the real scene
+    area = grown((obj > 0.3).float(), margin)
+    out = draw(model, vae, canvas, area, target_prompt, copied=keep, fixed=head, hold=hold, **k)                        # 3. paint
+    fur = obj * (1 - head)
+    out = fur * same_colours(out, fur, image, mask * (1 - head)) + (1 - fur) * out
+    out = put(paste(canvas, out, area))
+    notes.update(sketch=sketch, canvas=canvas, head=put(torch.zeros_like(image)))
+    notes['gain'] = shown(how_likely(model, vae, out, both), before.flip(0), torch.maximum(obj, mask))
+    return out
+
+
 @torch.no_grad()
-def how_likely(model, vae, picture, texts, last=10):
-    """The model's own score of a finished picture: mean log-probability of its bits under each prompt, [n, 64, 64]."""
+def how_likely(model, vae, picture, texts, last=10, words=()):
+    """The model's own score of a finished picture: mean log-probability of its bits under each prompt, [n, 64, 64].
+    With words: also where the words of the first prompt are read (scales 8-10), [64, 64]."""
     sched = [(1, h, w) for h, w in SCALES]
     bits = [b.to(picture.device).reshape(1, h * w, -1) for b, (_, h, w) in
             zip(vae.encode(picture[None], scale_schedule=sched)[3], sched[:last])]
-    up, total, score, n = vae.quantizer.z_interplote_up, 0, 0, len(texts)
+    up, total, score, n, where = vae.quantizer.z_interplote_up, 0, 0, len(texts), 0
     enc = [encode_text(model, t.float()) for t in texts]
     cond, text = torch.cat([c.float() for c, _ in enc]), pack_kv([k.float() for _, k in enc])
     with torch.autocast('cuda', enabled=False):
@@ -233,7 +308,9 @@ def how_likely(model, vae, picture, texts, last=10):
     _reset_kv_cache(model, True)
     try:
         for si, (_, h, w) in enumerate(sched[:last]):
-            x, _ = _forward(model, x.float(), gss, sched, si, text, None, 0)
+            x, r = _forward(model, x.float(), gss, sched, si, text, None, 0, words=words, kv=enc[0][1].float())
+            if len(words) and si >= 7:
+                where = where + F.interpolate((r / r.mean()).view(1, 1, h, w), size=(64, 64), mode='bilinear')[0, 0] / 3
             if si:
                 lp = model.get_logits(x, cond).float().reshape(n, h * w, -1, 2).log_softmax(-1)
                 lp = lp.gather(-1, bits[si].long()[..., None].expand(n, -1, -1, 1))[..., 0].mean(-1)
@@ -243,7 +320,7 @@ def how_likely(model, vae, picture, texts, last=10):
                 x = bits_to_tokens(model, total, sched[si + 1], up).repeat(n, 1, 1)
     finally:
         _reset_kv_cache(model, False)
-    return score
+    return (score, where) if len(words) else score
 
 
 def shown(new, old, area, top=0.05):
