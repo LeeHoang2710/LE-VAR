@@ -251,20 +251,16 @@ def on_grid(there, sure, h, w):
     return here, (ty * w + tx)[here]
 
 
-def place(picture, obj, there, sure, near=(3, 12)):
-    """Move and resize the drawn object so that its parts lie on their matched source parts as well as possible.
-    Size: median over pairs of sure matches of (distance in the sketch) / (distance in the source). Place: the middle of
-    the matches. A bent leg changes some pairs, not the median."""
+def place(picture, obj, mask, there, sure):
+    """Put the drawn object where the source object stood. Size: it covers as much of the picture as the source object.
+    Place: the middle of its sure matches lies on the middle of their source parts."""
     n, (H, W) = int(there.numel() ** 0.5), obj.shape
     e = (sure > 0).nonzero()[:, 0]
     if len(e) < 10:
         return picture, obj
-    yx = lambda c: torch.stack([c // n, c % n], -1).float() + 0.5
-    a, b = yx(e), yx(there[e])
-    da, db = torch.cdist(a, a), torch.cdist(b, b)
-    use = (da >= near[0]) & (da <= near[1]) & (db >= 1)
-    size = min(max(float((da[use] / db[use]).median()), 0.8), 1.6) if int(use.sum()) > 20 else 1.0
-    (y0, x0), (y1, x1) = (a.median(0)[0] / n).tolist(), (b.median(0)[0] / n).tolist()
+    size = min(max(float((obj.sum() / mask.sum()).sqrt()), 0.8), 1.6)
+    middle = lambda c: ((torch.stack([c // n, c % n], -1).float() + 0.5).median(0)[0] / n).tolist()
+    (y0, x0), (y1, x1) = middle(e), middle(there[e])
     yy, xx = torch.meshgrid((torch.arange(H).to(obj) + 0.5) / H, (torch.arange(W).to(obj) + 0.5) / W, indexing='ij')
     g = torch.stack([(xx - x1) * size + x0, (yy - y1) * size + y0], -1)[None] * 2 - 1
     move = lambda z, pad: F.grid_sample(z[None], g, padding_mode=pad, align_corners=False)[0]
@@ -281,15 +277,15 @@ def new_pose(model, vae, image, mask, source_prompt, target_prompt, words, sourc
     free = torch.maximum(grown(mask, 0.06) * inner, grown(mask, 0.01))
 
     sketch = draw(model, vae, image, free, target_prompt, copied=copied, words=words, reads=reads, stop=SKETCH, seed=seed)
-    obj = cut_out([reads[s] for s in range(8, SKETCH + 1)], sketch)
+    obj = cut_out([reads[s] for s in range(8, SKETCH + 1)], sketch) * free
     body = same_colours(sketch, obj, image, mask)
     for last in (False, True):                                   # match, put it on the source object, match again
         canvas = obj * body + (1 - obj) * scene
         how_likely(model, vae, canvas, [target_prompt], words=words, taps=new)
         there, sure = match(new['parts'], own['parts'], obj, mask)
         if not last:
-            body, obj = place(body, obj, there, sure)
-    area = grown((obj > 0.3).float(), 0.03)
+            body, obj = place(body, obj, mask, there, sure)
+    area = grown(torch.maximum((obj > 0.3).float(), mask), 0.03)               # the old place is painted again, too
     out = draw(model, vae, canvas, area, target_prompt, copied=PAINT, look=(image, source_prompt, there, sure), seed=seed)
     if notes is not None:
         notes.update(sketch=sketch, canvas=canvas, sure=float(sure.sum() / (there >= 0).sum().clamp_min(1)))
