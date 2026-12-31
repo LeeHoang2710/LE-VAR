@@ -163,15 +163,16 @@ Development cases only.
 
 - **Reading the matched source parts** gives most of the identity.
 - **Placing** gives most of the clean background.
-- **Colours, new pose:** the gain is as small as the spread between random seeds.
+- **Colours, new pose:** a small gain in identity: .641 with and .621 without this step (mean of three seeds); on the 24 other
+  poses .640 and .635.
 - **Colours, new object:** the scores do not show a gain, but the pictures do. Without this step the tomato stays green (case 5).
 - **Second try:** used in 11 of 97 cases, only once for a pose (the jumping goat, case 80). It brings the traffic jam (28), the
   bare tree (52) and the broken road (68).
 
 ## 9. Test on other pictures (PIE-Bench)
 
-24 edits, chosen by a fixed rule before any result: all 10 animal poses and the first 14 object changes without people. Judged by
-eye, by one person.
+24 edits, chosen by a fixed rule before any result: all 10 animal poses and the first 14 object changes without people. The
+results were judged by eye by the AI assistant that also built the method. This is a first check, not a user study.
 
 - **New object:** about 11 of 14 are good. Failed: sharks instead of fish, a dog on a roof, a frog in a bowl.
 - **New pose:** 4 of 10 are good. In 4 of the other cases the mask is the whole picture or only a part of the animal. After the
