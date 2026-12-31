@@ -1,7 +1,7 @@
 # edit4: bring the source object's identity back at the coarse scales
 
-> **Status (28/12/2026).** Matching parts with the likelihood **failed** (results below) and is dropped. The next
-> experiment, the **coarse guide**, is implemented but has not been run yet.
+> **Status (28/12/2026).** Matching parts with the likelihood **failed** (results below) and is dropped. The
+> **coarse guide** was tried on 31/12/2026 and is dropped too (see "Result of the guide").
 
 Guide: [infinity/models/edit4_guide.py](../infinity/models/edit4_guide.py) ·
 run: [scripts/edit4_guide.sh](../scripts/edit4_guide.sh) · self-test: [tools/test_edit4_guide.py](../tools/test_edit4_guide.py)
@@ -71,6 +71,16 @@ guide had nothing to change.
 
 Limits: one box-to-box map stretches the object and cannot bend it (a standing dog's legs stay standing legs), and the
 new object's box may be lower than the old ears need, which squashes the head.
+
+## Result of the guide (31/12/2026): dropped
+
+Only `C_box`, cases 0 and 9, seed 0, judged by eye (`outputs/edit4_guide/compare.png`). Stopped by decision before
+`C_strong`, so the runs that overrule the prompt's bits were never seen.
+
+- **German shepherd:** darker back and muzzle, but the ears are still floppy and the rear starts to stand up again.
+- **Bird:** the wing stays open and the body is a little bluer, but it is not a kingfisher (beak, orange belly missing).
+
+The box moves and stretches the source object without bending it: the guide of the sitting dog is a standing dog.
 
 ## Result of the matching probe
 
