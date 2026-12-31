@@ -122,7 +122,7 @@ guided prediction q takes over. This is why the glass stays when only the drink 
 
     logits = N + 4 (T - N) + 2 (1 - (k-1)/12) (T - D)          k = scale, temperature 0.5
 
-**Outside the mask.** A rim of about 2 % of the image width around the mask may change. Everywhere else, each scale writes the bits that close the
+**Outside the mask.** A rim of about 3 % of the image width around the mask may change. Everywhere else, each scale writes the bits that close the
 gap to the source, so the outside returns to the source and errors do not add up.
 
 ## 6. Edits in place
@@ -294,7 +294,7 @@ it is carried over at scales 8 to 13.
 
 **a. Where did each part go? (attention)** At scales 7, 8, 9, in blocks 5-8 and 13-15 of 32, queries of the edit meet keys of the source:
 
-    A(i, j) = mean over blocks and heads of softmax( Q_T(i) . K_S(j) / sqrt(dim) )
+    A(i, j) = mean over blocks and heads of softmax( eta x cos(Q_T(i), K_S(j)) )          eta = learned factor of the model
 
 Only 40 % of the usual position angle is used, so that content counts more than place. `match_flow` keeps matches that hold in both
 directions, lets neighbours vote, and returns a smooth motion field: cell i of the edit comes from place m(i) of the source, with confidence c(i).
