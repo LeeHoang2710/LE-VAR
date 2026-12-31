@@ -36,7 +36,7 @@ from torch.nn.functional import scaled_dot_product_attention as sdpa
 from infinity.models.basic import apply_rotary_emb
 from infinity.models.infinity import sample_with_top_k_top_p_also_inplace_modifying_logits_
 from infinity.models.cpam_editor import _encode_text, _pack, _bits_to_tokens, ca_probs, token_maps
-from infinity.models.edit4_guide import Guide, bit_disagreement, guide_bits, mix_guide
+from infinity.models.edit4_guide import Guide, bit_disagreement, guide_bits, mix_guide, veto_bits
 
 ROW_E, ROW_U, ROW_S = 0, 1, 2
 
@@ -243,7 +243,8 @@ def baseline_edit(model, vae, scale_schedule: List[Tuple[int, int, int]], src_bi
                   tgt_text_cond, mask_hw: torch.Tensor, cfg: BaselineConfig, src_text_cond=None,
                   blend_hw: Optional[torch.Tensor] = None, ca_token_ids: Optional[Sequence[int]] = None,
                   ca_layers: Tuple[int, int] = (8, 23), q_hw: Optional[torch.Tensor] = None,
-                  record_scales: Sequence[int] = (), guide: Optional[Guide] = None, ca_probe=None) -> dict:
+                  record_scales: Sequence[int] = (), guide: Optional[Guide] = None, ca_probe=None,
+                  last_scale: Optional[int] = None) -> dict:
     """
     :param scale_schedule: [(1, h_i, w_i)] Infinity token grids
     :param src_bits: vae.encode(...)[3], source bit labels per scale (VAE grid)
@@ -260,6 +261,7 @@ def baseline_edit(model, vae, scale_schedule: List[Tuple[int, int, int]], src_bi
         before this scale on the finest grid, None at scale 0)
     :param guide: pull the object's bits towards a guide image at guide.weights' scales (edit4_guide.py); None = off
     :param ca_probe: read-only hook, called as (0-based scale, block, blk, cross-attention input of rows E, U, S)
+    :param last_scale: stop after this 0-based scale (when only records are needed); None = all scales
     :return: dict(codes: the blended residual of every scale on the finest grid; ca_maps: [h, w] per scale or [];
         edited, recon: uint8 HxWx3; src_mass: per-scale mean mass on source keys (NaN = no retain);
         guide_diff: per scale, share of the guide's bits that differ from the sampled ones, NaN = not guided)
@@ -349,6 +351,11 @@ def baseline_edit(model, vae, scale_schedule: List[Tuple[int, int, int]], src_bi
             # ---- CFG on logits (rows E, U), temperature, one sample
             logits = model.get_logits(last[:2], cond[:2]).float().mul(1 / tau_list[si])         # [2, L, V]
             wc = cfg_list[si]
+            z_veto = None
+            if guide is not None and guide.veto is not None and si in guide.weights:
+                assert not model.apply_spatial_patchify, 'veto: 2B layout only'
+                z_veto = (logits[ROW_E] * tau_list[si]).reshape(1, 1, h, w, -1, 2)
+                z_veto = z_veto[..., 1] - z_veto[..., 0]
             if si in record_scales:
                 z = (logits * tau_list[si]).reshape(2, h * w, -1, 2)
                 z = z[..., 1] - z[..., 0]
@@ -385,6 +392,8 @@ def baseline_edit(model, vae, scale_schedule: List[Tuple[int, int, int]], src_bi
             guide_diff.append(float('nan'))
             if guide is not None and si in guide.weights:
                 bits_g = guide_bits(guide, summed_e, vae_ss[si]).to(bits_e.dtype)
+                if z_veto is not None:
+                    bits_g = veto_bits(bits_g, bits_e, z_veto, guide.veto, guide.trust)
                 codes_g = vae.quantizer.lfq.indices_to_codes(bits_g, label_type='bit_label')
                 if si != n - 1:
                     codes_g = F.interpolate(codes_g, size=vae_ss[-1], mode=up_mode)
@@ -398,6 +407,8 @@ def baseline_edit(model, vae, scale_schedule: List[Tuple[int, int, int]], src_bi
             all_codes.append(codes_e)
             summed_e = codes_e if summed_e is None else summed_e + codes_e
             summed_s = codes_s if summed_s is None else summed_s + codes_s
+            if si == last_scale:
+                break
             if si != n - 1:
                 tok_e = _bits_to_tokens(model, summed_e, vae_ss[si + 1], up_mode)
                 tok_s = _bits_to_tokens(model, summed_s, vae_ss[si + 1], up_mode)
