@@ -23,13 +23,10 @@ from infinity.models.space_var_editor import _codes_from_bits, _upsample_codes
 SCALES = [(1, 1), (2, 2), (4, 4), (6, 6), (8, 8), (12, 12), (16, 16), (20, 20), (24, 24), (32, 32), (40, 40), (48, 48),
           (64, 64)]
 
-# From "keep the most" to "let go the most". The first step in which the edit shows is the result.
+# From "keep the most" to "let go the most": every step lets go of one more thing. The first step in which the edit
+# shows is the result.
 NEW_OBJECT = (dict(copied=3), dict(copied=2))
-NEW_POSE = (dict(keep_head=True, copied=2),                      # the real head, a new body
-            dict(keep_head=False, copied=4),                     # the old pose, new details (a yawn, closed eyes)
-            dict(keep_head=True, copied=1),                      # the real head, a body that is quite different
-            dict(keep_head=False, copied=2),                     # a new pose, the head too
-            dict(keep_head=False, copied=1))
+NEW_POSE = (dict(copied=2, keep_head=True), dict(copied=2, keep_head=False), dict(copied=1, keep_head=False))
 VISIBLE = 32.0                                                   # from this score on, the edit shows
 ONE_HEAD = 0.7                                                   # below this the model has drawn a second head
 
@@ -244,59 +241,56 @@ def shown(new, old, area, top=0.05):
 
 
 def new_object(model, vae, image, mask, prompt, words, head, empty, *, copied, seed=0):
-    """retain_object = False. The first scales keep the place and the shape of the source, the prompt draws the rest."""
+    """retain_object = False. The first scales keep the place and the shape of the source, the prompt draws the rest.
+    Returns the picture, where to judge it, and None (no head to check)."""
     area = grown(mask, 0.015)
-    out = paste(image, draw(model, vae, image, area, prompt, copied=copied, seed=seed), area)
-    return out, mask, None, lambda: out
+    return paste(image, draw(model, vae, image, area, prompt, copied=copied, seed=seed), area), mask, None
 
 
 def new_pose(model, vae, image, mask, prompt, words, head, empty, *, copied, keep_head, seed=0):
     """retain_object = True. The prompt draws a new body for the real head, in the colours of the real body.
-    Returns the sketch on the real scene, where to judge it, the share of the object words read at the head, and the
-    function that paints the sketch."""
+    Returns the picture, where to judge it, and the share of the object words that is read at the head."""
     head, area, reads = head if keep_head else torch.zeros_like(head), grown(mask, 0.06), {}
     if keep_head:                                                # the background next to the head stays, too
         area = area * (1 - grown(head, 0.1) * (1 - grown(mask, 0.01)))
     put, real = (lambda scene: head * image + (1 - head) * scene), mask * (1 - head)
-    outline = lambda picture: cut_out([reads[s] for s in (8, 9, 10)], picture, crumbs=0.2)
+    maps = lambda: [reads[s] for s in (8, 9, 10)]
 
     sketch = draw(model, vae, image, area, prompt, copied=copied, fixed=head, words=words, reads=reads, stop=10,
                   seed=seed)                                     # 1. sketch the pose
-    obj = torch.maximum(outline(sketch), head)
-    here = at_head([reads[s] for s in (8, 9, 10)], obj, head) if keep_head else None
-    body = same_colours(sketch, obj * (1 - head), image, real)
-    canvas = put(obj * body + (1 - obj) * empty)                 # 2. put it on the real scene
+    obj = torch.maximum(cut_out(maps(), sketch, crumbs=0.2), head)
+    at = at_head(maps(), obj, head) if keep_head else None
 
-    def paint():                                                 # 3. join head, body and ground
-        area = grown((obj > 0.3).float(), 0.03)
-        out = draw(model, vae, canvas, area, prompt, copied=4, fixed=head, words=words, reads=reads, seed=seed)
-        body = outline(out) * (1 - head)
-        out = body * same_colours(out, body, image, real) + (1 - body) * out
-        return put(paste(canvas, out, area))
-    return canvas, torch.maximum(obj, mask), here, paint
+    body = same_colours(sketch, obj * (1 - head), image, real)   # 2. put it on the real scene, in the real colours
+    canvas = put(obj * body + (1 - obj) * empty)
+
+    area = grown((obj > 0.3).float(), 0.03)                      # 3. paint: join head, body and ground
+    out = draw(model, vae, canvas, area, prompt, copied=4, fixed=head, words=words, reads=reads, seed=seed)
+    body = cut_out(maps(), out, crumbs=0.2) * (1 - head)
+    out = body * same_colours(out, body, image, real) + (1 - body) * out
+    return put(paste(canvas, out, area)), torch.maximum(obj, mask), at
 
 
 def simple_edit(model, vae, image, mask, source_prompt, target_prompt, retain_object, *, words, source_words,
                 steps=None, visible=VISIBLE, seed=0, notes=None):
     """image [3,H,W] in -1..1, mask [H,W] 0/1, prompts: text features [n,c], words / source_words: places of the object
     words in the target / source prompt. Returns the edited image."""
-    tries, texts = [], [target_prompt, source_prompt]
+    tries, texts, empty = [], [target_prompt, source_prompt], None
     before, reads = how_likely(model, vae, image, texts[::-1], words=source_words)
-    head, edit = head_of(reads, mask), new_pose if retain_object else new_object
-    own, empty = at_head([reads], mask, head), None
+    head = head_of(reads, mask)
+    own = at_head([reads], mask, head)
     if retain_object:                                            # the scene without the object and its narrow gaps
         empty = clean_plate(image, torch.maximum(mask, 1 - grown(1 - grown(mask, 0.05), 0.05)))
-    score = lambda picture, where: shown(how_likely(model, vae, picture, texts), before.flip(0), where)
     for step in steps or (NEW_POSE if retain_object else NEW_OBJECT):
-        rough, where, here, paint = edit(model, vae, image, mask, target_prompt, words, head, empty, seed=seed,
-                                         **step)
-        gain, ok = score(rough, where), here is None or here >= ONE_HEAD * own     # read at the real head, only there
-        tries.append((ok and gain >= visible, ok, gain, paint, rough, where))
+        out, where, at = (new_pose if retain_object else new_object)(
+            model, vae, image, mask, target_prompt, words, head, empty, seed=seed, **step)
+        gain = shown(how_likely(model, vae, out, texts), before.flip(0), where)
+        one = at is None or at >= ONE_HEAD * own                 # the object is recognised at the real head only
+        tries.append((one and gain >= visible, one, gain, out))
         if tries[-1][0]:
             break
     best = max(range(len(tries)), key=lambda i: tries[i][:3])
-    out = tries[best][3]()
     if notes is not None:
-        notes.update(gains=[t[2] for t in tries], ok=[t[1] for t in tries], step=best,
-                     gain=score(out, tries[best][5]), **{f'rough{i}': t[4] for i, t in enumerate(tries)})
-    return out
+        notes.update(gains=[t[2] for t in tries], ok=[t[1] for t in tries], step=best, gain=tries[best][2],
+                     **{f'rough{i}': t[3] for i, t in enumerate(tries)})
+    return tries[best][3]

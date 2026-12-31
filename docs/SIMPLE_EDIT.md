@@ -34,26 +34,22 @@ Draw inside the mask, with 3 rough scales copied from the source. If the edit do
    20 % of these places is the part by which the model recognises the object. For animals this is the head.
 2. **Sketch the pose.** Copy 2 rough scales, keep the real head, and let the prompt draw a new body for it.
 3. **Put it on the real scene.** Cut the object out (the outline also comes from cross-attention), give the body the
-   colours of the real body (same mean and spread, no difference stretched more than 1.4 times), and place it on the source background with the old object removed.
-4. **Paint.** One more drawing step on this picture with 4 scales copied and the head still fixed. It joins the head,
+   colours of the real body, and place it on the source background with the old object removed.
+4. **Paint.** One more drawing step on this picture, with 4 scales copied and the head still fixed. It joins the head,
    the body and the ground.
 
-If the edit does not show, let go a little more:
+If the edit does not show, let go of one more thing:
 
-| step | head | copied scales in the sketch | what may change |
-|---|---|---|---|
-| 1 | real head kept | 2 | the body |
-| 2 | may change | 4 | only details: a yawn, closed eyes |
-| 3 | real head kept | 1 | the body, more freely |
-| 4 | may move | 2 | the whole pose |
-| 5 | may move | 1 | the whole pose, more freely |
-
-Only the sketch is scored, so a refused step is cheap. The last step (paint) runs once, for the chosen sketch.
+| step | what stays from the source | what is let go |
+|---|---|---|
+| 1 | 2 rough scales, real head, real colours | the body |
+| 2 | 2 rough scales, real colours | the head may change too |
+| 3 | 1 rough scale, real colours | one scale less |
 
 ## "Does the edit show?"
 
-The model scores the sketch on the real scene itself: how much better does it fit the target prompt than the source prompt,
-compared with the source picture? The step is accepted from a score of 32 on. If the head was kept, the object word must
+The model scores the finished picture itself: how much better does it fit the target prompt than the source prompt,
+compared with the source picture? A step is accepted from a score of 32 on. If the head was kept, the object word must
 also still be read mainly at the real head. Otherwise the model has drawn a second head, and the step is refused. If no
 step is accepted, the one with the best score is used.
 
@@ -66,4 +62,11 @@ step is accepted, the one with the best score is used.
 | head share | 20 % | strongest object-word places that count as the head |
 | room | 6 % | how far a new pose may reach outside the mask |
 | rim | 1.5 % | how far a new object may reach outside the mask |
-| painted scales | 4 copied | last drawing step |
+| colour stretch | 0.6 to 1.4 | how much the colour match may shrink or stretch a colour difference |
+
+## Why not more steps?
+
+All sketches of five steps were labelled by eye for the 38 `retain_object = True` cases (does the edit show, is it still
+the same animal). Five steps were not better than these three. Other forms of the score (single scales, larger or
+smaller parts of the picture) were not clearly better either. The check for a second head does help: it refused step 1 in
+six cases, and none of these six pictures was good.
