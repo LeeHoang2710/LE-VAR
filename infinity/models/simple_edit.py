@@ -254,8 +254,8 @@ def shown(new, old, area, top=0.05):
     return 1000 * float(d.sort(descending=True)[0][:max(4, int(top * d.numel()))].mean()) if d.numel() else 0.0
 
 
-def simple_edit(model, vae, image, mask, source_prompt, target_prompt, retain_object, *, words=(), copied=3, keep=8,
-                rough=1, sketch=None, paint=True, rim=0.015, place=None, notes=None, **k):
+def simple_edit(model, vae, image, mask, source_prompt, target_prompt, retain_object, *, words=(), copied=3, keep=4,
+                rough=1, sketch=None, paint=True, rim=0.015, margin=0.04, place=None, notes=None, **k):
     """image [3,H,W] in -1..1, mask [H,W] 0/1, prompts: text features [n,c], words: places of the object words in the
     target prompt. Returns the edited image."""
     notes = {} if notes is None else notes
@@ -280,6 +280,6 @@ def simple_edit(model, vae, image, mask, source_prompt, target_prompt, retain_ob
                           torch.maximum(obj, mask))
     if not paint:
         return canvas
-    area = grown((obj > 0.3).float(), 0.01)
+    area = grown((obj > 0.3).float(), margin)
     out = draw(model, vae, canvas, area, target_prompt, copied=keep, look_from=keep, source=source, **k)     # 3. paint
     return paste(canvas, out, area)
