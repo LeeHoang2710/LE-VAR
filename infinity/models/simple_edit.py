@@ -1,14 +1,14 @@
 """Simple image editing with a next-scale model. Nothing is trained.
 
-The model draws 13 scales, from rough (place, pose) to fine (fur, face, texture). Inside the mask:
-  retain_object = False  a new object in the same place: copy the rough scales from the source,
-                         draw the fine scales from the target prompt.
-  retain_object = True   the same object in a new pose: draw the rough scales from the target prompt,
-                         draw the fine scales from the prompt while looking at the object in the source.
-Outside the drawn area every scale returns to the given picture, and the original pixels are kept.
-"""
-import math
+The model draws 13 scales, from rough (place, pose, main colour) to fine (fur, face, texture). One drawing step does
+everything: copy the first scales from a picture, draw the other scales from the target prompt, inside an area.
 
+  retain_object = False   a new object in the same place:   the shape comes from the source, the look from the prompt.
+  retain_object = True    the same object in a new pose:    the shape comes from the prompt, the look from the source
+                          (its real head, its real colours).
+
+One rule for both: keep as much of the source as possible, and let go step by step until the edit shows.
+"""
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -23,19 +23,19 @@ from infinity.models.space_var_editor import _codes_from_bits, _upsample_codes
 SCALES = [(1, 1), (2, 2), (4, 4), (6, 6), (8, 8), (12, 12), (16, 16), (20, 20), (24, 24), (32, 32), (40, 40), (48, 48),
           (64, 64)]
 
+# From "keep the most" to "let go the most". The first step in which the edit shows is the result.
+NEW_OBJECT = (dict(copied=3), dict(copied=2))
+NEW_POSE = (dict(keep_head=True, copied=2),                      # the real head, a new body
+            dict(keep_head=False, copied=4),                     # the old pose, new details (a yawn, closed eyes)
+            dict(keep_head=True, copied=1),                      # the real head, a body that is quite different
+            dict(keep_head=False, copied=2),                     # a new pose, the head too
+            dict(keep_head=False, copied=1))
+VISIBLE = 32.0                                                   # from this score on, the edit shows
+ONE_HEAD = 0.7                                                   # below this the model has drawn a second head
 
-def _move_right(k, cells):
-    """Change the position code of the keys as if their picture stood `cells` places further to the right."""
-    half = k.shape[-1] // 2
-    f = 1.0 / (10000.0 ** (torch.arange(0, half, 2, device=k.device).float() / half))
-    a = torch.cat([torch.zeros_like(f), f * cells])              # first half: rows, second half: columns
-    x, y = k.float().reshape(*k.shape[:-1], -1, 2).unbind(-1)
-    return torch.stack([x * a.cos() - y * a.sin(), x * a.sin() + y * a.cos()], -1).flatten(-2).to(k.dtype)
 
-
-def _attention(sa, x, sched, rope, si, seen, beside, readers=2, push=1.0):
-    """Self-attention over all scales so far. Rows: prompt, empty prompt[, source].
-    seen: source cells that the first `readers` rows may read too, or None."""
+def _attention(sa, x, sched, rope, si):
+    """Self-attention over all scales so far."""
     B, L, C = x.shape
     qkv = F.linear(x, sa.mat_qkv.weight, torch.cat((sa.q_bias, sa.zero_k_bias, sa.v_bias)))
     q, k, v = qkv.view(B, L, 3, sa.num_heads, sa.head_dim).permute(2, 0, 3, 1, 4).unbind(0)
@@ -46,24 +46,11 @@ def _attention(sa, x, sched, rope, si, seen, beside, readers=2, push=1.0):
     if sa.cached_k is not None:
         k, v = torch.cat((sa.cached_k, k), 2), torch.cat((sa.cached_v, v), 2)
     sa.cached_k, sa.cached_v = (k, v) if si + 1 < len(sched) else (None, None)     # nothing reads the last scale later
-    if seen is None:
-        out = sdpa(q, k, v, scale=sa.scale)
-    else:
-        ks = _move_right(k[2:, :, seen], beside).expand(readers, -1, -1, -1)
-        vs, n = v[2:, :, seen].expand(readers, -1, -1, -1), readers
-        ks, vs, w = torch.cat([k[:n], ks], 2), torch.cat([v[:n], vs], 2), None
-        if push != 1:                                            # source cells count `push` times
-            w = q.new_zeros(1, 1, 1, ks.shape[2])
-            w[..., k.shape[2]:] = math.log(push)
-        out = torch.cat([sdpa(q[:n, :, a:a + 512], ks, vs, scale=sa.scale,
-                              attn_mask=None if w is None else w.expand(1, 1, min(512, L - a), -1))
-                         for a in range(0, L, 512)], 2)
-        out = torch.cat([out, sdpa(q[n:], k[n:], v[n:], scale=sa.scale)])
-    return sa.proj(out.transpose(1, 2).reshape(B, L, C))
+    return sa.proj(sdpa(q, k, v, scale=sa.scale).transpose(1, 2).reshape(B, L, C))
 
 
-def _forward(model, x, gss, sched, si, text, seen, beside, readers=2, push=1.0, words=(), kv=None):
-    """One scale through all blocks. Returns features and where the object words are read (blocks 4-16), or None."""
+def _forward(model, x, gss, sched, si, text, words=(), kv=None):
+    """One scale through all blocks. Returns features and where the object words are read (blocks 4-16)."""
     reads, n = 0, 0
     for ci, chunk in enumerate(_chunks(model)):
         if ci == 0 or not model.add_lvl_embeding_only_first_block:
@@ -71,8 +58,8 @@ def _forward(model, x, gss, sched, si, text, seen, beside, readers=2, push=1.0, 
         for b in chunk:
             with torch.autocast('cuda', enabled=False):
                 g1, g2, s1, s2, b1, b2 = (b.ada_gss + gss).float().unbind(2)
-            x = x + _attention(b.sa, b.ln_wo_grad(x.float()) * (s1 + 1) + b1, sched, model.rope2d_freqs_grid, si,
-                               seen, beside, readers, push).float() * g1
+            x = x + _attention(b.sa, b.ln_wo_grad(x.float()) * (s1 + 1) + b1, sched, model.rope2d_freqs_grid,
+                               si).float() * g1
             y = b.ca_norm(x)
             if len(words) and 3 <= n < 16:
                 reads = reads + ca_probs(b, y[:1], kv).mean(0)[:, list(words)].sum(-1)
@@ -83,64 +70,45 @@ def _forward(model, x, gss, sched, si, text, seen, beside, readers=2, push=1.0, 
 
 
 @torch.no_grad()
-def draw(model, vae, canvas, area, prompt, *, copied, source=None, look_from=6, beside=64, readers=2, push=1.0, seed=0, cfg=4.0, tau=0.5,
-         stop=0, words=(), fixed=None, hold=0.5, free=0.4, notes=None):
-    """canvas [3,H,W] in -1..1. area [H,W] 0/1: where the prompt draws. prompt: text features [n,c].
-    copied: the first `copied` scales come from the canvas.
-    fixed: [H,W] 0/1, a part of the area that is never redrawn (the real head): cells with more than `hold` of it in
-    the rough scales 1-7, with more than half of it in the fine scales.
-    source: None, or (picture, object mask, prompt features): after `look_from` scales the drawn cells also read
-    the object cells of this picture. Returns the drawn picture [3,H,W]."""
+def draw(model, vae, canvas, area, prompt, *, copied, fixed=None, words=(), reads=None, seed=0, cfg=4.0, tau=0.5,
+         stop=0):
+    """The one drawing step. canvas [3,H,W] in -1..1. area [H,W] 0/1: where the prompt draws. prompt: features [n,c].
+    copied: the first `copied` scales come from the canvas. fixed [H,W] 0/1: a part of the area that is never redrawn.
+    reads: a dict that receives where the object `words` are read, per scale. Returns the drawn picture [3,H,W]."""
     dev, sched = canvas.device, [(1, h, w) for h, w in SCALES]
     up, down = vae.quantizer.z_interplote_up, vae.quantizer.z_interplote_down
     codes = lambda b: _codes_from_bits(vae, b.float())
-    encode = lambda z: [codes(b.to(dev).reshape(1, 1, h, w, -1)) for b, (_, h, w) in
-                        zip(vae.encode(z[None], scale_schedule=sched)[3], sched)]
-    known = encode(canvas)
+    known = [codes(b.to(dev).reshape(1, 1, h, w, -1)) for b, (_, h, w) in
+             zip(vae.encode(canvas[None], scale_schedule=sched)[3], sched)]
     goal = sum(_upsample_codes(c, sched[-1], up) for c in known)
-    texts = [prompt, model.cfg_uncond[:prompt.shape[0]].to(prompt)]
-    if source is not None:
-        texts.append(source[2])
-        theirs, their_total, cells = encode(source[0]), 0, []
-    enc = [encode_text(model, t.float()) for t in texts]
+    enc = [encode_text(model, t.float()) for t in (prompt, model.cfg_uncond[:prompt.shape[0]].to(prompt))]
     cond, text = torch.cat([c.float() for c, _ in enc]), pack_kv([k.float() for _, k in enc])
     with torch.autocast('cuda', enabled=False):
         gss = model.shared_ada_lin(cond).float().contiguous()
-    at = lambda m, h, w: F.adaptive_max_pool2d(m[None, None].float(), (h, w)) > 0
+    share = lambda m, h, w: F.adaptive_avg_pool2d(m[None, None].float(), (h, w))
     rng, total = torch.Generator().manual_seed(int(seed)), 0
-    x = cond[:, None] + model.pos_start.expand(len(texts), 1, -1)
+    x = cond[:, None] + model.pos_start.expand(2, 1, -1)
     _reset_kv_cache(model, True)
     try:
         for si, (_, h, w) in enumerate(sched):
-            seen = None
-            if source is not None:
-                cells.append(at(source[1], h, w).flatten())
-                seen = torch.cat(cells).nonzero()[:, 0] if si >= look_from else None
-            x, reads = _forward(model, x.float(), gss, sched, si, text, seen, beside, readers, push,
-                                words, enc[0][1].float())
+            x, r = _forward(model, x.float(), gss, sched, si, text, words, enc[0][1].float())
             if si < copied:
                 here = known[si]
-            else:                                                # outside: close the remaining gap to the canvas
-                gap = F.interpolate(goal - total, size=(1, h, w), mode=down).permute(0, 2, 3, 4, 1)
-                lg = model.get_logits(x[:2], cond[:2]).float().reshape(2, h * w, -1, 2)
-                if notes is not None:                            # how much the prompt matters in each cell
-                    lp = lg.log_softmax(-1)
-                    notes[si + 1] = (lp[0].exp() * (lp[0] - lp[1])).sum((1, 2)).view(h, w).cpu()
-                    if len(words):
-                        notes[f'read{si + 1}'] = reads.view(h, w).cpu()
+            else:
+                if len(words) and reads is not None:
+                    reads[si + 1] = r.view(h, w)
+                lg = model.get_logits(x, cond).float().reshape(2, h * w, -1, 2)
                 p = ((lg[1] + cfg * (lg[0] - lg[1])) / tau).softmax(-1)[..., 1]
                 new = codes((torch.rand(p.shape, generator=rng).to(dev) < p).view(1, 1, h, w, -1))
-                on = at(area, h, w)
-                if fixed is not None:                            # rough cells are drawn only if mostly free
-                    on = (F.adaptive_avg_pool2d(area[None, None].float(), (h, w)) > (free if si < 7 else 0)) & (F.adaptive_avg_pool2d(fixed[None, None].float(), (h, w)) <= (hold if si < 7 else 0.5))
-                here = torch.where(on[:, :, None], new, codes(gap > 0))
+                on, rough = share(area, h, w) > 0, si < 7
+                if fixed is not None:                            # a rough cell is drawn only if nearly nothing is fixed
+                    on = (share(area, h, w) > (0.4 if rough else 0)) & (share(fixed, h, w) <= (0.05 if rough else 0.5))
+                gap = F.interpolate(goal - total, size=(1, h, w), mode=down).permute(0, 2, 3, 4, 1)
+                here = torch.where(on[:, :, None], new, codes(gap > 0))                # outside: back to the canvas
             total = total + _upsample_codes(here, sched[-1], up)
             if si + 1 == (stop or len(sched)):
                 break
             x = bits_to_tokens(model, total, sched[si + 1], up).repeat(2, 1, 1)
-            if source is not None:
-                their_total = their_total + _upsample_codes(theirs[si], sched[-1], up)
-                x = torch.cat([x, bits_to_tokens(model, their_total, sched[si + 1], up)])
     finally:
         _reset_kv_cache(model, False)
     return vae.decode(total.squeeze(-3))[0].float().clamp(-1, 1)
@@ -198,48 +166,21 @@ def cut_out(reads, picture, n=256, crumbs=0.05):
 
 def same_colours(drawn, obj, image, mask):
     """Give the drawn object the colours of the source object: the same mean and the same spread (3 x 3 covariance),
-    with the smallest possible change of every pixel."""
-    a, b = drawn[:, obj > 0.8].float(), image[:, mask > 0.5].float()
+    with the smallest possible change of every pixel. No colour difference is stretched more than 1.4 times."""
+    a, b = drawn[:, obj > 0.8].double(), image[:, mask > 0.5].double()
     if a.shape[1] < 100 or b.shape[1] < 100:
         return drawn
-    def root(m, p=0.5):
-        v, q = torch.linalg.eigh(m.double())
-        return q @ torch.diag(v.clamp_min(1e-5) ** p) @ q.T
-    ca, cb = torch.cov(a) + 1e-3 * torch.eye(3).to(a), torch.cov(b) + 1e-3 * torch.eye(3).to(a)
-    turn = (root(ca, -0.5) @ root(root(ca) @ cb.double() @ root(ca)) @ root(ca, -0.5)).to(a)
-    new = turn @ (drawn.float().flatten(1) - a.mean(1, keepdim=True)) + b.mean(1, keepdim=True)
-    return new.view_as(drawn).clamp(-1, 1).to(drawn)
+
+    def power(m, p, low=1e-6, high=1e6):
+        v, q = torch.linalg.eigh(m)
+        return q @ torch.diag((v.clamp_min(1e-6) ** p).clamp(low, high)) @ q.T
+    ca, cb = torch.cov(a), torch.cov(b)
+    turn = power(ca, -0.5) @ power(power(ca, 0.5) @ cb @ power(ca, 0.5), 0.5) @ power(ca, -0.5)
+    new = power((turn + turn.T) / 2, 1, 0.6, 1.4) @ (drawn.double().flatten(1) - a.mean(1, keepdim=True))
+    return (new + b.mean(1, keepdim=True)).view_as(drawn).clamp(-1, 1).to(drawn)
 
 
-def same_place(obj, mask):
-    """Grid that moves the sketched object to the size (area), the bottom line and the middle of the source object."""
-    H, W = mask.shape
-
-    def look(m):
-        ys, xs = (m > 0.5).nonzero().T
-        return float((m > 0.5).sum()), float(ys.max()), float(ys.min()), float(xs.float().mean()), float(xs.min()), \
-            float(xs.max())
-    if not bool((obj > 0.5).any()):
-        return None
-    (A, bottom, _, middle, _, _), (a, b, top, m, l, r) = look(mask), look(obj)
-    s = min(max((A / a) ** 0.5, 0.5), 2.0, 0.98 * bottom / max(b - top, 1), 0.98 * W / max(r - l, 1))
-    x = min(max(middle, (m - l) * s + 1), W - 1 - (r - m) * s)  # stay inside the picture
-    yy, xx = torch.meshgrid(torch.arange(H, device=obj.device).float(), torch.arange(W, device=obj.device).float(),
-                            indexing='ij')
-    return torch.stack([((xx - x) / s + m + 0.5) / W * 2 - 1, ((yy - bottom) / s + b + 0.5) / H * 2 - 1], -1)[None]
-
-
-def smooth_scene(image, area):
-    """The image with `area` filled by its surroundings, very smooth: only the first scales are read from it."""
-    known, fill = 1 - area[None, None].float(), None
-    for n in (1, 2, 4, 8, 16, 32, 64):
-        w = F.adaptive_avg_pool2d(known, n)
-        v = F.adaptive_avg_pool2d(image[None] * known, n) / w.clamp_min(1e-6)
-        fill = v if fill is None else torch.where(w > 0.05, v, F.interpolate(fill, size=(n, n), mode='bilinear'))
-    return image * known[0] + F.interpolate(fill, size=image.shape[1:], mode='bilinear')[0] * area[None]
-
-
-def head_of(reads, mask, share=0.15, n=256):
+def head_of(reads, mask, share=0.2, n=256):
     """The part by which the model recognises the object: the strongest `share` of its object-word map."""
     w = F.interpolate(reads[None, None].float(), size=(n, n), mode='bilinear')[0, 0]
     m = F.interpolate(mask[None, None].float(), size=(n, n), mode='area')[0, 0] > 0.5
@@ -252,44 +193,15 @@ def head_of(reads, mask, share=0.15, n=256):
     return F.interpolate(torch.from_numpy(part).to(w)[None, None], size=mask.shape, mode='bilinear')[0, 0]
 
 
-def one_head(reads, obj, head, share=0.15):
-    """Is the object recognised at the real head and nowhere else? Share of the strongest object-word places inside it."""
-    w = sum(F.interpolate((r / r.mean())[None, None].float(), size=(128, 128), mode='bilinear') for r in reads)[0, 0]
+def at_head(reads, obj, head, share=0.2):
+    """How much of the strongest `share` of the object-word places of the object lies at the head."""
     small = lambda z: F.interpolate(z[None, None].float(), size=(128, 128), mode='area')[0, 0]
+    w = sum(F.interpolate((r / r.mean())[None, None].float(), size=(128, 128), mode='bilinear') for r in reads)[0, 0]
     o, h = small(obj) > 0.5, F.max_pool2d(small(head)[None, None], 7, 1, 3)[0, 0] > 0.5
     if int(o.sum()) < 20:
         return 0.0
-    top = w >= w[o].sort(descending=True)[0][int(share * int(o.sum()))]
-    return float((top & h & o).sum() / (top & o).sum())
-
-
-def keep_head(model, vae, image, mask, source_prompt, target_prompt, words, source_words, *, room=0.15, keep=4, share=0.2,
-              margin=0.03, rough=2, real=True, hold=0.05, beside_head=0.1, paint=True, notes=None, **k):
-    """retain_object = True: the real head stays, the prompt draws a new body around it."""
-    notes = {} if notes is None else notes
-    both = [target_prompt, source_prompt]
-    before, reads = how_likely(model, vae, image, [source_prompt, target_prompt], words=source_words)
-    head, space = head_of(reads, mask, share) if share else torch.zeros_like(mask), grown(mask, room)
-    if share:                                                    # the background next to the head stays, too
-        space = space * (1 - grown(head, beside_head) * (1 - grown(mask, 0.01)))
-    put = lambda scene: head * image + (1 - head) * scene
-    sketch = draw(model, vae, image if real else put(smooth_scene(image, space)), space, target_prompt, copied=rough,
-                  words=words, stop=10, fixed=head, hold=hold, notes=notes, **k)                  # 1. sketch a body for this head
-    obj = torch.maximum(cut_out([notes[f'read{s}'].to(image) for s in (8, 9, 10)], sketch, crumbs=0.2), head)
-    notes['alone'] = one_head([notes[f'read{s}'].to(image) for s in (8, 9, 10)], obj, head, share)
-    if not paint:
-        notes['gain'] = shown(how_likely(model, vae, sketch, both), before.flip(0), torch.maximum(obj, mask))
-        return sketch
-    body = same_colours(sketch, obj * (1 - head), image, mask * (1 - head))        # the fur of the real body
-    canvas = put(obj * body + (1 - obj) * clean_plate(image, mask))                # 2. on the real scene
-    area = grown((obj > 0.3).float(), margin)
-    out = draw(model, vae, canvas, area, target_prompt, copied=keep, fixed=head, hold=hold, **k)                        # 3. paint
-    fur = obj * (1 - head)
-    out = fur * same_colours(out, fur, image, mask * (1 - head)) + (1 - fur) * out
-    out = put(paste(canvas, out, area))
-    notes.update(sketch=sketch, canvas=canvas, head=put(torch.zeros_like(image)))
-    notes['gain'] = shown(how_likely(model, vae, out, both), before.flip(0), torch.maximum(obj, mask))
-    return out
+    top = (w >= w[o].sort(descending=True)[0][int(share * int(o.sum()))]) & o
+    return float((top & h).sum() / top.sum())
 
 
 @torch.no_grad()
@@ -308,7 +220,7 @@ def how_likely(model, vae, picture, texts, last=10, words=()):
     _reset_kv_cache(model, True)
     try:
         for si, (_, h, w) in enumerate(sched[:last]):
-            x, r = _forward(model, x.float(), gss, sched, si, text, None, 0, words=words, kv=enc[0][1].float())
+            x, r = _forward(model, x.float(), gss, sched, si, text, words, enc[0][1].float())
             if len(words) and si >= 7:
                 where = where + F.interpolate((r / r.mean()).view(1, 1, h, w), size=(64, 64), mode='bilinear')[0, 0] / 3
             if si:
@@ -331,32 +243,60 @@ def shown(new, old, area, top=0.05):
     return 1000 * float(d.sort(descending=True)[0][:max(4, int(top * d.numel()))].mean()) if d.numel() else 0.0
 
 
-def simple_edit(model, vae, image, mask, source_prompt, target_prompt, retain_object, *, words=(), copied=3, keep=4,
-                rough=1, sketch=None, paint=True, rim=0.015, margin=0.04, place=None, notes=None, **k):
-    """image [3,H,W] in -1..1, mask [H,W] 0/1, prompts: text features [n,c], words: places of the object words in the
-    target prompt. Returns the edited image."""
-    notes = {} if notes is None else notes
-    both = [target_prompt, source_prompt]
-    if not (retain_object if place is None else place):          # the place stays
-        area = grown(mask, rim)
-        out = paste(image, draw(model, vae, image, area, target_prompt, copied=copied, **k), area)
-        notes['gain'] = shown(how_likely(model, vae, out, both), how_likely(model, vae, image, both), mask)
-        return out
-    source = (image, mask, source_prompt)
-    new = draw(model, vae, image, torch.ones_like(mask), target_prompt, copied=rough, words=words, stop=10, notes=notes,
-               source=source if sketch else None, seed=k.get('seed', 0), **(sketch or {}))     # 1. sketch the new pose
-    obj = cut_out([notes[f'read{s}'].to(image) for s in (8, 9, 10)], new)
-    grid = same_place(obj, mask)
-    if grid is None:
-        return image
-    move = lambda z: F.grid_sample(z[None], grid.to(z), mode='bilinear', padding_mode='zeros', align_corners=False)[0]
-    placed, obj = move(same_colours(new, obj, image, mask) if retain_object else new), move(obj[None])[0]
-    canvas = obj * placed + (1 - obj) * clean_plate(image, mask)                   # 2. place it on the empty scene
-    notes.update(sketch=new, canvas=canvas)
-    notes['gain'] = shown(how_likely(model, vae, canvas, both), how_likely(model, vae, image, both),
-                          torch.maximum(obj, mask))
-    if not paint:
-        return canvas
-    area = grown((obj > 0.3).float(), margin)
-    out = draw(model, vae, canvas, area, target_prompt, copied=keep, look_from=keep, source=source, **k)     # 3. paint
-    return paste(canvas, out, area)
+def new_object(model, vae, image, mask, prompt, words, head, empty, *, copied, seed=0):
+    """retain_object = False. The first scales keep the place and the shape of the source, the prompt draws the rest."""
+    area = grown(mask, 0.015)
+    out = paste(image, draw(model, vae, image, area, prompt, copied=copied, seed=seed), area)
+    return out, mask, None, lambda: out
+
+
+def new_pose(model, vae, image, mask, prompt, words, head, empty, *, copied, keep_head, seed=0):
+    """retain_object = True. The prompt draws a new body for the real head, in the colours of the real body.
+    Returns the sketch on the real scene, where to judge it, the share of the object words read at the head, and the
+    function that paints the sketch."""
+    head, area, reads = head if keep_head else torch.zeros_like(head), grown(mask, 0.06), {}
+    if keep_head:                                                # the background next to the head stays, too
+        area = area * (1 - grown(head, 0.1) * (1 - grown(mask, 0.01)))
+    put, real = (lambda scene: head * image + (1 - head) * scene), mask * (1 - head)
+    outline = lambda picture: cut_out([reads[s] for s in (8, 9, 10)], picture, crumbs=0.2)
+
+    sketch = draw(model, vae, image, area, prompt, copied=copied, fixed=head, words=words, reads=reads, stop=10,
+                  seed=seed)                                     # 1. sketch the pose
+    obj = torch.maximum(outline(sketch), head)
+    here = at_head([reads[s] for s in (8, 9, 10)], obj, head) if keep_head else None
+    body = same_colours(sketch, obj * (1 - head), image, real)
+    canvas = put(obj * body + (1 - obj) * empty)                 # 2. put it on the real scene
+
+    def paint():                                                 # 3. join head, body and ground
+        area = grown((obj > 0.3).float(), 0.03)
+        out = draw(model, vae, canvas, area, prompt, copied=4, fixed=head, words=words, reads=reads, seed=seed)
+        body = outline(out) * (1 - head)
+        out = body * same_colours(out, body, image, real) + (1 - body) * out
+        return put(paste(canvas, out, area))
+    return canvas, torch.maximum(obj, mask), here, paint
+
+
+def simple_edit(model, vae, image, mask, source_prompt, target_prompt, retain_object, *, words, source_words,
+                steps=None, visible=VISIBLE, seed=0, notes=None):
+    """image [3,H,W] in -1..1, mask [H,W] 0/1, prompts: text features [n,c], words / source_words: places of the object
+    words in the target / source prompt. Returns the edited image."""
+    tries, texts = [], [target_prompt, source_prompt]
+    before, reads = how_likely(model, vae, image, texts[::-1], words=source_words)
+    head, edit = head_of(reads, mask), new_pose if retain_object else new_object
+    own, empty = at_head([reads], mask, head), None
+    if retain_object:                                            # the scene without the object and its narrow gaps
+        empty = clean_plate(image, torch.maximum(mask, 1 - grown(1 - grown(mask, 0.05), 0.05)))
+    score = lambda picture, where: shown(how_likely(model, vae, picture, texts), before.flip(0), where)
+    for step in steps or (NEW_POSE if retain_object else NEW_OBJECT):
+        rough, where, here, paint = edit(model, vae, image, mask, target_prompt, words, head, empty, seed=seed,
+                                         **step)
+        gain, ok = score(rough, where), here is None or here >= ONE_HEAD * own     # read at the real head, only there
+        tries.append((ok and gain >= visible, ok, gain, paint, rough, where))
+        if tries[-1][0]:
+            break
+    best = max(range(len(tries)), key=lambda i: tries[i][:3])
+    out = tries[best][3]()
+    if notes is not None:
+        notes.update(gains=[t[2] for t in tries], ok=[t[1] for t in tries], step=best,
+                     gain=score(out, tries[best][5]), **{f'rough{i}': t[4] for i, t in enumerate(tries)})
+    return out
