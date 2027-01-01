@@ -42,7 +42,7 @@ STEP = 0.7                              # size of the picture after the step bac
 SMOOTH = 0.06                           # details smaller than this share of the picture are texture
 LOOK_FROM, LOOK = 5, 0.85               # from this scale on, this share of the values comes from the source part
 CLOSER = 6                              # copied scales when the enlarged object is painted again
-VISIBLE = 24.0                          # smallest score of a visible edit
+VISIBLE, CLEAR = 24.0, 0.75             # smallest score of a visible edit; share of the best score that is clear enough
 HALF = 0.5                              # "most of it"
 
 
@@ -377,6 +377,12 @@ def new_part(model, vae, image, mask, target_prompt, words, whole=None, *, copie
     return paste(image, out, area), mask * area
 
 
+def in_place(model, vae, image, mask, target_prompt, *, copied, seed=0):
+    """The simplest edit: the prompt draws inside the mask. Returns the picture and where to judge it."""
+    room = grown(mask, 0.015)
+    return paste(image, draw(model, vae, image, room, target_prompt, copied=copied, seed=seed), room), mask
+
+
 # ---------------------------------------------------------------------------------------------- free sketch
 
 
@@ -584,10 +590,10 @@ def look_closer(model, vae, picture, image, obj, mask, there, sure, edited, targ
 
 
 def better(tries):
-    """Which attempt is used? They go from careful to free. The first one that shows the edit at least half as clearly
-    as the clearest one: freedom costs identity."""
+    """Which attempt is used? They go from careful to free. The first one that shows the edit nearly as clearly as
+    the clearest one: freedom costs identity."""
     most = max(t[0] for t in tries)
-    return next(i for i, t in enumerate(tries) if t[0] >= HALF * most) if most >= VISIBLE else 0
+    return next(i for i, t in enumerate(tries) if t[0] >= CLEAR * most) if most >= VISIBLE else 0
 
 
 @torch.no_grad()
@@ -596,12 +602,15 @@ def simple_edit(model, vae, image, mask, source_prompt, target_prompt, retain_ob
     `compare_words`, retain_object: the object stays the same and gets a new pose or state. Returns the picture."""
     start = (model, vae, image, mask)
     kept, share, old, change = what_changes(*start, source_prompt, words)
-    if retain_object:
+    if retain_object and share >= HALF:
         return new_pose(*start, source_prompt, target_prompt, kept, seed=seed, notes=notes)[0]
 
     new = [k for s, t in words if not s for k in t]
-    is_object = float(mask.mean()) < HALF                        # a larger mask is the background
-    if is_object and bool(change.any()):                         # the old object or a part of it is replaced
+    rim = torch.cat([mask[0], mask[-1], mask[:, 0], mask[:, -1]])
+    is_object = float(rim.mean()) < HALF                         # a mask along the rim of the picture is the background
+    if retain_object:                                            # the mask holds only a part of the object: draw it
+        ways = [lambda seen, k=k: in_place(*start, target_prompt, copied=k, seed=seed) for k in NEW_PART]
+    elif is_object and bool(change.any()):                       # the old object or a part of it is replaced
         cut = new + kept if bool((change >= mask).all()) else new
         ways = [lambda seen: new_object(*start, target_prompt, cut, change, seed=seed, notes=seen)]
     else:                                                        # only something new
