@@ -190,6 +190,11 @@ pictures do not: 5, 28, 45, 60, 74 and 79 are worse with the second seed, 12, 56
 | without reading the source parts ($\lambda = 0$) | 25.40 | .127 | .507 |
 | one sketch, not the best of 8 | 24.52 | .120 | .642 |
 
+| new pose (all 38 cases) | CLIP L/14 ↑ | LPIPS ↓ | Identity ↑ |
+|---|---|---|---|
+| full method (reads the source from scale 5 on) | 24.84 | .114 | .649 |
+| reads the source from scale 9 on | 25.42 | .113 | .621 |
+
 | replaced object (14 cases) | CLIP L/14 ↑ | LPIPS ↓ | Identity ↑ |
 |---|---|---|---|
 | full method | 27.27 | .024 | .539 |
@@ -201,6 +206,9 @@ pictures do not: 5, 28, 45, 60, 74 and 79 are worse with the second seed, 12, 56
 | the old object is not taken away first | 24.16 | .031 | .640 |
 
 - **Reading the matched source parts** gives most of the identity.
+- **When the reading starts (`LOOK_FROM`)** is a trade. At scale 5 (8x8 cells) the source can still draw shapes, and a wrong match can
+  become a second face. From scale 9 (24x24 cells) on, mostly fur and colour come over: 16 poses are good and 6 fail instead of 14 and 8
+  (by eye), but the coat is less exact (pale patches in 40, 41, 44). We keep scale 5 because it preserves the identity better.
 - **Best of 8 sketches:** the gain in the scores (.653 against .642) is not larger than the noise of the random seed. By eye the bodies
   are more often complete.
 - **Texture of the sketch:** the tomato is no longer hairy and the horse has no stripes. For a replaced object a high identity is
