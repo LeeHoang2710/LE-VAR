@@ -210,11 +210,12 @@ at this size. This is one opinion, not a user study.
 
 | | good | partly good | failed |
 |---|---|---|---|
-| new pose (38) | 24 | 13: 2, 11, 12, 42, 47, 56, 57, 58, 59, 79, 80, 81, 99 | 1: 77 |
-| new object or part (59) | 35 | 20: 15, 16, 39, 45, 48, 49, 50, 51, 63, 65, 66, 67, 68, 70, 71, 76, 89, 90, 95, 96 | 4: 25, 46, 74, 103 |
+| new pose (38) | 20 | 12: 2, 9, 12, 42, 56, 57, 58, 59, 79, 80, 81, 99 | 6: 8, 11, 35, 47, 77, 87 |
+| new object or part (59) | 34 | 19: 15, 16, 39, 45, 48, 49, 51, 63, 66, 67, 68, 70, 71, 76, 83, 89, 90, 95, 96 | 6: 25, 46, 50, 65, 74, 103 |
 
-So 59 of 97 are good, 33 partly good and 5 failed. Before it was 44, 37 and 16 (poses: 14, 16 and 8). The big change is in the faces of
-the poses: no second muzzle (37), no lost eyes (58), no third ear (0). The same AI assistant judged both versions and knew which one was which.
+So 54 of 97 are good, 31 partly good and 12 failed. Before it was 44, 37 and 16 (poses: 14, 16 and 8). The big change is in the faces of the
+poses: no second muzzle (37), no lost eyes (58), no third ear (0). Some cases that were good before are only partly good now: 9 and 59 (poses),
+51, 63, 68, 71 and 95 (new parts). The same AI assistant judged both versions and knew which one was which.
 
 **Not a blind test.** All 97 cases were looked at while the method was built, and some rules were chosen because of some of them. Only one
 random seed was run with the final version; with another seed single pictures will be different.
@@ -246,10 +247,13 @@ pose (8 sketches, one painting). 14 GB of GPU memory.
 
 - **The exact coat.** The colours and the kind of fur stay, the exact pattern of stripes and spots often does not (the giraffe in 36, the
   bear in 59). The identity number shows it.
-- **Edits the model does not draw:** a half eaten pizza (77 is only cut into slices), a chair that lies on its side (46), the number 17
+- **The asked pose is sometimes not drawn,** and the result is a clean picture of the wrong pose: a bird that looks back (8) or cleans its
+  feathers (11), a giraffe with a very short neck (35), a sitting flamingo (47), an elephant on two legs (87).
+- **Other edits the model does not draw:** a half eaten pizza (77 is only cut into slices), a chair sawed in half (46), a peeled banana (50), a
+  pet door (65), the number 17
   on a door (25), a table lamp in the place of a glass (103). More sketches do not help.
 - **Extra or misplaced body parts** still happen in difficult poses: a tail too many (2), a tail at the neck (81), a loose piece at the
-  head (47), odd feathers (11).
+  head (47).
 - **Two animals mix:** the legs of the goat get the colours of the cat (79).
 - **Parts of the sketch that do not belong to the object come along:** fog between the dogs (74), fur around the apron (16), a piece of
   another sky behind the rider (95), a second horse (70).
