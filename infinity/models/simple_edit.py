@@ -1,35 +1,32 @@
-"""Copy what stays, draw what changes: image editing with a next-scale model. Nothing is trained.
+"""Draw it in the photo: image editing with a next-scale model. Nothing is trained.
 
-The model draws 13 scales, from rough (place, pose, main colour) to fine (fur, face, texture). So how much of the source
-is kept is a number of copied scales, and it can be another number at every place: 13 = this place stays as it is,
-0 = it is completely new. Every drawing of the method is this one step, `draw`, with another map. There are two cases:
+An edit looks unreal when things are cut out, resized and pasted. So the model draws the edit inside the real photo, and then
+it is helped with the only thing it cannot know: how exactly this dog looks.
 
-  A. The object stays the same one and does something else. Its identity is in its coat, but the pose is new. So:
-     imagine, then dress. The model draws the new pose freely, then the real coat is moved onto it (`new_pose`).
-  B. Something new appears. Around it everything must stay. So: draw in place. Everything outside the mask is copied
-     completely and the model draws only inside (`in_place`). If only the flowers are replaced, the vase counts as
-     around, too (`replaced`). When something is added to a whole object (a saddle, a rider on an elephant), there is
-     hardly room for it in the mask: then it is cut out of a drawing of the whole picture (`joined`).
+The model draws 13 scales, from rough (place, pose, main colour) to fine (fur, face, texture). So how much of the photo is
+kept is a number of copied scales, and it can be another number at every place: 13 = this place stays as it is, 1 = only the
+main colours stay. Every picture of the method is made by this one step, `draw`, with another map. Five steps:
 
-Both have the same four steps:
-
-  1. Sketch    The target prompt draws 16 sketches: careful ones copy many scales, free ones only few.
-  2. Choose    The most careful level where the edit is visible, and there the clearest sketch. (If nothing of the old
-               object is taken from the sketch, only a hat, it is simply the clearest one.) The model itself says how
-               clearly a picture shows the edit: how much better is it explained by the target prompt than by the source
-               prompt?
-  3. Compose   A: SAM 2 follows the object into the sketch, as if the two pictures were one film. DINO finds for every
-               part of it the same part of the real object: it takes its colour and contrast and, where they fit, its
-               real pixels. Where real pixels would take the edit away (open eyes on a cat that now sleeps) the drawing
-               stays. B: only what is new is taken from the sketch, what did not change stays real.
-  4. Finish    The canvas is nearly right now. The model draws on it once more, and the less a place can be trusted, the
-               freer it is: filled ground and seams, drawn parts, and the fine texture of a bent coat. Around the object
-               only the light changes.
+  1. Sketch    How can the edit look in this photo? At the old place few scales are copied, further away more and more
+               (`room`). So size, ground, shadow and light fit. (`sketched`)
+  2. Choose    The most careful sketch in which the edit is clearly visible. The model itself says how clearly: how much
+               better is the picture explained by the target prompt than by the source prompt? A new pose must also show
+               the same animal (`alike`), and only once (`crowded`). (`chosen`)
+  3. Join      Only the object with its shadow is needed, up to the line where sketch and photo look the same (`join`).
+               A moved object enters an empty stage: the old one is taken out first (`clean_plate`), the new one gets its
+               real size (`real_size`) and its shadow fades out. A thing that is only added (a hat) is cut out, the real
+               object stays (`new_thing`).
+  4. Identity  If the object stays the same one: SAM 2 and DINO find for every part of it the same part in the photo.
+               It gets its colours and, as a hint, its real coat (`new_pose`).
+  5. Paint     The model paints the changed region once more, in one piece. While it paints the fur, it looks at the same
+               part of the object in the photo: self-attention values come from there (`painted`, `looked_at`).
 """
 import numpy as np
 import torch
 import torch.nn.functional as F
-from scipy import ndimage
+from scipy import ndimage, sparse
+from scipy.sparse.csgraph import breadth_first_order, maximum_flow
+from scipy.sparse.linalg import spsolve
 from torch.nn.functional import scaled_dot_product_attention as sdpa
 
 from infinity.models.basic import apply_rotary_emb
@@ -41,20 +38,23 @@ SCALES = [(1, 1), (2, 2), (4, 4), (6, 6), (8, 8), (12, 12), (16, 16), (20, 20), 
           (64, 64)]
 GUIDE = 4.0                             # how strongly a drawing follows the prompt
 SKETCH = 10                             # scales of a sketch
-CAREFUL = ((5, 2), (4, 2), (3, 4))      # (copied scales, number of sketches): the same scene again
-FREE = ((2, 4), (1, 4))                 # another scene, seen from a step back
-STEP = 0.7                              # size of the source picture after the step back
+POSES = ((5, 2), (4, 2), (3, 4), (2, 4), (1, 4))    # (copied scales, number of sketches) of a new pose, drawn at its place
+FIRST, THEN = ((2, 4),), ((3, 4),)      # of a new thing: first free ones, they show its colour
+SCENE = ((1, 4),)                       # of a new scene: nothing but the main light of the old one
+ROOM = 0.7, 0.35                        # how far from the old place a new pose, a new thing may reach, in its sizes
 HALF = 0.5                              # "most of it", used wherever something has to be clear or visible
 MOST = 0.8                              # "nearly all of it"
-VISIBLE, NOISE = 2 / 3, 24.0            # the edit is visible if it is this much as clear as in the clearest sketch;
-                                        # a lower edit score is only noise
+VISIBLE, NOISE = 2 / 3, 10              # the edit is visible if it is this much as clear as in the clearest sketch; a lower
+                                        # score than this is only noise
+LOOK, LOOK_AT = 0.85, (9, 10, 11)       # share of the values that come from the photo, and at which scales: pattern
+                                        # and fur; the finest edges (eyes) are free
+AREA = 0.15                             # what changed ground costs, compared with a visible line
+BODY, EARTH = 8, 10                     # copied scales of the last painting: the object, and the ground of the sketch
 LOSS = 0.2                              # the real coat may take away this share of the edit, not more
 SKIP = set('a an the of with on in and is are to its at by from between into next photo it'.split())
 CELLS = 64                              # cells per side: of the finest scale, and of a close-up (its parts, for DINO)
 THIN, NEAR, WIDE = 0.5, 1.5, 3          # widths of all strips, soft borders and means, in cells
 REACH, ENOUGH, FITS = (1.5, 3, 5), 2, 2 # moving the coat, in parts: how far matches count, how many, how exact
-BEND = 1.4                              # a coat that is stretched or squeezed more than this is no coat any more
-GROUND, DRAWN, LATE = 6, 8, 10          # copied scales of the last painting: filled ground, drawn parts, bent coat
 
 
 # ------------------------------------------------------------------------------------------------ the drawing model
@@ -63,14 +63,23 @@ GROUND, DRAWN, LATE = 6, 8, 10          # copied scales of the last painting: fi
 _ROOM = [0]                             # cells of all scales that will be drawn: the size of the memory block
 
 
-def _attention(sa, x, sched, rope, si):
-    """Self-attention over all scales so far. Keys and values are kept in one block of memory."""
+def _attention(sa, x, sched, rope, si, look=None):
+    """Self-attention over all scales so far. Keys and values are kept in one block of memory. look: (cells,
+    their cells in the photo, seen): the values of the photo are written into the empty list `seen`, block after block;
+    later these cells take most of their values from there."""
     B, L, C = x.shape
     start = sum(h * w for _, h, w in sched[:si])
     qkv = F.linear(x, sa.mat_qkv.weight, torch.cat((sa.q_bias, sa.zero_k_bias, sa.v_bias)))
     q, k, v = qkv.view(B, L, 3, sa.num_heads, sa.head_dim).permute(2, 0, 3, 1, 4).unbind(0)
     q = F.normalize(q, dim=-1, eps=1e-12) * sa.scale_mul_1H11.clamp_max(sa.max_scale_mul).exp()
     k = F.normalize(k, dim=-1, eps=1e-12)
+    if look is not None:
+        here, there, seen, writes = look
+        if writes:
+            seen.append(v[:, :, there])
+        else:
+            v = v.clone()
+            v[:, :, here] = (1 - LOOK) * v[:, :, here] + LOOK * seen.pop(0)
     q, k = apply_rotary_emb(q, k, sched, rope, sa.pad_to_multiplier, sa.rope2d_normalized_by_hw, si)
     q, k = q.to(v.dtype), k.to(v.dtype)
     if sa.cached_k is None:
@@ -80,7 +89,7 @@ def _attention(sa, x, sched, rope, si):
     return sa.proj(sdpa(q, k, v, scale=sa.scale).transpose(1, 2).reshape(B, L, C))
 
 
-def _forward(model, x, gss, sched, si, text, first=None):
+def _forward(model, x, gss, sched, si, text, first=None, look=None):
     """One scale through all blocks. Returns features and, with `first` (text features of the first row), how strongly
     every cell reads every word, [cells, words] (blocks 4-16)."""
     reads, n = 0, 0
@@ -91,7 +100,7 @@ def _forward(model, x, gss, sched, si, text, first=None):
             with torch.autocast('cuda', enabled=False):
                 g1, g2, s1, s2, b1, b2 = (b.ada_gss + gss).float().unbind(2)
             x = x + _attention(b.sa, b.ln_wo_grad(x.float()) * (s1 + 1) + b1, sched, model.rope2d_freqs_grid,
-                               si).float() * g1
+                               si, look).float() * g1
             y = b.ca_norm(x)
             if first is not None and 3 <= n < 16:
                 reads = reads + ca_probs(b, y[:1], first).mean(0).float()
@@ -114,24 +123,56 @@ def _start(model, texts, K, sched, last):
 
 
 @torch.no_grad()
-def draw(model, vae, canvas, keeps, prompt, *, seeds=(0,), stop=len(SCALES), tau=0.5):
+def looked_at(model, vae, photo, prompt, origin, known):
+    """What do the places of the moved object see where they come from in the photo? The model reads the photo; from scale
+    9 on the attention values of these places are kept. origin [H,W,2] in -1..1, known [H,W]: where it can be trusted."""
+    sched, dev, up = [(1, h, w) for h, w in SCALES], photo.device, vae.quantizer.z_interplote_up
+    bits, out, total = vae.encode(photo[None], scale_schedule=sched)[3], [], 0
+    _, text, gss, x, _ = _start(model, (prompt,), 1, sched, len(SCALES))
+    try:
+        for si, (_, h, w) in enumerate(sched):
+            look = None
+            if si + 1 in LOOK_AT:
+                there = F.grid_sample(origin.permute(2, 0, 1)[None], _centres(h, w, dev), align_corners=False)[0]
+                cx, cy = (((there[j] + 1) / 2 * n).long().clamp(0, n - 1) for j, n in ((0, w), (1, h)))
+                on = (F.adaptive_avg_pool2d(known[None, None], (h, w)).flatten() > HALF).nonzero()[:, 0]
+                look = (on, (cy * w + cx).flatten()[on], [], True) if len(on) else None
+            _forward(model, x.float(), gss, sched, si, text, look=look)
+            out.append(look and (*look[:3], False))
+            if si + 1 < len(sched):
+                total = total + _upsample_codes(_codes_from_bits(vae, bits[si].to(dev).reshape(1, 1, h, w, -1).float()), sched[-1], up)
+                x = bits_to_tokens(model, total, sched[si + 1], up)
+    finally:
+        _reset_kv_cache(model, False)
+    return out
+
+
+def _centres(h, w, dev):
+    y, x = ((torch.arange(n, device=dev).float() + .5) / n * 2 - 1 for n in (h, w))
+    return torch.stack([x[None].expand(h, w), y[:, None].expand(h, w)], -1)[None]
+
+
+@torch.no_grad()
+def draw(model, vae, canvas, keeps, prompt, *, seeds=(0,), stop=len(SCALES), tau=0.5, look=None):
     """The one drawing step, for several drawings at once. canvas [3,H,W] in -1..1, prompt: features [n,c].
     keeps: for every drawing, how many of the first scales are copied from the canvas: one number, or a map [H,W] with a
     number for every place (13 = this place stays as it is). The prompt draws the other scales.
+    look: see `looked_at`: what the places of the object see in the photo, for every scale.
     Returns a list of pictures."""
     dev, sched, K = canvas.device, [(1, h, w) for h, w in SCALES], len(seeds)
     up, down = vae.quantizer.z_interplote_up, vae.quantizer.z_interplote_down
     codes = lambda b: _codes_from_bits(vae, b.float())
     keep = torch.stack([torch.as_tensor(k, device=dev).float().expand(canvas.shape[1:]) for k in keeps])[:, None]
-    known = [codes(b.to(dev).reshape(1, 1, h, w, -1)) for b, (_, h, w) in
-             zip(vae.encode(canvas[None], scale_schedule=sched)[3], sched)]
+    split = lambda z: [codes(b.to(dev).reshape(1, 1, h, w, -1)) for b, (_, h, w) in
+                       zip(vae.encode(z[None], scale_schedule=sched)[3], sched)]
+    known = split(canvas)
     goal, total = sum(_upsample_codes(c, sched[-1], up) for c in known), 0
     texts = (prompt, model.cfg_uncond[:prompt.shape[0]].to(prompt))
     cond, text, gss, x, _ = _start(model, texts, K, sched, stop)
     rng = [torch.Generator().manual_seed(int(s)) for s in seeds]
     try:
         for si, (_, h, w) in enumerate(sched):
-            x, _ = _forward(model, x.float(), gss, sched, si, text)
+            x, _ = _forward(model, x.float(), gss, sched, si, text, look=None if look is None else look[si])
             here = known[si].expand(K, *known[si].shape[1:])
             if si >= float(keep.min()):
                 lg = model.get_logits(x, cond).float().reshape(2, K, h * w, -1, 2)
@@ -207,16 +248,17 @@ def read_map(model, vae, picture, prompt, words, before=None):
     return m - float(v[k] + low[k]) / 2
 
 
-def words_of(model, vae, image, obj, prompt, new):
+def words_of(model, vae, image, obj, prompt, new, names=False):
     """The words of the prompt that belong to the object: the model reads them more inside it than outside. New words
-    never do."""
+    never do. names: only the words that name it ("goat", "cat"), they are by far the strongest."""
     reads, more = {}, 0
     how_likely(model, vae, [image], [prompt], reads=reads)
     for k in (8, 9, 10):
         o = F.adaptive_avg_pool2d(obj[None, None], reads[k].shape[1:])[0, 0]
         mean = lambda on: (reads[k] * on).sum((1, 2)) / on.sum()
         more = more + mean(o) / mean(1 - o) / 3
-    return {n for n, m in enumerate(more.tolist()) if m > 1} - set(new)
+    more = {n: m for n, m in enumerate(more.tolist()) if m > 1 and n not in set(new)}
+    return {n for n, m in more.items() if not names or m > HALF * max(more.values())}
 
 
 def replaced(model, vae, image, mask, prompt, gone, stay, apart=1.5):
@@ -255,9 +297,9 @@ def shrunk(mask, by):
     return 1 - F.max_pool2d(1 - mask[None, None], 2 * r + 1, 1, r)[0, 0]
 
 
-def closed(mask, by=WIDE):
-    """The mask with its narrow gaps filled."""
-    return torch.maximum(mask, 1 - grown(1 - grown(mask, by), by))
+def away(mask):
+    """The distance of every place to the mask."""
+    return torch.from_numpy(ndimage.distance_transform_edt((mask < .5).cpu().numpy())).to(mask)
 
 
 def soft(mask, by):
@@ -396,18 +438,6 @@ def is_thing(eyes, image, mask):
             if float((m * mask).sum()) >= MOST * float(m.sum()):
                 got = torch.maximum(got, m * mask)
     return float(got.sum()) >= HALF * float(mask.sum())
-
-
-def completed(eyes, image, mask, agree=0.6):
-    """The given mask may miss a piece of its object (the handle of a basket): the cut-out that agrees with it is
-    added."""
-    out = mask.clone()
-    for m0 in objects(mask):
-        cuts = [eyes.click(image, x, y) for x, y in spread_clicks(m0, 8)]
-        same = [float((m * m0).sum() / torch.maximum(m, m0).sum()) for m in cuts]
-        if same and max(same) >= agree:
-            out = torch.maximum(out, cuts[int(np.argmax(same))])
-    return out
 
 
 def named_things(eyes, picture, where, most=64, rim=0.1):
@@ -557,16 +587,6 @@ def _fit(x, p, q, s):
     return b[:, 0] + turn[:, 0] * (x - a[:, 0]), near.sum(1), error, turn[:, 0]
 
 
-def mirrored(M):
-    """Does the object look the other way than in the source? Then left and right are swapped, but not up and down."""
-    p, q = M['p'][M['sure']], M['q'][M['sure']]
-    if len(p) < 10:
-        return False
-    same = lambda a, b: float(((a - a.mean()) * (b - b.mean())).mean() / (a.std() * b.std() + 1e-6))
-    M['same'] = same(p.real, q.real), same(p.imag, q.imag)
-    return M['same'][0] < 0 < M['same'][1]
-
-
 def _most_of(M, good, obj, k=3):
     """Parts -> places: where do most of the parts around a place have this mark? [H,W] 0/1"""
     n, z, o = CELLS, torch.zeros(CELLS ** 2).to(obj), M['o'].float().view(1, 1, CELLS, CELLS)
@@ -582,24 +602,15 @@ def _looks(M, at):
     return (M['f'] * F.normalize(F.grid_sample(M['g'], u, align_corners=False)[0, :, 0].T, dim=-1)).sum(1)
 
 
-def _bent(g, on):
-    """Where does this map (places of the source, in units of its own grid) stretch or squeeze more than BEND?"""
-    dx, dy = F.pad(g, (1, 1, 0, 0), mode='replicate'), F.pad(g, (0, 0, 1, 1), mode='replicate')
-    (a, c), (b, d) = ((dx[..., 2:] - dx[..., :-2]) / 2)[0], ((dy[..., 2:, :] - dy[..., :-2, :]) / 2)[0]
-    turn, shear = torch.hypot(a + d, c - b) / 2, torch.hypot(a - d, c + b) / 2
-    bad = ((turn + shear > BEND) | (turn - shear < 1 / BEND)).float()[None, None] * on
-    return F.avg_pool2d(bad, 7, 1, 3) / F.avg_pool2d(on, 7, 1, 3).clamp_min(1e-3)
-
-
 def moved_coat(source, mask, obj, M, size=160, most=200, stays=0.75):
     """The real coat in the new pose: every place of the sketched object gets the source pixels of its part, moved,
     turned and resized like the matches around it (near ones first, then wider ones). It is real only where the moved
     part comes from a place that looks like this part. What has hardly moved does not move at all.
-    Returns the moved pixels, where they are real, and where the coat had to be bent."""
+    Returns the moved pixels, where they are real, and where they come from (-1..1)."""
     H, dev, cell = source.shape[-1], source.device, M['cell']
     p, q = M['p'][M['sure']], M['q'][M['sure']]
     if len(p) < 10:
-        return source, torch.zeros_like(mask), torch.zeros_like(mask)
+        return source, torch.zeros_like(mask), _centres(H, H, dev)[0]
 
     def field(xs):
         k = (xs[:, None] - p[None]).abs().topk(min(most, len(p)), largest=False)[1]
@@ -619,22 +630,12 @@ def moved_coat(source, mask, obj, M, size=160, most=200, stays=0.75):
     g = torch.stack([full.real, full.imag]).view(1, 2, size, size) / H * 2 - 1
     on = on.view(1, 1, size, size)
     g = F.avg_pool2d(F.pad(g * on, [1] * 4), 3, 1) / F.avg_pool2d(F.pad(on, [1] * 4), 3, 1).clamp_min(1e-6)
-    bent = F.interpolate(_bent((g + 1) * size / 2, on), size=(H, H), mode='bilinear')[0, 0]
     g = F.interpolate(g, size=(H, H), mode='bilinear').permute(0, 2, 3, 1)
     look = lambda z, how: F.grid_sample(z[None], g, mode=how, padding_mode='zeros', align_corners=False)[0]
     on = (F.interpolate(on, size=(H, H), mode='bilinear')[0, 0] > .9) & (look(mask[None], 'bilinear')[0] > .9)
     w, ok = field(M['p'])
     right = (_looks(M, w) >= MOST * M['best']) & ok & M['known']
-    return look(source, 'bicubic').clamp(-1, 1), on.float() * _most_of(M, right, obj), (bent > .5).float()
-
-
-def unchanged(obj, M, play=2, same=0.65, tone=0.2):
-    """Where does a sketch show the same thing as the source at the same place (`play` parts of tolerance), in the same
-    colour?"""
-    step = [torch.complex(M['p'].real + x * M['cell'], M['p'].imag + y * M['cell'])
-            for y in range(-play, play + 1) for x in range(-play, play + 1)]
-    alike = torch.stack([_looks(M, s) for s in step]).amax(0) >= same * M['best']
-    return _most_of(M, alike & M['known'] & (M['off'] < tone), obj, 5)
+    return look(source, 'bicubic').clamp(-1, 1), on.float() * _most_of(M, right, obj), g[0]
 
 
 def undone(before, after, obj, f=None):
@@ -658,20 +659,6 @@ def undone(before, after, obj, f=None):
 # ------------------------------------------------------------------------------------------------ place and scene
 
 
-def step_back(image, scene, mask):
-    """The picture from a step back, with the object in the middle. The scene without the object goes on around it."""
-    H, W = mask.shape
-    yy, xx = (mask > 0.5).nonzero().T
-    y, x = torch.meshgrid((torch.arange(H).to(mask) + 0.5) / H, (torch.arange(W).to(mask) + 0.5) / W, indexing='ij')
-    y = (y - 0.5) / STEP + (float(yy.min() + yy.max()) / 2 + 0.5) / H
-    x = (x - 0.5) / STEP + (float(xx.min() + xx.max()) / 2 + 0.5) / W
-    at = torch.stack([x, y], -1)[None] * 2 - 1
-    look = lambda z, pad: F.grid_sample(z[None], at, padding_mode=pad, align_corners=False)[0]
-    here = ((x > 0) & (x < 1) & (y > 0) & (y < 1)).float()
-    around = look(F.avg_pool2d(F.pad(scene[None], [4] * 4, mode='replicate'), 9, 1)[0], 'reflection')
-    return here * look(image, 'border') + (1 - here) * around, (look(mask[None], 'zeros')[0] > 0.5).float()
-
-
 def transfer(z, size, shift, pad='border'):
     """new place = size * old place + shift (pixels, x + iy)"""
     H, W = z.shape[-2:]
@@ -680,103 +667,151 @@ def transfer(z, size, shift, pad='border'):
     return F.grid_sample(z[None], torch.stack([x, y], -1)[None], padding_mode=pad, align_corners=False)[0]
 
 
-def place(obj, mask, Ms):
-    """Where does the object of a free sketch stand? Its parts are as large as in the source (median over neighbouring
-    matches), but it is not longer than the source object; it stands on the same ground and covers the old place as well
-    as possible. Returns size and shift."""
-    (H, W), ratio = obj.shape, []
-    for M in Ms:
-        if M is not None and int(M['sure'].sum()) >= 10:
-            p, q = M['p'][M['sure']], M['q'][M['sure']]
-            dp, dq = (p[:, None] - p).abs(), (q[:, None] - q).abs()
-            ratio.append((dq / dp)[(dp > 4 * M['cell']) & (dp < 10 * M['cell'])])
-    box = lambda m: [(float(v.min()), float(v.max() + 1)) for v in (m > .5).nonzero().T]
-    (ay, ax), (by, bx), area = box(obj), box(mask), float((mask.sum() / obj.sum()).sqrt())
-    size = float(torch.cat(ratio).median()) if ratio and sum(map(len, ratio)) else area
-    size = min(max(size, .5 * area), 2 * area)
-    if all(lo > .01 * H and hi < .99 * H for lo, hi in (by, bx)):
-        size = min(size, max(by[1] - by[0], bx[1] - bx[0]) / max(ay[1] - ay[0], ax[1] - ax[0]))
-    y = by[1] - size * ay[1]                                     # the same ground line, not over the upper rim
-    y = max(y, .02 * H - size * ay[0]) if by[0] > .01 * H and by[1] < .99 * H else y
-    lo = (.02 * W if bx[0] > .01 * W else bx[0]) - size * ax[0]
-    hi = (.98 * W if bx[1] < .99 * W else bx[1]) - size * ax[1]
-    lo, hi = (lo, hi) if lo <= hi else ((lo + hi) / 2,) * 2
-    old = coarse(mask, 128)
-    common = lambda x: float((coarse(transfer(obj[None], size, complex(x, y), 'zeros')[0], 128) * old).sum())
-    return size, complex(max((lo + (hi - lo) * k / 48 for k in range(49)), key=common), y)
-
-
-def same_light(sketch, image, known):
-    """The sketch in the light of the source. Where both show the same surroundings (known) their colours are compared,
-    and the difference goes on smoothly to all other places (as in Poisson image editing)."""
-    known = (coarse(known) > .9).flatten()
-    if int(known.sum()) < 4:
-        return sketch
-    yx = torch.stack(torch.meshgrid(*[torch.arange(CELLS).to(image)] * 2, indexing='ij')).flatten(1).T
-    w = 1 / torch.cdist(yx, yx[known]).clamp_min(1) ** 3
-    off = torch.stack([coarse(c).flatten() for c in image - sketch])
-    shift = (off[:, known] @ w.T / w.sum(1)).view(3, CELLS, CELLS)
-    return (sketch + torch.stack([fine(c, sketch) for c in shift])).clamp(-1, 1)
-
-
-def behind(image, mask, obj, sketch, careful):
-    """The scene without the old object, and where it had to be filled. What was behind it? A careful sketch shows it;
-    else the surroundings go on."""
-    gone = grown(mask * (obj < .5), NEAR) * (obj < .5)
-    if not bool((gone > 0).any()):
-        return image, gone
-    fill = same_light(sketch, image, 1 - torch.maximum(grown(mask, THIN), grown(obj, THIN))) if careful else \
-        clean_plate(image, closed(grown(mask, NEAR)))
-    k = soft(gone, THIN)
-    return k * fill + (1 - k) * image, gone
-
-
 # ------------------------------------------------------------------------------------------------ the canvas
 
 
-def found(eyes, image, olds, sketch, free):
-    """The old objects in the sketch, cut out and matched. In a free sketch an object may look the other way: then the
-    sketch is mirrored. Returns the sketch, the masks and the matches."""
+def found(eyes, image, olds, sketch):
+    """The old objects in the sketch: cut out and matched with the photo."""
     each = eyes.follow(image, olds, sketch)
-    fits = lambda: [match(eyes, sketch, o, image, m) if float(o.sum()) > 500 else None for o, m in zip(each, olds)]
-    Ms = fits()
-    if free and sum((1 if mirrored(M) else -1) * float(o.sum()) for M, o in zip(Ms, each) if M is not None) > 0:
-        sketch, each = sketch.flip(-1), [o.flip(-1) for o in each]
-        Ms = fits()
-    return sketch, each, Ms
+    return each, [match(eyes, sketch, o, image, m) if float(o.sum()) > 500 else None for o, m in zip(each, olds)]
 
 
-def new_pose(model, vae, eyes, image, mask, texts, sketch, careful, new, notes):
-    """The object stays the same and moves: its shape comes from the sketch, its coat from the source.
-    new: places of new words that may name a thing beside the object (the fish that a bear eats): it comes along."""
-    olds = objects(mask)
+FINE = 128                              # the grid on which pictures are joined
+
+
+def go_on(off, known):
+    """off [n,n,3] is known at some places. At the others it goes on as smoothly as possible (Laplace's equation)."""
+    n, idx, ask = off.shape[0], -np.ones(known.shape, int), ~known
+    N = int(ask.sum())
+    if not N or N == ask.size:
+        return off * 0 if N else off
+    idx[ask] = np.arange(N)
+    y, x = np.nonzero(ask)
+    D, b, I, J = np.full(N, 1e-6), np.zeros((N, 3)), [], []
+    for dy, dx in ((0, 1), (1, 0), (0, -1), (-1, 0)):
+        Y, X = y + dy, x + dx
+        ok = (Y >= 0) & (Y < n) & (X >= 0) & (X < n)
+        D, Y, X = D + ok, Y.clip(0, n - 1), X.clip(0, n - 1)
+        k, u = ok & known[Y, X], ok & ~known[Y, X]
+        b[k] += off[Y[k], X[k]]
+        I.append(idx[y[u], x[u]]), J.append(idx[Y[u], X[u]])
+    I, J = np.concatenate(I), np.concatenate(J)
+    out = off.copy()
+    out[ask] = spsolve((sparse.diags(D) - sparse.csr_matrix((np.ones(len(I)), (I, J)), (N, N))).tocsc(), b).reshape(N, 3)
+    return out
+
+
+def best_line(a, b, must, keep):
+    """The region around `must` with its border where the pictures a and b look the same: a minimum cut. Changed ground
+    costs a little, too, so that the region does not grow without a reason; what has to stay (keep) is not for sale.
+    Pictures [n,n,3], must and keep [n,n]."""
+    n = a.shape[0]
+    d, at, S, T = np.sqrt(((a - b) ** 2).sum(-1)), np.arange(n * n).reshape(n, n), n * n, n * n + 1
+    rows, cols, cap = [np.full(must.sum(), S)], [at[must]], [np.full(must.sum(), 10 ** 8)]
+    for p, q in (((slice(None), slice(0, -1)), (slice(None), slice(1, None))),
+                 ((slice(0, -1), slice(None)), (slice(1, None), slice(None)))):
+        w = ((d[p] + d[q] + .04) * 1000).ravel()
+        rows += [at[p].ravel(), at[q].ravel()]
+        cols += [at[q].ravel(), at[p].ravel()]
+        cap += [w, w]
+    cost = AREA * d * 1000
+    cost[[0, -1]] = cost[:, [0, -1]] = cost[keep] = 10 ** 8
+    rows, cols, cap = rows + [at[~must]], cols + [np.full((~must).sum(), T)], cap + [cost[~must]]
+    net = sparse.csr_matrix((np.concatenate(cap).astype('i4'), (np.concatenate(rows), np.concatenate(cols))), (n * n + 2,) * 2)
+    left = net - maximum_flow(net, S, T).flow
+    left.data[left.data < 0] = 0
+    left.eliminate_zeros()
+    r = np.zeros(n * n + 2, bool)
+    r[breadth_first_order(left, S, return_predecessors=False)] = True
+    return ndimage.binary_fill_holes(r[:-2].reshape(n, n))
+
+
+def join(image, sketch, tint, obj, mask, keep=None, fade=1):
+    """The object comes with its surroundings: hair, shadow and ground were drawn together and stay together. Sketch and
+    photo are joined along the line around the old and the new object where both look the same. The light of the
+    sketch's ground is changed smoothly so that it fits the photo; the object gets its own colours (tint)."""
+    H = image.shape[-1]
+    small = lambda z: F.adaptive_avg_pool2d(z[None], FINE)[0].permute(1, 2, 0).float().cpu().numpy()
+    big = lambda z: F.interpolate(torch.from_numpy(z).to(image).permute(2, 0, 1)[None], size=(H, H), mode='bicubic')[0]
+    a, b = small(image), small(sketch)
+    must = ndimage.binary_dilation(small(torch.maximum(obj, mask)[None])[..., 0] > .1)
+
+    def light(known, by, like=None):
+        """source - sketch where it is known, as means over +- `by` cells, smoothly going on everywhere else. What is far
+        from the light `like` is a thing or a shadow, not light: it counts little."""
+        w = known * 1. if like is None else known / (((a - b - like) ** 2).sum(-1) + .04)
+        mean = ndimage.gaussian_filter((a - b) * w[..., None], (by, by, 0)) / (ndimage.gaussian_filter(w, by)[..., None] + 1e-6)
+        return go_on(mean, known)
+    around = ~ndimage.binary_dilation(must, iterations=2)
+    around = around if around.any() else ~must
+    wide = light(around, FINE / 10, light(around, FINE / 10))
+    keep = np.zeros_like(must) if keep is None else ndimage.binary_erosion(small(keep[None])[..., 0] > .9) & ~must
+    region = best_line(a, b + wide, must, keep)
+    near = light(~region, 4, wide) if not region.all() else wide
+    k = (big(ndimage.gaussian_filter(region * 1., 1.)[..., None])[0] * 2 - .5).clamp(0, 1)
+    own = soft((obj > .5).float(), THIN / 3)
+    w = k * fade
+    return (w * (sketch + own * tint + (1 - own) * big(near)) + (1 - w) * image).clamp(-1, 1), k
+
+
+def real_size(image, mask, stage, sketch, obj, Ms):
+    """The animal did not come nearer: it must be as large as it was. How much larger did the model draw it? The same two
+    parts of its body (eye and ear) are this much further apart. The sketch is made smaller or larger by this, around the
+    middle of the old ground line: so its feet stay on the ground. None: its size is right, or the picture cuts it off."""
+    ratios = []
+    for M in Ms:
+        if M is not None and int(M['sure'].sum()) >= 10:
+            p, q = M['p'][M['sure']], M['q'][M['sure']]
+            a, b = (p[:, None] - p).abs(), (q[:, None] - q).abs()
+            near = (a > 2 * M['cell']) & (a < M['win'][2] / 4)
+            ratios.append((b / a.clamp_min(1))[near])
+    size = float(torch.cat(ratios).median()) if ratios and len(torch.cat(ratios)) else 1.
+    if abs(size - 1) < .05 or along_rim(mask) > .002 or along_rim(obj) > .002:
+        return size, None
+    y, x = (mask > .5).nonzero().T
+    foot = float(x.min() + x.max()) / 2, float(y.max())
+    for v, at in zip((obj > .5).nonzero().T.flip(0), foot):          # but never so large that the picture cuts it off
+        for end, rim in ((float(v.min()), .02 * len(mask)), (float(v.max()), .98 * len(mask))):
+            if (end - at) * (rim - at) > 0:
+                size = min(size, max((rim - at) / (end - at), 1.))
+    shift = (1 - size) * complex(*foot)
+    there = transfer(torch.ones_like(mask)[None], size, shift, 'zeros')[0] > .99
+    return size, torch.where(there, transfer(sketch, size, shift), stage)
+
+
+def new_pose(model, vae, eyes, image, mask, texts, sketch, new, notes):
+    """The object stays the same and moves. Its shape comes from the sketch, its identity from the photo: first the
+    colours, part by part, then the real coat itself, moved onto the new pose. The coat is only a hint for the painting,
+    it is not kept as it is. new: places of new words that may name a thing beside the object (the fish that a bear
+    eats): it comes along."""
+    olds, none = objects(mask), mask * 0
     with torch.autocast('cuda', enabled=False):
-        sketch, each, Ms = found(eyes, image, olds, sketch, not careful)
-        own = torch.stack(each).amax(0)
-    obj = torch.stack([own] + beside(model, vae, eyes, sketch, own, texts[0], new)[0]).amax(0)
+        each, Ms = found(eyes, image, olds, sketch)
+        stage = clean_plate(image, mask, grow=WIDE / CELLS)      # the photo without the object and its shadow
+        size, sized = real_size(image, mask, stage, sketch, torch.stack(each).amax(0), Ms)
+        if sized is not None:
+            sketch = sized
+            each, Ms = found(eyes, image, olds, sketch)
+    obj = torch.stack(each + beside(model, vae, eyes, sketch, torch.stack(each).amax(0), texts[0], new)).amax(0)
     with torch.autocast('cuda', enabled=False):
-        size, shift = (1.0, 0j) if careful or not bool((own > .5).any()) else place(own, mask, Ms)
-        drawn = sketch
+        body = sketch
         for o, M in zip(each, Ms):
-            sketch = tinted(sketch, o, M)
-        move = (lambda z, pad: z) if careful else (lambda z, pad: transfer(z, size, shift, pad))
-        body, obj, coat = move(sketch, 'border'), move(obj[None], 'zeros')[0], image
-        real = bent = torch.zeros_like(mask)
+            body = tinted(body, o, M)
+        own, reach = (obj > .5).float(), 2 * WIDE * len(mask) / CELLS       # its shadow fades out in front of the stage
+        plain, region = join(stage, sketch, body - sketch, obj, none, 1 - grown(own, 2 * WIDE), (1 - away(own) / reach).clamp_min(0))
+        region = torch.maximum(region, grown(mask, WIDE))
+        coat, real, origin = image, none, _centres(*mask.shape, mask.device)[0]
         for o, m, M in zip(each, olds, Ms):
-            if M is not None:                                    # the matches move with the object
-                y, x, a = M['win']
-                M = dict(M, p=M['p'] * size + shift, cell=M['cell'] * size,
-                         win=(y * size + shift.imag, x * size + shift.real, a * size))
-                c, r, b = moved_coat(image, m, (move(o[None], 'zeros')[0] > .5).float(), M)
-                coat, real, bent = torch.where(r > .5, c, coat), torch.maximum(real, r), torch.maximum(bent, b * r)
-        real = no_crumbs(real, of=obj)                           # patches are worse than no real coat
-        scene, gone = behind(image, mask, obj, drawn, careful)
-    on = lambda z: obj * z + (1 - obj) * scene
-    before, after = edit_maps(model, vae, [image, on(body), on(paste(body, coat, real))], texts)
-    lost = undone(before, after, obj)
+            if M is not None:
+                c, r, g = moved_coat(image, m, (o > .5).float(), M)
+                origin = torch.where(r[..., None] > .5, g, origin)
+                coat, real = torch.where(r > .5, c, coat), torch.maximum(real, r)
+        real = no_crumbs(real, of=obj) * shrunk((obj > .5).float(), THIN)
+    before, after = edit_maps(model, vae, [image, plain, paste(plain, coat, real)], texts)
+    lost = undone(before, after, obj)                            # no open eyes on a cat that sleeps now
     real = real * (1 - lost)
-    notes.update(obj=obj, body=body, scene=scene, real=real, gone=gone, bent=bent, lost=lost)
-    return on(paste(body, coat, real)), obj, real, gone, bent, obj
+    notes.update(size=size, stage=stage, obj=obj, body=body, region=region, plain=plain, lost=lost, real=real)
+    return paste(plain, coat, real), obj, region, (image, texts[1], origin, real)
 
 
 def new_things(model, vae, eyes, image, sketch, prompt, new, where):
@@ -790,14 +825,15 @@ def new_things(model, vae, eyes, image, sketch, prompt, new, where):
         return things if known > HALF * float(more.sum()) else named_things(eyes, sketch, where)
 
 
-def beside(model, vae, eyes, sketch, own, prompt, new):
-    """What did the model draw because of the new words? The things that stand outside the object, and all of them."""
-    if not len(new):
-        return [], []
-    where = read_map(model, vae, sketch, prompt, new)
+def beside(model, vae, eyes, sketch, own, prompt, words):
+    """Which things did the model draw outside the object because of these words? The fish that a bear eats is a thing.
+    The grass is not: it is larger than the object or runs on to the rim of the picture."""
+    if not len(words):
+        return []
+    where = read_map(model, vae, sketch, prompt, words)
     with torch.autocast('cuda', enabled=False):
-        things = named_things(eyes, sketch, where)
-    return [t for t in things if float((t * own).sum()) < HALF * float(t.sum())], things
+        return [t for t in named_things(eyes, sketch, where) if float((t * own).sum()) < HALF * float(t.sum())
+                and along_rim(t) < .01 and float(t.sum()) < float(own.sum())]
 
 
 def now(eyes, image, mask, sketch, where=None):
@@ -810,149 +846,149 @@ def now(eyes, image, mask, sketch, where=None):
     return mask if lost() else obj
 
 
-def still_real(model, vae, eyes, image, texts, sketch, obj, where, notes):
-    """What is not new stays real. Where the sketch still shows the same thing at the same place as the source, and the
-    new words are not read, the real pixels come back; but not where this would take the edit away."""
-    with torch.autocast('cuda', enabled=False):
-        M = match(eyes, sketch, obj, image)
-        if M is None:
-            return obj * 0
-        fresh = (fine((where > 0).float(), obj) > .5).float()
-        real = no_crumbs(unchanged(obj, M) * (1 - fresh), of=obj)
-        parts = eyes.parts(F.interpolate(sketch[None], size=(8 * CELLS,) * 2, mode='area')[0])
-    on = lambda z: obj * z + (1 - obj) * image
-    before, after = edit_maps(model, vae, [image, on(sketch), on(paste(sketch, image, real))], texts)
-    lost = soft(undone(before, after, obj, parts), NEAR)
-    notes.update(lost=lost)
-    return real * (lost < .05)
+def beside_same(eyes, image, mask, sketch, things):
+    """Where do the new things of a sketch belong in the photo? Beside the same parts of the object (a cup at the paw):
+    the way from the ten nearest parts to the places they match. Returns the shift of every thing, x + iy."""
+    Ms = found(eyes, image, objects(mask), sketch)[1]
+    p, q = (torch.cat([mask[:0, 0] + 0j] + [M[k][M['sure']] for M in Ms if M is not None]) for k in 'pq')
+    out = []
+    for t in things:
+        y, x = (t > .5).nonzero()[::20].T.float()
+        near = (p[:, None] - torch.complex(x, y)).abs().amin(1).argsort()[:10] if len(p) >= 10 else []
+        d = (q - p)[near]
+        d = [float(d.real.median()), float(d.imag.median())] if len(near) else [0., 0.]
+        for k, v in enumerate((x, y)):                               # the picture must not cut the new thing
+            lo, hi = float(v.min()), float(v.max())
+            d[k] = min(max(d[k], min(0., .02 * len(mask) - lo)), max(0., .98 * len(mask) - hi))
+        out.append(complex(*d))
+    return out
 
 
-def in_place(model, vae, eyes, image, mask, texts, sketch, words, thing, notes):
-    """Something new was drawn inside the mask; everything around it is the source anyway. What of the sketch is used?
-    The target prompt only adds words (a hat): only the new things. An object is replaced: the new object, and the
-    ground where it does not stand. A new scene: all of it, but the real object stands in front. Else: the whole place.
-    words: see `simple_edit`, thing: the mask holds an object."""
-    (new, change, *_), none, kept = words, mask * 0, kept_objects(mask)
-    where = read_map(model, vae, sketch, texts[0], new)
-    things = new_things(model, vae, eyes, image, sketch, texts[0], new, where) if change == 'adds' and not kept else []
-    spot = (soft(grown(mask, THIN), NEAR) > .5).float()                  # a given mask may be made of blocks
-    scene, obj, gone, real = image, mask if kept else spot, none, none
+def new_thing(model, vae, eyes, image, mask, texts, sketch, words, thing, notes):
+    """Something new is in the sketch. If the prompt only adds things (a hat, a cup), they are cut out and joined with
+    the photo, the object keeps every pixel. If nothing can be cut out (a peeled banana), or if it is the object itself
+    (a torn bear): None, then the object has changed like in a new pose. Else the whole old place has changed."""
+    new, change, *_ = words
+    where, none = read_map(model, vae, sketch, texts[0], new), mask * 0
+    # a mask without an object is the place of the new thing itself: above the cat's head is the hat, the cat stays
+    keep = None if thing else 1 - mask
+    near = (room(mask, 0, ROOM[1]) < len(SCALES)).float() if thing else grown(mask, NEAR)
+    things = [t for t in new_things(model, vae, eyes, image, sketch, texts[0], new, where)
+              if float((t * near).sum()) > HALF * float(t.sum())] if change == 'adds' else []
+    if change == 'adds' and thing and (not things or any(float((t * mask).sum()) > HALF * float(mask.sum()) for t in things)):
+        return None
     with torch.autocast('cuda', enabled=False):
         if things:
-            obj = torch.stack(things).amax(0) * grown(mask, NEAR)
-        elif thing and change != 'adds':
-            obj = now(eyes, image, mask, sketch, where) * grown(mask, NEAR)
-            scene, gone = behind(image, mask, obj, sketch, True)
-    if not kept and not things:
-        real = still_real(model, vae, eyes, image, texts, sketch, obj, where, notes) * shrunk(mask, THIN)
-    edge = soft(obj, THIN / 4)
-    notes.update(sketch=sketch, obj=obj, where=where, real=real, gone=gone, scene=scene)
-    return edge * paste(sketch, image, real) + (1 - edge) * scene, obj, real, gone, none, none
+            canvas, obj, region = image, none, none
+            for t, d in zip(things, beside_same(eyes, image, mask, sketch, things) if thing else [0j] * len(things)):
+                t = (transfer(t[None], 1., d, 'zeros')[0] > .5).float()
+                near = 1 - grown(t, WIDE)                        # room for its shadow, not more
+                canvas, r = join(canvas, transfer(sketch, 1., d), 0, t, none, near if thing else torch.maximum(near, keep))
+                obj, region = torch.maximum(obj, t), torch.maximum(region, r)
+        else:
+            obj = now(eyes, image, mask, sketch, where)
+            canvas, region = join(image, sketch, 0, obj, mask, keep)
+    notes.update(obj=obj, region=region, where=where, things=len(things), real=none)
+    return canvas, obj, region, None
 
 
-def joined(model, vae, eyes, image, mask, texts, sketch, careful, new, notes):
-    """The prompt only adds something to the object. Where does it belong? A sketch of the whole picture is free to show
-    that. The new things are cut out and put on the real object, which is not touched. In a careful sketch it looks the
-    same, so all of them fit (a saddle and a bridle). In a free one it has another shape. If most of the new things
-    stand outside it and its mask (a rider on an elephant), these are put as large and at the place the sketch shows
-    next to the object. Else they would not fit (pepperoni on a pizza): None, and they are drawn there, in place."""
-    none = mask * 0
+def new_scene(image, mask, sketch, notes):
+    """The scene around an object changes. Everything is taken from the sketch, and the real object stands in front."""
     with torch.autocast('cuda', enabled=False):
-        mask = completed(eyes, image, mask)
-        turned, each, Ms = found(eyes, image, objects(mask), sketch, not careful)
-        own = torch.stack(each).amax(0)
-        size, shift = place(own, mask, Ms) if not careful and float(own.sum()) > 500 else (1., 0j)
-        room = (transfer(mask[None], 1 / size, -shift / size, 'zeros')[0] > .5).float()      # the mask, in the sketch
-    out, things = beside(model, vae, eyes, turned, torch.maximum(own, room), texts[0], new)
-    with torch.autocast('cuda', enabled=False):
-        fit = things if careful else out
-        if not fit or sum(float(t.sum()) for t in fit) < HALF * sum(float(t.sum()) for t in things):
-            return None
-        obj = torch.stack(fit).amax(0)
-        y, x = (obj > .5).nonzero()[::20].T.float()
-        p, q = (torch.cat([x[:0] + 0j] + [M[k][M['sure']] for M in Ms if M is not None]) for k in 'pq')
-        if len(p) >= 10:                                                 # beside the same parts of the object (a beak)
-            near = (p[:, None] - torch.complex(x, y)).abs().amin(1).argsort()[:10]
-            d = q[near] - size * p[near]
-            shift = complex(float(d.real.median()), float(d.imag.median()))
-        y = y * size + shift.imag                                        # the picture must not cut the new thing
-        shift += 1j * max(0., .02 * len(mask) - float(y.min()))
-        shift -= 1j * max(0., float(y.max()) - .98 * len(mask))
-        turned, obj = transfer(turned, size, shift), (transfer(obj[None], size, shift, 'zeros')[0] > .5).float()
-    edge = soft(obj, THIN / 4)
-    notes.update(sketch=turned, obj=obj, real=none)
-    return edge * turned + (1 - edge) * image, obj, none, none, none, none
+        kept = shrunk(1 - mask, THIN)
+        edge = soft(1 - mask, THIN / 4)
+        canvas = edge * image + (1 - edge) * sketch
+    notes.update(obj=mask * 0, real=kept, region=1 - kept)
+    return canvas, mask * 0, 1 - kept, None
 
 
-def finish(model, vae, image, mask, prompt, canvas, obj, real, gone, bent, own, notes, seed=0):
-    """The model paints what is not real. How many scales of the canvas can be trusted is a map: 6 where old ground was
-    filled and on seams, 8 where the object is drawn, 10 on real coat that had to be bent and on the rim of a real
-    object in front of a new scene (a thin tusk must not get lost), 13 on real pixels. Two places keep real pixels: on
-    the bent coat only the texture is new, the colours stay; on the ground around the object only the light changes
-    (shadows, no new things)."""
-    o, scene = (obj > .3).float(), bool(kept_objects(mask))              # a new scene: what is not drawn is no ground
-    touched = grown(((canvas - image).abs().amax(0) > .02).float(), THIN)
-    new = torch.maximum(gone, o * touched)
-    ring = grown(new, WIDE) * (1 - o)
-    drawn = o * touched * (1 - gone) * (1 - shrunk(o * real, THIN))      # also the rim of the object
-    ground = torch.maximum(gone, ring * torch.maximum(grown(new, THIN if scene else NEAR), grown(mask, THIN)))
-    free = torch.maximum(drawn, ground)
-    light, coat = ring * (1 - free), o * touched * grown(bent, THIN) * (1 - free)
-    trust = torch.full_like(mask, len(SCALES))
-    for on, scales in ((coat, LATE), (light, GROUND), (ground, LATE if scene else GROUND), (drawn, DRAWN)):
-        trust = torch.where(on > .5, torch.full_like(mask, scales), trust)
-    notes.update(canvas=canvas, free=free, light=light, coat=coat, trust=trust / len(SCALES))
-    out = draw(model, vae, canvas, [trust], prompt, seeds=(seed,))[0]
-
-    def keep(new, old, on, by):
-        """The new picture with the colours of the old one, as means over +- `by` cells. Not close to the rim of `on`:
-        there an edge may have moved."""
-        mean = lambda z: torch.stack([soft(c * on, by) for c in z]) / soft(on, by).clamp_min(1e-3)
-        return new + soft(shrunk(on, NEAR), NEAR) * (mean(old) - mean(new))
-    result = paste(canvas, keep(out, canvas, own, WIDE), free)
-    result = paste(result, keep(out, canvas, own, NEAR), coat)
-    return paste(result, keep(canvas, out, 1 - o, WIDE), light).clamp(-1, 1)
+def painted(model, vae, canvas, obj, region, prompt, look, notes, seed=0):
+    """The model paints the canvas once more, in one piece. The photo around the region stays, the ground of the sketch
+    gets the fine scales that a sketch does not have, and the object is free from scale 9 on: fur, face and edges."""
+    o = grown((obj > .3).float(), THIN)
+    trust = torch.where(region > .02, torch.full_like(obj, EARTH), torch.full_like(obj, len(SCALES)))
+    trust = torch.where(o * (region > .02) > .5, torch.full_like(obj, BODY), trust)
+    out = draw(model, vae, canvas, [trust], prompt, seeds=(seed,), look=look and looked_at(model, vae, *look))[0]
+    for on in (o, 1 - o):                                        # painting may shift the colours: back to the canvas
+        mean = lambda z: torch.stack([soft(c * on, WIDE) for c in z]) / soft(on, WIDE).clamp_min(1e-3)
+        out = out + soft(on, THIN) * (mean(canvas) - mean(out))
+    notes.update(canvas=canvas, trust=trust / len(SCALES))
+    return paste(canvas, out, (region > .02).float()).clamp(-1, 1)
 
 
 # ------------------------------------------------------------------------------------------------ the method
 
 
-def imagine(model, vae, image, mask, prompt, in_place, new=(), seed=0):
-    """The sketches: (copied scales, number, picture).
-    In place: everything outside the mask is copied completely. For a new scene around an object, the words of the
-    object are taken out of the prompt: it is already there, and the model would draw its own "white horse" behind it.
-    Else the whole picture is drawn again: careful sketches start from the source, free ones from a step back."""
-    far, old_place = image, mask
-    if not in_place:
-        with torch.autocast('cuda', enabled=False):
-            far, old_place = step_back(image, clean_plate(image, closed(grown(mask, NEAR))), mask)
-    keep = lambda c: torch.where(mask > .5, c, len(SCALES)) if in_place else c
-    if in_place and kept_objects(mask):
-        own = words_of(model, vae, image, 1 - mask, prompt, new)
-        prompt = prompt[[n for n in range(len(prompt)) if n not in own]]
-    out = []
-    for start, plan in ((image, CAREFUL), (far, FREE)):
-        todo = [(c, k) for c, many in plan for k in range(many)]
-        for j in range(0, len(todo), 4):
-            some = todo[j:j + 4]
-            drawn = draw(model, vae, start, [keep(c) for c, _ in some], prompt, seeds=[seed + k for _, k in some],
-                         stop=SKETCH)
-            out += [(c, k, z) for (c, k), z in zip(some, drawn)]
-    return out, far, old_place
+def room(mask, copied, reach):
+    """Where may the model draw, and how free? At the old place only the `copied` scales stay. The further away, the
+    more is kept, and from a distance of `reach` times the size of the object on everything. So the model always sees
+    the real place, and draws the object there with the right size, on the right ground, with its shadow."""
+    return (copied + (len(SCALES) - copied) * away(mask) / (reach * float(mask.sum().clamp_min(1)) ** .5)).clamp(max=len(SCALES))
 
 
-def choose(tries, careful=True):
-    """tries: [(copied scales, how clearly the sketch shows the edit, how well the object fits into the picture 0..1)].
-    The most careful level where the edit is visible, and there the best sketch (clear x fitting). Visible: clearer than
-    noise, and at least two thirds as good as the best sketch of all. Sketches that do not fit at all count only if all
-    are like that. Nowhere visible: the best one of the careful sketches, so that at least nothing is lost.
-    Not careful: nothing of the old picture is taken from the sketch anyway (only the hat, only the new scene around the
-    object). Then it is simply the best sketch."""
-    good = [clear * fits for _, clear, fits in tries] if any(t[2] for t in tries) else [t[1] for t in tries]
-    ok = [i for i, t in enumerate(tries) if not careful or (t[1] >= NOISE and good[i] >= VISIBLE * max(good))]
-    level = max((tries[i][0] for i in ok), default=0)
-    ok = [i for i in ok if not careful or tries[i][0] == level] or [i for i, t in enumerate(tries) if t[0] > 2]
-    return max(ok, key=lambda i: good[i])
+def coloured(image, mask, sketch, where):
+    """The old object in the colour of the new one: the mean colour of the places where the new words are read most
+    clearly in a free sketch. Its light and shape stay. (Milk becomes juice: else the glass would stay white.)"""
+    w = fine((where > HALF * where.max()).float(), mask) * grown(mask, NEAR) * (where.max() > 0)
+    if float(w.sum()) < 500:
+        return image
+    mean = lambda z, on: (z * on).sum((1, 2), keepdim=True) / on.sum()
+    return (image + soft(mask, THIN) * (mean(sketch, w) - mean(image, mask))).clamp(-1, 1)
+
+
+def imagine(model, vae, image, prompt, keep, plan, seed=0):
+    """Sketches: (copied scales, number, picture). keep(copied): the map of the copied scales. plan: see POSES."""
+    todo, out = [(c, k) for c, many in plan for k in range(many)], []
+    for j in range(0, len(todo), 4):
+        some = todo[j:j + 4]
+        drawn = draw(model, vae, image, [keep(c) for c, _ in some], prompt, seeds=[seed + k for _, k in some], stop=SKETCH)
+        out += [(c, k, z) for (c, k), z in zip(some, drawn)]
+    return out
+
+
+def choose(rows, simply=False):
+    """The most careful level where the edit is visible, and there the best sketch: how clear (above the noise) x how
+    fitting. Visible: at least two thirds as good as the best sketch of all. simply: the best one (a new scene: nothing
+    old is taken from it)."""
+    fits = [r[3] for r in rows] if any(r[3] for r in rows) else [1] * len(rows)
+    good = [max(r[2] - NOISE, 0) * f for r, f in zip(rows, fits)]
+    if not any(good):                                            # no sketch shows the edit: at least lose nothing
+        return max(range(len(rows)), key=lambda i: (rows[i][0], rows[i][2] * fits[i]))
+    ok = [i for i in range(len(rows)) if simply or good[i] >= VISIBLE * max(good)]
+    level = max(rows[i][0] for i in ok)
+    return max((i for i in ok if simply or rows[i][0] == level), key=lambda i: good[i])
+
+
+def alike(eyes, image, mask, sketch, obj):
+    """Is it still the same animal? Every part of the one looks for its best partner in the other, both ways: the mean
+    likeness. A distorted body or another breed finds worse partners."""
+    def parts(z, o):
+        win, side = window(o), 448
+        f = F.normalize(eyes.parts(crop(z, win, side).clamp(-1, 1)), dim=-1)
+        return f[F.adaptive_avg_pool2d(crop(o[None], win, side)[None], int(len(f) ** .5)).flatten() > .6]
+    if float(obj.sum()) < 500:
+        return 0.0
+    s = parts(image, mask) @ parts(sketch, obj).T
+    return float(s.amax(1).mean() + s.amax(0).mean()) / 2 if s.numel() else 0.0
+
+
+def crowded(model, vae, eyes, image, mask, prompt, new, sketch, least=0.1):
+    """Did the model draw the object a second time (a third animal next to a goat and a cat)? Something with its name
+    stands beside it, at least a tenth as large."""
+    own = words_of(model, vae, image, mask, prompt, new, names=True)
+    with torch.autocast('cuda', enabled=False):
+        obj = torch.stack(eyes.follow(image, objects(mask), sketch)).amax(0)
+    return any(float(t.sum()) > least * float(mask.sum()) for t in beside(model, vae, eyes, sketch, obj, prompt, own))
+
+
+def chosen(model, vae, eyes, image, mask, prompt, new, rows, way):
+    """The place of the chosen sketch in rows. A crowded pose is dropped and the next one is taken."""
+    left = list(range(len(rows)))
+    while True:
+        i = left[choose([rows[j] for j in left], way == 'scene')]
+        if way != 'pose' or len(left) == 1 or not crowded(model, vae, eyes, image, mask, prompt, new, rows[i][4]):
+            return i
+        left.remove(i)
 
 
 def shown(edit, area, top=0.05):
@@ -961,22 +997,55 @@ def shown(edit, area, top=0.05):
     return float(d.sort(descending=True)[0][:max(4, int(top * d.numel()))].mean()) if d.numel() else 0.0
 
 
-def tried(model, vae, eyes, image, mask, texts, stays, thing, new=(), seed=0):
-    """The sketches, and for `choose` what they show: (copied scales, how clear, how well the object fits).
-    It fits into a drawing of the whole picture if the picture does not cut it off. An object that is replaced in place
-    should stand where the old one stood: which share of the old place does it fill? (Not a tomato on a stalk.)"""
-    olds, tries = objects(mask), []
-    sketches, far, old_place = imagine(model, vae, image, mask, texts[0], not stays, new, seed)
-    for start, old, free in ((image, mask, False), (far, old_place, True)):
-        some = [z for c, _, z in sketches if (c <= 2) == free]
-        for z, edit in zip(some, edit_maps(model, vae, [start] + some, texts)):
+def posed(model, vae, eyes, image, mask, texts, sketches):
+    """The marks of the new poses: how clear the edit is, and how well it fits: is it still the same animal (0 if the
+    picture cuts it off)?"""
+    rows = []
+    for (c, k, z), edit in zip(sketches, edit_maps(model, vae, [image] + [z for *_, z in sketches], texts)):
+        with torch.autocast('cuda', enabled=False):
+            obj = torch.stack(eyes.follow(image, objects(mask), z)).amax(0)
+            fits = float(along_rim(obj) <= along_rim(mask) + .02) * alike(eyes, image, mask, z, (obj > .5).float())
+        rows.append((c, k, shown(edit, torch.maximum(obj, mask)) if float(obj.sum()) > 500 else -1e9, fits, z))
+    return rows
+
+
+def sketched(model, vae, eyes, image, mask, texts, way, thing, words, seed=0):
+    """The sketches with two marks for `choose`: (copied scales, number, how clear the edit is, how well it fits,
+    picture). A pose fits as well as the object is still the same one (0 if the picture cuts it off more than before); a
+    new object, if it fills the place of the old one (not a tomato on a stalk); an added thing, if the picture does not
+    cut it."""
+    rows, (new, change, *_) = [], words
+
+    if way == 'pose':
+        reach = lambda c: ROOM[0] * (2 if c == 1 else 1)         # a pose without a layout needs more room
+        near = imagine(model, vae, image, texts[0], lambda c: room(mask, c, reach(c)), POSES, seed)
+        return posed(model, vae, eyes, image, mask, texts, near)
+
+    def marked(sketches):
+        for (c, k, z), edit in zip(sketches, edit_maps(model, vae, [image] + [z for *_, z in sketches], texts)):
             with torch.autocast('cuda', enabled=False):
-                obj = mask if not thing else torch.stack(eyes.follow(image, olds, z)).amax(0) if stays else \
-                    now(eyes, image, mask, z)
-            clear = shown(edit, torch.maximum(obj, old) if stays else mask) if float(obj.sum()) > 500 else -1e9
-            fits = float(along_rim(obj) <= .02) if stays else float((obj * mask).sum() / mask.sum())
-            tries.append((sketches[len(tries)][0], clear, fits) if clear > -1e9 else (0, clear, 1.))     # no object
-    return sketches, tries
+                obj = now(eyes, image, mask, z) if thing and change == 'swaps' else mask
+            fits = float((obj * mask).sum() / mask.sum())
+            if way == 'thing' and change == 'adds':
+                added = named_things(eyes, z, read_map(model, vae, z, texts[0], new))
+                fits = float(all(along_rim(t) < .01 for t in added))
+            rows.append((c, k, shown(edit, mask), fits, z))
+    prompt, keep = texts[0], lambda c: room(mask, c, ROOM[1])
+    if way == 'scene':                       # the object that stays is already there: its words would draw a second one
+        own = words_of(model, vae, image, 1 - mask, prompt, new)
+        prompt, keep = prompt[[n for n in range(len(prompt)) if n not in own]], \
+            lambda c: torch.where(mask > .5, c, len(SCALES))
+    if way == 'scene':
+        marked(imagine(model, vae, image, prompt, keep, SCENE, seed))
+        return rows
+    marked(imagine(model, vae, image, prompt, keep, FIRST, seed))
+    if change == 'swaps':
+        best = max(rows, key=lambda r: r[2])[4]
+        image_ = coloured(image, mask, best, read_map(model, vae, best, texts[0], new))
+    else:
+        image_ = image
+    marked(imagine(model, vae, image_, prompt, keep, THEN, seed))
+    return rows
 
 
 def compare_prompts(source, target, tokenizer):
@@ -1002,6 +1071,29 @@ def compare_prompts(source, target, tokenizer):
 
 
 @torch.no_grad()
+def prepared(model, vae, eyes, image, mask, source_prompt, retain_object, words):
+    """What has to be done? Returns the mask, whether it holds an object, and the way: 'pose', 'thing' or 'scene'."""
+    with torch.autocast('cuda', enabled=False):
+        if along_rim(mask) >= HALF:                              # the background: everything but the objects that stay
+            mask = 1 - sum(kept_objects(mask), mask * 0)
+    if words[1] == 'swaps' and not retain_object:                # only the flowers, not the vase
+        mask = replaced(model, vae, image, mask, source_prompt, *words[2:])
+    with torch.autocast('cuda', enabled=False):
+        thing = retain_object or (along_rim(mask) < HALF and is_thing(eyes, image, mask))
+    return mask, thing, 'scene' if not retain_object and kept_objects(mask) else \
+        'pose' if words[1] != 'adds' and (retain_object or (thing and words[1] == 'moves')) else 'thing'
+
+
+@torch.no_grad()
+def composed(model, vae, eyes, image, mask, texts, way, thing, sketch, words, notes, seed=0):
+    """From the chosen sketch to the finished picture."""
+    made = new_scene(image, mask, sketch, notes) if way == 'scene' else \
+        new_thing(model, vae, eyes, image, mask, texts, sketch, words, thing, notes) if way == 'thing' else None
+    canvas, obj, region, look = made or new_pose(model, vae, eyes, image, mask, texts, sketch, words[0], notes)
+    return painted(model, vae, canvas, obj, region, texts[0], look, notes, seed)
+
+
+@torch.no_grad()
 def simple_edit(model, vae, eyes, image, mask, source_prompt, target_prompt, retain_object, *,
                 words=((), 'swaps', (), ()), seed=0, notes=None):
     """image [3,H,W] in -1..1, mask [H,W] 0/1: the object or the place that changes, prompts: text features [n,c].
@@ -1010,27 +1102,8 @@ def simple_edit(model, vae, eyes, image, mask, source_prompt, target_prompt, ret
     of the other ones in the source prompt.
     Returns the edited picture."""
     notes, texts = {} if notes is None else notes, [target_prompt, source_prompt]
-    with torch.autocast('cuda', enabled=False):
-        if along_rim(mask) >= HALF:                              # the background: everything but the objects that stay
-            mask = 1 - sum(kept_objects(mask), mask * 0)
-    if words[1] == 'swaps' and not retain_object:                # only the flowers, not the vase
-        mask = replaced(model, vae, image, mask, source_prompt, *words[2:])
-    with torch.autocast('cuda', enabled=False):
-        thing = retain_object or (along_rim(mask) < HALF and is_thing(eyes, image, mask))
-
-    def best(free):
-        """Sketch and choose. free: the whole picture may change, otherwise only the inside of the mask."""
-        sketches, tries = tried(model, vae, eyes, image, mask, texts, free, thing, words[0], seed)
-        copied, k, sketch = sketches[choose(tries, free or (words[1] != 'adds' and not kept_objects(mask)))]
-        notes.update(tries=tries, pick=(copied, k), imagined=sketch, thing=thing, stays=free)
-        notes.update({f'sketch{c}{n}': z for c, n, z in sketches})
-        return sketch, copied > 2 or not free                    # the second: it shows the same place as the source
-
-    if retain_object or (thing and words[1] == 'moves'):         # A: the same object in a new pose
-        made = new_pose(model, vae, eyes, image, mask, texts, *best(True), () if retain_object else words[0], notes)
-    else:                                                        # B: something new
-        made = joined(model, vae, eyes, image, mask, texts, *best(True), words[0], notes) \
-            if thing and words[1] == 'adds' else None
-        if made is None:
-            made = in_place(model, vae, eyes, image, mask, texts, best(False)[0], words, thing, notes)
-    return finish(model, vae, image, mask, target_prompt, *made, notes, seed=seed)
+    mask, thing, way = prepared(model, vae, eyes, image, mask, source_prompt, retain_object, words)
+    rows = sketched(model, vae, eyes, image, mask, texts, way, thing, words, seed)
+    row = rows[chosen(model, vae, eyes, image, mask, target_prompt, words[0], rows, way)]
+    notes.update(rows=rows, pick=row[:2], imagined=row[4], way=way)
+    return composed(model, vae, eyes, image, mask, texts, way, thing, row[4], words, notes, seed)
