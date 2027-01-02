@@ -298,8 +298,9 @@ cases were run with one random seed, 16 of them with a second one; with another 
 One case takes 65 to 170 seconds on an RTX 5090 that was shared with other programs (they used it almost completely), and 12.9 GB of GPU memory. Most of
 it goes into the 16 sketches and their scores. When something is added to an object, two sets of sketches can be needed.
 
-The pictures of this report were made from saved sketches, one step after the other. Runs of the whole code from scratch choose the same sketch for the same
-case, but a picture can differ in details, because the GPU rounds differently (case 72 has a saddle and a bridle in one run, and only a saddle in the other).
+The pictures of this report were made from saved sketches, one step after the other. As a check, six cases (1, 15, 21, 39, 72, 98) were run from scratch
+with the final code. The same sketch was chosen every time and five pictures are almost the same. Case 72 got its saddle again, but not the bridle:
+the GPU does not round the same way in every run, so details can differ.
 
 ## 11. Known limits
 
