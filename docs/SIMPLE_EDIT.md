@@ -198,8 +198,8 @@ Small helpers with their own limits (crumbs of masks, clicks of SAM) are written
 ## 9. Results on IMBA
 
 97 of the 104 cases, all with the same settings and one random seed. The 7 cases with real people were not run. "Version 2" is our
-older and much longer method (`docs/TWIN_EDIT.md`). "Before" is the method of the evening of 1 January 2027 (commit `6327842`). The ChatGPT
-pictures are only a reference; the method never sees them.
+older and much longer method (`docs/TWIN_EDIT.md`). "Before" is the method of the evening of 1 January 2027
+(88 finished cases; its code is not in this repository). The ChatGPT pictures are only a reference; the method never sees them.
 
 - **CLIP:** does the picture fit the target prompt?
 - **LPIPS, DreamSim, RMSE:** how much changed outside the mask? An object that grows or moves out of the mask costs points.
